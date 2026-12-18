@@ -63,7 +63,8 @@ export async function callOp<K extends OpName>(
 /**
  * Restarts the database object, which applies a restore set with `onNextSessionRestoreBookmark`,
  * then hands the restarted object what the restore rolled back (the restore points list) and the
- * activity log entry. Never throws: the restore happens whatever the follow-up does.
+ * activity log entry. Throws `ApiError(500)` if applying the snapshot fails on Node; otherwise
+ * never throws so a follow-up failure cannot hide a completed restore.
  */
 export async function restartWithRestore(carry: RestoreCarry | null): Promise<void> {
   try {
