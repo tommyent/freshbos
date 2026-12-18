@@ -6,6 +6,7 @@ import {
   readdirSync,
   rmSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -476,7 +477,8 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
     const midVersion = MIGRATIONS[last - 1]!.id;
 
     // 1. Create a pre-update snapshot at priorVersion.
-    const snapshotName = "freshbos.sqlite.restore-2026-12-18T00-00-00-000Z-preupdt1.sqlite";
+    const snapshotTs = new Date(Date.now() - 60_000).toISOString().replaceAll(/[:.]/g, "-");
+    const snapshotName = `freshbos.sqlite.restore-${snapshotTs}-preupdt1.sqlite`;
     const snapshotPath = path.join(dataDir, snapshotName);
     {
       const seed = createDatabase(dbPath, { migrate: false });
@@ -587,15 +589,18 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
     }
   });
 
-  it("prunes expired/orphaned snapshot files and stray .tmp files on startup while keeping active snapshots", async () => {
+  it("prunes only snapshots older than PITR_WINDOW_MS and stray .tmp files on startup, keeping unrecorded recent snapshots", async () => {
     const dataDir = makeTempDir();
     const dbPath = path.join(dataDir, "freshbos.sqlite");
+    const ts = (offsetMs: number) =>
+      new Date(Date.now() + offsetMs).toISOString().replaceAll(/[:.]/g, "-");
 
-    const recentFile = "freshbos.sqlite.restore-2026-12-17T00-00-00-000Z-recent01.sqlite";
-    const expiredFile = "freshbos.sqlite.restore-2026-10-01T00-00-00-000Z-expire01.sqlite";
-    const orphanFile = "freshbos.sqlite.restore-2026-12-17T00-00-00-000Z-orphan01.sqlite";
-    const backupTmp =
-      "freshbos.sqlite.restore-2026-12-17T00-00-00-000Z-crash001.sqlite.deadbeef.tmp";
+    const recentFile = `freshbos.sqlite.restore-${ts(-60_000)}-recent01.sqlite`;
+    const expiredByName = `freshbos.sqlite.restore-${ts(-PITR_WINDOW_MS - 60_000)}-expire01.sqlite`;
+    const unrecordedRecent = `freshbos.sqlite.restore-${ts(-60_000)}-unrec001.sqlite`;
+    const expiredByMtime = "freshbos.sqlite.restore-custom-old.sqlite";
+    const recentByMtime = "freshbos.sqlite.restore-custom-new.sqlite";
+    const backupTmp = `freshbos.sqlite.restore-${ts(-60_000)}-crash001.sqlite.deadbeef.tmp`;
     const restoringTmp = "freshbos.sqlite.restoring-12345678.tmp";
     const unrelatedFile = "keep-me.txt";
 
@@ -614,7 +619,7 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
         createdAt: new Date(Date.now() - 60_000).toISOString(),
       });
       recordRestorePoint(seed.sqlite, {
-        bookmark: `file:${expiredFile}`,
+        bookmark: `file:${expiredByName}`,
         kind: "update",
         schemaFrom: 1,
         schemaTo: 2,
@@ -625,9 +630,20 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
       seed.sqlite.close();
     }
 
-    for (const f of [recentFile, expiredFile, orphanFile, backupTmp, restoringTmp, unrelatedFile]) {
+    for (const f of [
+      recentFile,
+      expiredByName,
+      unrecordedRecent,
+      expiredByMtime,
+      recentByMtime,
+      backupTmp,
+      restoringTmp,
+      unrelatedFile,
+    ]) {
       writeFileSync(path.join(dataDir, f), "placeholder", "utf-8");
     }
+    const oldDate = new Date(Date.now() - PITR_WINDOW_MS - 60_000);
+    utimesSync(path.join(dataDir, expiredByMtime), oldDate, oldDate);
 
     const backend = createNodeBackend({
       env: { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir },
@@ -636,11 +652,76 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
     await backend.ready;
 
     expect(existsSync(path.join(dataDir, recentFile))).toBe(true);
-    expect(existsSync(path.join(dataDir, expiredFile))).toBe(false);
-    expect(existsSync(path.join(dataDir, orphanFile))).toBe(false);
+    expect(existsSync(path.join(dataDir, unrecordedRecent))).toBe(true);
+    expect(existsSync(path.join(dataDir, recentByMtime))).toBe(true);
+    expect(existsSync(path.join(dataDir, expiredByName))).toBe(false);
+    expect(existsSync(path.join(dataDir, expiredByMtime))).toBe(false);
     expect(existsSync(path.join(dataDir, backupTmp))).toBe(false);
     expect(existsSync(path.join(dataDir, restoringTmp))).toBe(false);
     expect(existsSync(path.join(dataDir, unrelatedFile))).toBe(true);
+  });
+
+  it("keeps an unrecorded undo snapshot and newer snapshots when booting with a pending-restore marker", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+    const ts = (offsetMs: number) =>
+      new Date(Date.now() + offsetMs).toISOString().replaceAll(/[:.]/g, "-");
+
+    const targetSnapshot = `freshbos.sqlite.restore-${ts(-120_000)}-target01.sqlite`;
+    const newerSnapshot = `freshbos.sqlite.restore-${ts(-60_000)}-newer001.sqlite`;
+    const undoSnapshot = `freshbos.sqlite.restore-${ts(-10_000)}-undo0001.sqlite`;
+
+    // 1. Seed a migrated DB and take targetSnapshot (contains no rows for newerSnapshot or undoSnapshot).
+    {
+      const seed = createDatabase(dbPath, { migrate: false });
+      seed.sqlite.exec(WORKER_SCHEMA_DDL);
+      migrateDatabase(seed.sqlite);
+      ensureRestorePointsTable(seed.sqlite);
+      seed.sqlite.close();
+    }
+    copyFileSync(dbPath, path.join(dataDir, targetSnapshot));
+
+    // 2. Later, record newerSnapshot in the live DB, then simulate a crash right after writing
+    //    .pending-restore and taking the unrecorded undoSnapshot (before afterRestore runs).
+    {
+      const live = createDatabase(dbPath, { migrate: false });
+      ensureRestorePointsTable(live.sqlite);
+      recordRestorePoint(live.sqlite, {
+        bookmark: `file:${targetSnapshot}`,
+        kind: "update",
+        schemaFrom: 1,
+        schemaTo: 2,
+        appVersion: APP_VERSION,
+        note: "target",
+        createdAt: new Date(Date.now() - 120_000).toISOString(),
+      });
+      recordRestorePoint(live.sqlite, {
+        bookmark: `file:${newerSnapshot}`,
+        kind: "before_restore",
+        schemaFrom: 2,
+        schemaTo: 2,
+        appVersion: APP_VERSION,
+        note: "newer",
+        createdAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      live.sqlite.close();
+    }
+    copyFileSync(dbPath, path.join(dataDir, newerSnapshot));
+    copyFileSync(dbPath, path.join(dataDir, undoSnapshot));
+    writeFileSync(pendingRestorePathFor(dbPath), `${targetSnapshot}\n`, "utf-8");
+
+    // 3. Cold-boot: start() applies targetSnapshot and runs pruneRestorePoints.
+    const backend = createNodeBackend({
+      env: { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir },
+    });
+    backends.push(backend);
+    await backend.ready;
+
+    expect(existsSync(pendingRestorePathFor(dbPath))).toBe(false);
+    expect(existsSync(path.join(dataDir, undoSnapshot))).toBe(true);
+    expect(existsSync(path.join(dataDir, newerSnapshot))).toBe(true);
+    expect(existsSync(path.join(dataDir, targetSnapshot))).toBe(true);
   });
 
   it("supports a live Settings restore-point restore and keeps the undo snapshot across restart()", async () => {
@@ -678,7 +759,8 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
       "";
 
     // Create a valid snapshot file and record it as a restore point before mutating data.
-    const beforeSnapshot = "freshbos.sqlite.restore-2026-12-18T00-00-00-000Z-live0001.sqlite";
+    const beforeTs = new Date(Date.now() - 60_000).toISOString().replaceAll(/[:.]/g, "-");
+    const beforeSnapshot = `freshbos.sqlite.restore-${beforeTs}-live0001.sqlite`;
     await backend.close();
     backends.pop();
     copyFileSync(dbPath, path.join(dataDir, beforeSnapshot));

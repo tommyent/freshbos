@@ -276,10 +276,9 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
       db = database.db;
       sqlite = database.sqlite;
       ensureRestorePointsTable(sqlite);
-      // Prune expired/orphaned snapshots and stray .tmp files on process startup (not during an
-      // in-process restart, where `afterRestore(carry)` is about to record the undo snapshot row).
+      // Prune snapshots older than PITR_WINDOW_MS and stray .tmp files on process startup.
       if (isFileBacked && !opts?.isRestart) {
-        await pruneRestorePoints(dbFile, sqlite);
+        await pruneRestorePoints(dbFile);
       }
 
       if (schemaStatus(sqlite).pending.length) {

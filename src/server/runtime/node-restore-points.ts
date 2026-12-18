@@ -18,10 +18,9 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type Database from "better-sqlite3";
-import type { MigratableDatabase } from "../../db/migrations";
 import { APP_NAME } from "../../shared/app-info";
 import type { HoldStore, MigrationHold } from "../backups/recovery";
-import { isRestorable, RESTORE_POINTS_TABLE } from "../backups/restore-points";
+import { PITR_WINDOW_MS } from "../backups/restore-points";
 import type { PitrStorage } from "../backups/restore-points";
 
 const BOOKMARK_PREFIX = "file:";
@@ -218,15 +217,21 @@ export async function applySnapshotFile(dbFilePath: string, snapshotPath: string
   }
 }
 
+function parseSnapshotTimestamp(name: string, snapshotPrefix: string): number | null {
+  const rest = name.slice(snapshotPrefix.length);
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-/.exec(rest);
+  if (!match) return null;
+  const ms = Date.parse(`${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z`);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /**
- * Deletes expired or orphaned restore-point snapshot files and stray `.tmp` files next to the
- * database on startup so snapshots do not grow without bound. Never throws.
+ * Deletes restore-point snapshot files older than `PITR_WINDOW_MS` (by the timestamp in the file
+ * name, falling back to mtime) and stray `.tmp` files next to the database on startup so snapshots
+ * do not grow without bound. Never deletes a snapshot just because no database row points to it
+ * (a crash mid-restore leaves an unrecorded undo snapshot that must survive). Never throws.
  */
-export async function pruneRestorePoints(
-  dbFilePath: string,
-  sqlite: MigratableDatabase,
-  now = Date.now(),
-): Promise<number> {
+export async function pruneRestorePoints(dbFilePath: string, now = Date.now()): Promise<number> {
   const resolvedDb = path.resolve(dbFilePath);
   const dbDir = path.dirname(resolvedDb);
   const dbBase = path.basename(resolvedDb);
@@ -235,27 +240,33 @@ export async function pruneRestorePoints(
 
   let deleted = 0;
   try {
-    const rows = sqlite
-      .prepare(`SELECT bookmark, created_at FROM ${RESTORE_POINTS_TABLE}`)
-      .all() as Array<{ bookmark: string; created_at: string }>;
-    const keep = new Set<string>();
-    for (const row of rows) {
-      if (
-        typeof row.bookmark === "string" &&
-        row.bookmark.startsWith(BOOKMARK_PREFIX) &&
-        isRestorable({ createdAt: row.created_at }, now)
-      ) {
-        keep.add(row.bookmark.slice(BOOKMARK_PREFIX.length));
-      }
-    }
-
     const entries = await readdir(dbDir);
     for (const name of entries) {
       const isSnapshot = name.startsWith(snapshotPrefix) && name.endsWith(".sqlite");
       const isStrayTmp = name.startsWith(tempPrefix) && name.endsWith(".tmp");
-      if ((!isSnapshot || keep.has(name)) && !isStrayTmp) continue;
+      if (!isSnapshot && !isStrayTmp) continue;
+
+      const fullPath = path.join(dbDir, name);
+      if (isSnapshot) {
+        let createdAtMs = parseSnapshotTimestamp(name, snapshotPrefix);
+        if (createdAtMs === null) {
+          try {
+            const info = await lstat(fullPath);
+            if (!info.isFile()) continue;
+            createdAtMs = info.mtimeMs;
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code !== "ENOENT") {
+              console.warn(`[${APP_NAME}] Couldn't inspect restore point file ${name}`, err);
+            }
+            continue;
+          }
+        }
+        if (now - createdAtMs < PITR_WINDOW_MS) continue;
+      }
+
       try {
-        await unlink(path.join(dbDir, name));
+        await unlink(fullPath);
         deleted += 1;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
