@@ -11,6 +11,7 @@ const {
   buildRequestUrl,
   createNodeHttpServer,
   createShutdownHandler,
+  MAX_REQUEST_BODY_BYTES,
   normalizeIp,
   parseTrustedProxies,
   resolveClientIp,
@@ -35,9 +36,14 @@ async function dispatchRequest(
     url: string;
     headers?: Record<string, string>;
     remoteAddress?: string;
-    body?: string;
+    body?: string | string[];
   },
-): Promise<{ status: number; headers: Map<string, string>; body: string }> {
+): Promise<{
+  status: number;
+  headers: Map<string, string>;
+  body: string;
+  socketDestroyed: boolean;
+}> {
   const req = new PassThrough() as unknown as http.IncomingMessage;
   req.method = opts.method ?? "GET";
   req.url = opts.url;
@@ -45,10 +51,17 @@ async function dispatchRequest(
   for (const [k, v] of Object.entries(opts.headers ?? {})) {
     req.headers[k.toLowerCase()] = v;
   }
-  (req as unknown as { socket: { remoteAddress: string } }).socket = {
+  let socketDestroyed = false;
+  (req as unknown as { socket: { remoteAddress: string; destroy: () => void } }).socket = {
     remoteAddress: opts.remoteAddress ?? "127.0.0.1",
+    destroy() {
+      socketDestroyed = true;
+    },
   };
-  if (opts.body !== undefined) {
+  if (Array.isArray(opts.body)) {
+    for (const chunk of opts.body) (req as unknown as PassThrough).write(chunk);
+    (req as unknown as PassThrough).end();
+  } else if (opts.body !== undefined) {
     (req as unknown as PassThrough).end(opts.body);
   } else {
     (req as unknown as PassThrough).end();
@@ -80,7 +93,14 @@ async function dispatchRequest(
     }) as http.ServerResponse["writeHead"];
     (res as unknown as PassThrough).on("data", (chunk: Buffer) => chunks.push(chunk));
     (res as unknown as PassThrough).on("end", () => {
-      resolve({ status, headers, body: Buffer.concat(chunks).toString("utf-8") });
+      setImmediate(() => {
+        resolve({
+          status,
+          headers,
+          body: Buffer.concat(chunks).toString("utf-8"),
+          socketDestroyed,
+        });
+      });
     });
     (res as unknown as PassThrough).on("error", reject);
 
@@ -350,6 +370,70 @@ describe("node-server static file resolution, request dispatch, and shutdown", (
     expect(seenXff).toBe("198.51.100.20");
     expect(seenProto).toBeNull();
     expect(seenCf).toBe("198.51.100.20");
+  });
+
+  it("enforces body size limits for both declared Content-Length and chunked streams", async () => {
+    expect(MAX_REQUEST_BODY_BYTES).toBe(16 * 1024 * 1024);
+
+    let fetchCalls = 0;
+    const server = createNodeHttpServer({
+      clientDir: makeTempDir(),
+      port: 3000,
+      maxBodyBytes: 64,
+      serverEntry: {
+        async fetch(request: Request) {
+          fetchCalls += 1;
+          const text = await request.text();
+          return new Response(JSON.stringify({ len: text.length }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      },
+    });
+
+    // Under/at limit works normally.
+    const okRes = await dispatchRequest(server, {
+      method: "POST",
+      url: "/api/test",
+      headers: { host: "books.example.com", "content-type": "application/json" },
+      body: ["a".repeat(32), "b".repeat(32)],
+    });
+    expect(okRes.status).toBe(200);
+    expect(JSON.parse(okRes.body)).toEqual({ len: 64 });
+    expect(okRes.socketDestroyed).toBe(false);
+    expect(fetchCalls).toBe(1);
+
+    // Declared Content-Length over limit fails immediately without calling fetch().
+    const declaredRes = await dispatchRequest(server, {
+      method: "POST",
+      url: "/api/test",
+      headers: {
+        host: "books.example.com",
+        "content-length": "65",
+        "content-type": "application/json",
+      },
+      body: "x".repeat(65),
+    });
+    expect(declaredRes.status).toBe(413);
+    expect(declaredRes.headers.get("connection")).toBe("close");
+    expect(declaredRes.socketDestroyed).toBe(true);
+    expect(fetchCalls).toBe(1);
+
+    // Chunked body (no Content-Length) over limit ends with 413 and closes the socket.
+    const chunkedRes = await dispatchRequest(server, {
+      method: "POST",
+      url: "/api/test",
+      headers: {
+        host: "books.example.com",
+        "transfer-encoding": "chunked",
+        "content-type": "application/json",
+      },
+      body: ["x".repeat(40), "y".repeat(40), "z".repeat(40)],
+    });
+    expect(chunkedRes.status).toBe(413);
+    expect(chunkedRes.headers.get("connection")).toBe("close");
+    expect(chunkedRes.socketDestroyed).toBe(true);
   });
 
   it("closes idle keep-alive sockets and awaits closeRuntime on graceful shutdown", async () => {

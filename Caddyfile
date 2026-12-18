@@ -1,4 +1,7 @@
 {$FRESHBOS_DOMAIN} {
+	request_body {
+		max_size 16MB
+	}
 	encode zstd gzip
 	reverse_proxy freshbos:3000
 }

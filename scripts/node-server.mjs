@@ -37,6 +37,8 @@ const MIME_TYPES = {
 const ROOT_DIR = path.resolve(import.meta.dirname, "..");
 const DEFAULT_CLIENT_DIR = path.join(ROOT_DIR, "dist", "client");
 const DEFAULT_SERVER_ENTRY = path.join(ROOT_DIR, "dist", "server", "server-node.js");
+/** Cap request bodies on Node above UPLOAD_BODY_LIMIT (~14.06 MB) to bound memory usage. */
+export const MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
 
 const PRIVATE_CIDRS = [
   ["127.0.0.0", 8, "ipv4"],
@@ -304,26 +306,150 @@ export function toWebHeaders(nodeHeaders, remoteAddress, { trustedProxies } = {}
   return headers;
 }
 
+class BodyTooLargeError extends Error {
+  constructor() {
+    super("Request body is too large");
+    this.name = "BodyTooLargeError";
+  }
+}
+
+function parseDeclaredContentLength(header) {
+  if (header === undefined) return null;
+  const values = Array.isArray(header) ? header : [String(header)];
+  let max = null;
+  for (const v of values) {
+    const trimmed = String(v).trim();
+    if (!/^\d+$/.test(trimmed)) continue;
+    const n = Number(trimmed);
+    if (Number.isFinite(n)) max = max === null ? n : Math.max(max, n);
+  }
+  return max;
+}
+
+function sendPayloadTooLarge(req, res) {
+  if (res.headersSent || res.destroyed) {
+    req.socket?.destroy?.();
+    return;
+  }
+  res.writeHead(413, {
+    "Content-Type": "application/json; charset=utf-8",
+    Connection: "close",
+  });
+  res.end(JSON.stringify({ ok: false, error: "Request body is too large" }), () => {
+    req.socket?.destroy?.();
+  });
+}
+
+function createLimitedBodyStream(req, maxBytes, onLimitExceeded) {
+  let received = 0;
+  let settled = false;
+  let onData;
+  let onEnd;
+  let onError;
+  let onAborted;
+
+  const cleanup = () => {
+    if (onData) req.off("data", onData);
+    if (onEnd) req.off("end", onEnd);
+    if (onError) req.off("error", onError);
+    if (onAborted) req.off("aborted", onAborted);
+  };
+
+  return new ReadableStream({
+    start(controller) {
+      onData = (chunk) => {
+        if (settled) return;
+        const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+        received += buf.byteLength;
+        if (received > maxBytes) {
+          settled = true;
+          req.pause();
+          cleanup();
+          onLimitExceeded();
+          controller.error(new BodyTooLargeError());
+          return;
+        }
+        controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+          req.pause();
+        }
+      };
+      onEnd = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        controller.close();
+      };
+      onError = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        controller.error(err);
+      };
+      onAborted = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        controller.error(new Error("Request aborted"));
+      };
+      req.on("data", onData);
+      req.on("end", onEnd);
+      req.on("error", onError);
+      req.on("aborted", onAborted);
+      req.pause();
+    },
+    pull() {
+      if (!settled) req.resume();
+    },
+    cancel() {
+      if (settled) return;
+      settled = true;
+      req.pause();
+      cleanup();
+    },
+  });
+}
+
 export function createNodeHttpServer({
   serverEntry,
   clientDir = DEFAULT_CLIENT_DIR,
   port = 3000,
   trustedProxies = parseTrustedProxies("none"),
+  maxBodyBytes = MAX_REQUEST_BODY_BYTES,
 }) {
   return http.createServer(async (req, res) => {
+    let bodyTooLarge = false;
     try {
       const url = buildRequestUrl(req, { port, trustedProxies });
       if (await tryServeStatic(req, res, url.pathname, clientDir)) return;
 
       const method = (req.method || "GET").toUpperCase();
       const hasBody = method !== "GET" && method !== "HEAD";
+      if (hasBody) {
+        const declaredLength = parseDeclaredContentLength(req.headers["content-length"]);
+        if (declaredLength !== null && declaredLength > maxBodyBytes) {
+          req.pause();
+          sendPayloadTooLarge(req, res);
+          return;
+        }
+      }
+
       const init = {
         method,
         headers: toWebHeaders(req.headers, req.socket.remoteAddress, { trustedProxies }),
-        ...(hasBody ? { body: Readable.toWeb(req), duplex: "half" } : {}),
+        ...(hasBody
+          ? {
+              body: createLimitedBodyStream(req, maxBodyBytes, () => {
+                bodyTooLarge = true;
+                sendPayloadTooLarge(req, res);
+              }),
+              duplex: "half",
+            }
+          : {}),
       };
       const webRequest = new Request(url.toString(), init);
       const webResponse = await serverEntry.fetch(webRequest);
+      if (bodyTooLarge) return;
 
       res.setHeaders(webResponse.headers);
       res.writeHead(webResponse.status, webResponse.statusText);
@@ -333,6 +459,7 @@ export function createNodeHttpServer({
       }
       await pipeline(Readable.fromWeb(webResponse.body), res);
     } catch (err) {
+      if (bodyTooLarge) return;
       console.error("[Freshbos] Unhandled request error", err);
       if (!res.headersSent) {
         res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
