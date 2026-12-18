@@ -1,0 +1,4 @@
+{$FRESHBOS_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy freshbos:3000
+}
