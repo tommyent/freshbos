@@ -15,13 +15,13 @@ Cloudflare-only features (Cloudflare Email Service, Cloudflare Email Routing for
 
 You need:
 
-- **OS:** Ubuntu 24.04 LTS (used in the commands below) or another current Linux distribution with Docker support.
+- **OS:** Ubuntu 24.04 LTS or newer (used in the commands below), or another current Linux distribution with Docker support.
 - **Resources:** at least **2 GB of RAM** (recommended so the image builds smoothly; on a 1 GB server, add a 2 GB swap file first).
 - **Network and access:** a public IPv4 address, SSH access, and a domain you control.
 
 Steps:
 
-1. Create a server in your provider's dashboard with **Ubuntu 24.04 LTS** (or another current Linux distribution) and a plan with at least **2 GB of RAM**.
+1. Create a server in your provider's dashboard with a current Linux distribution and a plan with at least **2 GB of RAM**.
 2. Add your SSH key (or set a login password) and create the server.
 3. Note its public IPv4 address.
 4. At your DNS provider, create an **A** record pointing your domain (for example, `books.example.com`) to that IPv4 address. If the domain already has an **AAAA** (IPv6) record pointing somewhere else, remove it or update it to your server's IPv6 address — a stale AAAA record causes Let's Encrypt certificate verification to fail. Note that if you enable IPv6 and Docker forwards it through its userland proxy, IPv6 visitors may reach Caddy with the Docker bridge gateway address and share one rate-limit bucket. Wait a minute for DNS to update.
@@ -153,9 +153,11 @@ mkdir -p backups
 docker compose stop freshbos
 docker compose run --rm --no-deps --user 0 --entrypoint sh \
   -v "$(pwd)/backups:/backup" \
-  freshbos -c 'tar czf "/backup/freshbos-data-$(date +%Y%m%d-%H%M%S).tar.gz" --exclude="./.restore-old-*" --exclude="./.restore-staging-*" -C /data .'
+  freshbos -c 'tar czf "/backup/freshbos-data-$(date +%Y%m%d-%H%M%S).tar.gz" --exclude="./.restore-old-*" --exclude="./.restore-staging-*" -C /data .' </dev/null
 docker compose start freshbos
 ```
+
+`</dev/null` keeps `docker compose run` from reading the rest of a pasted block, so `docker compose start freshbos` still runs.
 
 Copy the archive off the server (for example with `scp` or `rclone`) so a lost server does not take your backups with it. Your provider's snapshot or backup feature, if it has one, does not replace copying the archive off the server.
 
@@ -217,20 +219,20 @@ docker compose run --rm --no-deps --user 0 --entrypoint sh \
     fi
     chown -R node:node /data
     echo "Restored $ARCHIVE. Previous data kept at $OLD"
-  '
+  ' </dev/null
 docker compose start freshbos
 ```
 
 This checks that `$STAGE/freshbos.sqlite` exists before touching `/data`, keeps your previous data in `/data/.restore-old-<timestamp>-<id>`, skips any `.restore-old-*` or `.restore-staging-*` folders that may exist in older archives, and never removes an existing `.restore-old-*` directory if a run is interrupted and retried.
 
-Once Freshbos starts and you have verified your data, list the leftover restore folders (they are created mode `0700` by `root`, so inspecting or removing them needs `--user 0`):
+Once Freshbos starts and you have verified your data, list the leftover restore folders (they are private, mode `0700`; use `--user 0` to inspect or delete them):
 
 ```sh
 docker compose run --rm --no-deps --user 0 --entrypoint sh freshbos \
-  -c 'ls -ld /data/.restore-old-* /data/.restore-staging-* 2>/dev/null || true'
+  -c 'ls -ld /data/.restore-old-* /data/.restore-staging-* 2>/dev/null || true' </dev/null
 ```
 
-Then open a `--user 0` shell in the volume (`docker compose run --rm --no-deps --user 0 --entrypoint sh freshbos`) and carefully delete only the specific `/data/.restore-old-...` or `/data/.restore-staging-...` directory by its exact name to reclaim disk space.
+Then open a `--user 0` shell in the volume (`docker compose run --rm --no-deps --user 0 --entrypoint sh freshbos`) to inspect them, and carefully delete only the specific `/data/.restore-old-...` or `/data/.restore-staging-...` directory by its exact name to reclaim disk space.
 
 To restore a database-only `database.sql` export, use **Settings → Backups** in the web app, or run `pnpm run restore` **from your own computer** (local checkout after `pnpm install`) against your running server (this replaces database rows, leaves existing `/data/files/` untouched, and signs everyone out):
 
