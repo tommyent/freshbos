@@ -313,6 +313,35 @@ class BodyTooLargeError extends Error {
   }
 }
 
+class RequestAbortedError extends Error {
+  constructor() {
+    super("Request aborted");
+    this.name = "RequestAbortedError";
+    this.code = "ECONNRESET";
+  }
+}
+
+const IGNORABLE_ERROR_CODES = new Set([
+  "ERR_STREAM_PREMATURE_CLOSE",
+  "ECONNRESET",
+  "EPIPE",
+  "ERR_STREAM_DESTROYED",
+]);
+
+function isIgnorableRequestError(err) {
+  let cur = err;
+  for (let depth = 0; cur && depth < 4; depth += 1) {
+    if (cur instanceof BodyTooLargeError || cur instanceof RequestAbortedError) return true;
+    if (typeof cur === "object") {
+      if (cur.name === "BodyTooLargeError" || cur.name === "AbortError") return true;
+      if (typeof cur.code === "string" && IGNORABLE_ERROR_CODES.has(cur.code)) return true;
+      if (cur.message === "Request aborted") return true;
+    }
+    cur = cur?.cause;
+  }
+  return false;
+}
+
 function parseDeclaredContentLength(header) {
   if (header === undefined) return null;
   const values = Array.isArray(header) ? header : [String(header)];
@@ -390,7 +419,7 @@ function createLimitedBodyStream(req, maxBytes, onLimitExceeded) {
         if (settled) return;
         settled = true;
         cleanup();
-        controller.error(new Error("Request aborted"));
+        controller.error(new RequestAbortedError());
       };
       req.on("data", onData);
       req.on("end", onEnd);
@@ -460,6 +489,10 @@ export function createNodeHttpServer({
       await pipeline(Readable.fromWeb(webResponse.body), res);
     } catch (err) {
       if (bodyTooLarge) return;
+      if (isIgnorableRequestError(err)) {
+        if (!res.destroyed && !res.writableEnded) res.destroy();
+        return;
+      }
       console.error("[Freshbos] Unhandled request error", err);
       if (!res.headersSent) {
         res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });

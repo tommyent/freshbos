@@ -436,6 +436,144 @@ describe("node-server static file resolution, request dispatch, and shutdown", (
     expect(chunkedRes.socketDestroyed).toBe(true);
   });
 
+  it("does not log client disconnects, aborted requests, or 413 errors, while still logging real errors", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    // 1. Premature close (ERR_STREAM_PREMATURE_CLOSE) while streaming a response
+    let releaseStream!: () => void;
+    const streamGate = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+    const streamServer = createNodeHttpServer({
+      clientDir: makeTempDir(),
+      port: 3000,
+      serverEntry: {
+        async fetch() {
+          const body = new ReadableStream({
+            async pull(controller) {
+              controller.enqueue(new TextEncoder().encode("part1"));
+              await streamGate;
+              controller.enqueue(new TextEncoder().encode("part2"));
+              controller.close();
+            },
+          });
+          return new Response(body, { status: 200 });
+        },
+      },
+    });
+
+    await new Promise<void>((resolve) => {
+      const req = new PassThrough() as unknown as http.IncomingMessage;
+      req.method = "GET";
+      req.url = "/api/stream";
+      req.headers = { host: "books.example.com" };
+      (req as unknown as { socket: { remoteAddress: string; destroy: () => void } }).socket = {
+        remoteAddress: "127.0.0.1",
+        destroy() {},
+      };
+      (req as unknown as PassThrough).end();
+
+      const res = new PassThrough() as unknown as http.ServerResponse & { headersSent: boolean };
+      res.headersSent = false;
+      res.setHeaders = (() => res) as unknown as http.ServerResponse["setHeaders"];
+      res.writeHead = (() => {
+        res.headersSent = true;
+        return res;
+      }) as unknown as http.ServerResponse["writeHead"];
+      (res as unknown as PassThrough).once("data", () => {
+        res.destroy();
+        releaseStream();
+        setTimeout(resolve, 25);
+      });
+      streamServer.emit("request", req, res);
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // 2. Aborted request while reading request body
+    const abortServer = createNodeHttpServer({
+      clientDir: makeTempDir(),
+      port: 3000,
+      serverEntry: {
+        async fetch(request: Request) {
+          await request.text();
+          return new Response("ok");
+        },
+      },
+    });
+    await new Promise<void>((resolve) => {
+      const req = new PassThrough() as unknown as http.IncomingMessage;
+      req.method = "POST";
+      req.url = "/api/upload";
+      req.headers = { host: "books.example.com", "transfer-encoding": "chunked" };
+      (req as unknown as { socket: { remoteAddress: string; destroy: () => void } }).socket = {
+        remoteAddress: "127.0.0.1",
+        destroy() {},
+      };
+      const res = new PassThrough() as unknown as http.ServerResponse & { headersSent: boolean };
+      res.headersSent = false;
+      res.setHeaders = (() => res) as unknown as http.ServerResponse["setHeaders"];
+      res.writeHead = (() => {
+        res.headersSent = true;
+        return res;
+      }) as unknown as http.ServerResponse["writeHead"];
+
+      abortServer.emit("request", req, res);
+      setImmediate(() => {
+        (req as unknown as PassThrough).write("partial");
+        req.emit("aborted");
+        setTimeout(resolve, 25);
+      });
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // 3. 413 path (both declared length and chunked overflow)
+    const limitServer = createNodeHttpServer({
+      clientDir: makeTempDir(),
+      port: 3000,
+      maxBodyBytes: 16,
+      serverEntry: {
+        async fetch(request: Request) {
+          await request.text();
+          return new Response("ok");
+        },
+      },
+    });
+    const declared413 = await dispatchRequest(limitServer, {
+      method: "POST",
+      url: "/api/test",
+      headers: { host: "books.example.com", "content-length": "100" },
+      body: "x".repeat(100),
+    });
+    expect(declared413.status).toBe(413);
+    const chunked413 = await dispatchRequest(limitServer, {
+      method: "POST",
+      url: "/api/test",
+      headers: { host: "books.example.com", "transfer-encoding": "chunked" },
+      body: ["a".repeat(10), "b".repeat(20)],
+    });
+    expect(chunked413.status).toBe(413);
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // 4. Real server error is still logged and returns 500
+    const boomServer = createNodeHttpServer({
+      clientDir: makeTempDir(),
+      port: 3000,
+      serverEntry: {
+        async fetch() {
+          throw new Error("unexpected database failure");
+        },
+      },
+    });
+    const boomRes = await dispatchRequest(boomServer, {
+      method: "GET",
+      url: "/api/boom",
+      headers: { host: "books.example.com" },
+    });
+    expect(boomRes.status).toBe(500);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls[0]?.[0]).toBe("[Freshbos] Unhandled request error");
+  });
+
   it("closes idle keep-alive sockets and awaits closeRuntime on graceful shutdown", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const events: string[] = [];
