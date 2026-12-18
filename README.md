@@ -96,7 +96,7 @@ Then set the secrets and `APP_URL`: see [docs/deploy-cloudflare.md](docs/deploy-
 
 ### Docker / VPS (no Cloudflare account)
 
-Run Freshbos on any Linux VPS (such as DigitalOcean) with Docker Compose, SQLite on disk, and automatic HTTPS via Caddy. See [docs/deploy-docker.md](docs/deploy-docker.md).
+Run Freshbos on any Linux server or VPS with Docker Compose, SQLite on disk, and automatic HTTPS via Caddy. See [docs/deploy-docker.md](docs/deploy-docker.md).
 
 ### Run it locally
 
@@ -116,7 +116,7 @@ Owners see a banner when a new release is out, and your copy gets a weekly **Upd
 ## Docs
 
 - [Deploying to Cloudflare](docs/deploy-cloudflare.md): free accounts, custom domains, backups
-- [Deploying with Docker (VPS)](docs/deploy-docker.md): DigitalOcean/Linux setup, Caddy HTTPS, backups and updates
+- [Deploying with Docker (VPS)](docs/deploy-docker.md): Linux server setup, Caddy HTTPS, backups and updates
 - [Configuration](docs/configuration.md): environment variables, email, Stripe, PayPal
 - [Updating](docs/updating.md)
 - [Importing from FreshBooks](docs/importing-from-freshbooks.md) and [FreshBooks feature parity](docs/freshbooks-parity.md)

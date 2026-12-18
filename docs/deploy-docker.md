@@ -1,6 +1,6 @@
 # Deploying Freshbos with Docker on a VPS
 
-Run Freshbos on any Linux server (DigitalOcean, Hetzner, Linode, Vultr, or your own machine) with Docker Compose and no Cloudflare account.
+Run Freshbos on any Linux server (DigitalOcean, Hetzner, Vultr, Linode, OVH, Scaleway, AWS Lightsail, or your own machine) with Docker Compose and no Cloudflare account.
 
 ## How it is laid out
 
@@ -13,24 +13,30 @@ Cloudflare-only features (Cloudflare Email Service, Cloudflare Email Routing for
 
 ## 1. Create a server and point your domain
 
-These steps use a **DigitalOcean Droplet** as an example; any Ubuntu 24.04 server works the same way.
+You need:
 
-1. In DigitalOcean, click **Create → Droplets**.
-2. Choose **Ubuntu 24.04 LTS**.
-3. Pick a plan with at least **2 GB of RAM** (recommended so the image builds smoothly; on a 1 GB droplet, add a 2 GB swap file first).
-4. Add your SSH key (or set a root password) and click **Create Droplet**.
-5. Copy the droplet's public IPv4 address.
-6. At your DNS provider, create an **A** record pointing your domain (for example, `books.example.com`) to that IPv4 address. If the domain already has an **AAAA** (IPv6) record pointing somewhere else, remove it or update it to your droplet's IPv6 address — a stale AAAA record causes Let's Encrypt certificate verification to fail. Note that if you enable IPv6 and Docker forwards it through its userland proxy, IPv6 visitors may reach Caddy with the Docker bridge gateway address and share one rate-limit bucket. Wait a minute for DNS to update.
+- **OS:** Ubuntu 24.04 LTS (used in the commands below) or another current Linux distribution with Docker support.
+- **Resources:** at least **2 GB of RAM** (recommended so the image builds smoothly; on a 1 GB server, add a 2 GB swap file first).
+- **Network and access:** a public IPv4 address, SSH access, and a domain you control.
+
+Steps:
+
+1. Create a server in your provider's dashboard with **Ubuntu 24.04 LTS** (or another current Linux distribution) and a plan with at least **2 GB of RAM**.
+2. Add your SSH key (or set a login password) and create the server.
+3. Note its public IPv4 address.
+4. At your DNS provider, create an **A** record pointing your domain (for example, `books.example.com`) to that IPv4 address. If the domain already has an **AAAA** (IPv6) record pointing somewhere else, remove it or update it to your server's IPv6 address — a stale AAAA record causes Let's Encrypt certificate verification to fail. Note that if you enable IPv6 and Docker forwards it through its userland proxy, IPv6 visitors may reach Caddy with the Docker bridge gateway address and share one rate-limit bucket. Wait a minute for DNS to update.
 
 ## 2. Connect and install prerequisites and Docker
 
-Open a terminal on your computer and connect to the droplet (replace `203.0.113.10` with your droplet's IP):
+Open a terminal on your computer and connect to the server (replace `203.0.113.10` with your server's IP):
 
 ```sh
 ssh root@203.0.113.10
 ```
 
-Install the packages used below (`git`, `ca-certificates`, `curl`, and `nano`), allow SSH, HTTP and HTTPS through the firewall, then install Docker and the Compose plugin:
+If your provider gives you a non-root user (such as `ubuntu` or `debian`) instead of `root`, connect as that user and run `sudo -i` before running the commands below.
+
+On Ubuntu/Debian, install the packages used below (`git`, `ca-certificates`, `curl`, and `nano`), allow SSH, HTTP and HTTPS through the host firewall, then install Docker and the Compose plugin (on other Linux distributions, install the same packages and allow TCP 22, 80, 443 and UDP 443 with your distribution's package manager and firewall):
 
 ```sh
 apt-get update && apt-get install -y git ca-certificates curl nano
@@ -151,7 +157,7 @@ docker compose run --rm --no-deps --user 0 --entrypoint sh \
 docker compose start freshbos
 ```
 
-Copy the archive off the server (for example with `scp` or `rclone`) so a lost droplet does not take your backups with it. DigitalOcean's automatic droplet backups are also an easy safety net.
+Copy the archive off the server (for example with `scp` or `rclone`) so a lost server does not take your backups with it. Your provider's snapshot or backup feature, if it has one, does not replace copying the archive off the server.
 
 ### Database-only SQL export (**Settings → Backups** or local CLI)
 
@@ -159,7 +165,7 @@ You can download or restore `database.sql` directly in the web app under **Setti
 
 `database.sql` contains **database rows only** — it does **not** include uploaded files stored on disk in `/data/files/`. Use the volume archive above to back up uploaded files alongside the database.
 
-If you prefer the CLI (`pnpm run backup` and `pnpm run restore`), run those commands **from your own computer** (in a local Freshbos checkout after `pnpm install`) against `https://<your-domain>` — the VPS setup above does not install Node or `pnpm` on the droplet. Set `ADMIN_SEED_TOKEN` in `.env` on the server (at least 16 characters, e.g. `openssl rand -hex 32`), restart Freshbos (`docker compose up -d`), and then run from your local machine:
+If you prefer the CLI (`pnpm run backup` and `pnpm run restore`), run those commands **from your own computer** (in a local Freshbos checkout after `pnpm install`) against `https://<your-domain>` — the VPS setup above does not install Node or `pnpm` on the server. Set `ADMIN_SEED_TOKEN` in `.env` on the server (at least 16 characters, e.g. `openssl rand -hex 32`), restart Freshbos (`docker compose up -d`), and then run from your local machine:
 
 ```sh
 ADMIN_SEED_TOKEN=<your token> pnpm run backup --url https://books.example.com --dest ./backups
@@ -252,6 +258,12 @@ Database migrations run automatically on startup. Before running pending migrati
 ```sh
 git checkout <previous-commit> && FRESHBOS_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
 ```
+
+## Provider notes
+
+- **Cloud firewalls and security groups:** If your host puts a network firewall or security group in front of servers, allow inbound TCP ports **22** (SSH), **80** (HTTP / Let's Encrypt), **443** (HTTPS), and UDP port **443** (HTTP/3). The host `ufw` rules in step 2 are separate and do not open ports at the provider firewall.
+- **Outbound email ports:** Some hosts block outbound mail ports (port 25, and sometimes port 465) on new accounts. Check your host's policy, use port **587** (STARTTLS) for SMTP, or use an HTTP email API provider (`EMAIL_PROVIDER=resend` or `EMAIL_PROVIDER=postmark`) instead of SMTP.
+- **IPv6:** Some hosts give servers an IPv6 address by default. Keep your domain's **AAAA** record aligned with the server (or remove stale AAAA records) so Let's Encrypt verification succeeds — see the AAAA note in [step 1](#1-create-a-server-and-point-your-domain).
 
 ## Running directly with Node.js (without Docker)
 
