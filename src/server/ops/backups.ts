@@ -317,6 +317,8 @@ export const restorePoint = defineOp({
       return { ok: true as const, carry, restorePointId: point.id };
     } catch (err) {
       if (err instanceof PitrUnavailableError) throw new OpError(501, err.message);
+      if (err instanceof Error && err.name === "RestoreAlreadyPendingError")
+        throw new OpError(409, err.message);
       console.error(`[${APP_NAME}] Restoring a restore point failed`, err);
       throw new OpError(502, "Cloudflare couldn't set up the restore. Nothing was changed.");
     }

@@ -838,6 +838,85 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
     check.sqlite.close();
   });
 
+  it("returns 409 from backups.restorePoint when a restore is already pending", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+    const password = "A-strong-test-password-123!";
+    const env = { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir };
+
+    const backend = createNodeBackend({ env });
+    backends.push(backend);
+
+    const setup = await backend.call(
+      "setup.complete",
+      {
+        business: {
+          name: "Acme Inc.",
+          country: "US",
+          currency: "USD",
+          timezone: "UTC",
+          email: "owner@example.com",
+        },
+        owner: {
+          firstName: "Jane",
+          lastName: "Doe",
+          email: "owner@example.com",
+          password,
+        },
+      },
+      makeMeta("POST", "/api/setup"),
+    );
+    expect(setup.ok).toBe(true);
+    const sessionCookie =
+      (setup.headers.find(([k]) => k.toLowerCase() === "set-cookie")?.[1] ?? "").split(";")[0] ??
+      "";
+
+    const beforeTs = new Date(Date.now() - 60_000).toISOString().replaceAll(/[:.]/g, "-");
+    const beforeSnapshot = `freshbos.sqlite.restore-${beforeTs}-dup00001.sqlite`;
+    await backend.close();
+    backends.pop();
+    copyFileSync(dbPath, path.join(dataDir, beforeSnapshot));
+    {
+      const seed = createDatabase(dbPath, { migrate: false });
+      ensureRestorePointsTable(seed.sqlite);
+      recordRestorePoint(seed.sqlite, {
+        bookmark: `file:${beforeSnapshot}`,
+        kind: "before_restore",
+        schemaFrom: 1,
+        schemaTo: 1,
+        appVersion: APP_VERSION,
+        note: "before duplicate restore",
+        createdAt: new Date().toISOString(),
+      });
+      seed.sqlite.close();
+    }
+
+    const live = createNodeBackend({ env });
+    backends.push(live);
+    await live.ready;
+
+    const first = await live.call(
+      "backups.restorePoint",
+      { id: 1, password },
+      makeMeta("POST", "/api/backups/restore-points/restore", sessionCookie),
+    );
+    expect(first.ok).toBe(true);
+
+    const second = await live.call(
+      "backups.restorePoint",
+      { id: 1, password },
+      makeMeta("POST", "/api/backups/restore-points/restore", sessionCookie),
+    );
+    expect(second.ok).toBe(false);
+    expect(second.status).toBe(409);
+    if (!second.ok) {
+      expect(second.error).toBe("A restore is already in progress.");
+    }
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
   it("removes stale -wal and -shm files when applying a snapshot", async () => {
     const dataDir = makeTempDir();
     const dbPath = path.join(dataDir, "freshbos.sqlite");
