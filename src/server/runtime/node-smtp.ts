@@ -162,7 +162,7 @@ function wrapSocket(
       const servername = options?.expectedServerHostname ?? defaultHostname;
       const tlsSocket = tls.connect({
         socket: rawSocket,
-        servername,
+        ...(net.isIP(servername) === 0 ? { servername } : {}),
         rejectUnauthorized: tlsOptions.rejectUnauthorized ?? true,
         ...(tlsOptions.ca !== undefined ? { ca: tlsOptions.ca } : {}),
       });
@@ -172,24 +172,51 @@ function wrapSocket(
   };
 }
 
+export type NodeTcpFactory = (opts: {
+  host: string;
+  port: number;
+  allowHalfOpen: boolean;
+}) => net.Socket;
+
 /** Creates an `SmtpConnector` backed by Node's built-in `net` and `tls` modules. */
-export function createNodeSmtpConnector(tlsOptions: NodeSmtpTlsOptions = {}): SmtpConnector {
+export function createNodeSmtpConnector(
+  tlsOptions: NodeSmtpTlsOptions = {},
+  connectTcp?: NodeTcpFactory,
+): SmtpConnector {
   return (address, options) => {
+    const sni = net.isIP(address.hostname) === 0 ? { servername: address.hostname } : {};
     if (options.secureTransport === "on") {
-      const tlsSocket = tls.connect({
-        host: address.hostname,
-        port: address.port,
-        servername: address.hostname,
-        rejectUnauthorized: tlsOptions.rejectUnauthorized ?? true,
-        ...(tlsOptions.ca !== undefined ? { ca: tlsOptions.ca } : {}),
-      });
+      const tlsSocket = connectTcp
+        ? tls.connect({
+            socket: connectTcp({
+              host: address.hostname,
+              port: address.port,
+              allowHalfOpen: options.allowHalfOpen,
+            }),
+            ...sni,
+            rejectUnauthorized: tlsOptions.rejectUnauthorized ?? true,
+            ...(tlsOptions.ca !== undefined ? { ca: tlsOptions.ca } : {}),
+          })
+        : tls.connect({
+            host: address.hostname,
+            port: address.port,
+            ...sni,
+            rejectUnauthorized: tlsOptions.rejectUnauthorized ?? true,
+            ...(tlsOptions.ca !== undefined ? { ca: tlsOptions.ca } : {}),
+          });
       return wrapSocket(tlsSocket, address.hostname, tlsOptions, "secureConnect");
     }
-    const tcpSocket = net.createConnection({
-      host: address.hostname,
-      port: address.port,
-      allowHalfOpen: options.allowHalfOpen,
-    });
+    const tcpSocket = connectTcp
+      ? connectTcp({
+          host: address.hostname,
+          port: address.port,
+          allowHalfOpen: options.allowHalfOpen,
+        })
+      : net.createConnection({
+          host: address.hostname,
+          port: address.port,
+          allowHalfOpen: options.allowHalfOpen,
+        });
     return wrapSocket(tcpSocket, address.hostname, tlsOptions, "connect");
   };
 }
