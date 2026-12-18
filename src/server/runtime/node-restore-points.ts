@@ -12,12 +12,14 @@ import {
   link,
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   rename,
   unlink,
   writeFile,
 } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { APP_NAME } from "../../shared/app-info";
@@ -99,6 +101,13 @@ export class RestoreAlreadyPendingError extends Error {
   }
 }
 
+export class InvalidPendingRestoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidPendingRestoreError";
+  }
+}
+
 export type NodeFilePitr = {
   storage: PitrStorage;
   /** Returns true when a pending-restore marker exists on disk. */
@@ -143,12 +152,23 @@ export function createNodeFilePitr(
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code === "EEXIST") throw new RestoreAlreadyPendingError();
         if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV") {
+          let fh: FileHandle;
           try {
-            await writeFile(pendingPath, `${filename}\n`, { encoding: "utf-8", flag: "wx" });
-          } catch (wxErr) {
-            if ((wxErr as NodeJS.ErrnoException)?.code === "EEXIST") {
+            fh = await open(pendingPath, "wx");
+          } catch (openErr) {
+            if ((openErr as NodeJS.ErrnoException)?.code === "EEXIST") {
               throw new RestoreAlreadyPendingError();
             }
+            throw openErr;
+          }
+          let closed = false;
+          try {
+            await fh.writeFile(`${filename}\n`, "utf-8");
+            closed = true;
+            await fh.close();
+          } catch (wxErr) {
+            if (!closed) await fh.close().catch(() => {});
+            await unlink(pendingPath).catch(() => {});
             throw wxErr;
           }
         } else {
@@ -177,8 +197,16 @@ export function createNodeFilePitr(
       throw err;
     }
     const filename = raw.trim();
-    if (!filename) return null;
-    return resolveSnapshotPath(dbDir, dbBase, `${BOOKMARK_PREFIX}${filename}`);
+    if (!filename) {
+      throw new InvalidPendingRestoreError("Pending restore marker is empty");
+    }
+    try {
+      return resolveSnapshotPath(dbDir, dbBase, `${BOOKMARK_PREFIX}${filename}`);
+    } catch (err) {
+      throw new InvalidPendingRestoreError(
+        err instanceof Error ? err.message : "Invalid restore point filename",
+      );
+    }
   };
 
   const takeSnapshot = async (): Promise<string> => {

@@ -58,6 +58,7 @@ import {
   applySnapshotFile,
   createNodeFilePitr,
   createNodeHoldStore,
+  InvalidPendingRestoreError,
   pruneRestorePoints,
   RestoreAlreadyPendingError,
 } from "./node-restore-points";
@@ -266,7 +267,14 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
       try {
         pendingSnapshot = await filePitr.readPendingRestore();
       } catch (err) {
-        swapError = err instanceof Error ? err : new Error(String(err));
+        if (err instanceof InvalidPendingRestoreError) {
+          console.warn(`[${APP_NAME}] Removing invalid pending-restore marker: ${err.message}`);
+          await filePitr.clearPendingRestore().catch(() => {});
+          await hold?.delete().catch(() => {});
+          if (opts?.isRestart) swapError = err;
+        } else {
+          swapError = err instanceof Error ? err : new Error(String(err));
+        }
       }
       if (pendingSnapshot) {
         try {
@@ -276,7 +284,7 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
           swapError = err instanceof Error ? err : new Error(String(err));
         }
       }
-      if (swapError) {
+      if (swapError && !(swapError instanceof InvalidPendingRestoreError)) {
         console.error(`[${APP_NAME}] Applying restore point snapshot failed`, swapError);
         await filePitr.clearPendingRestore().catch(() => {});
         await hold?.delete().catch(() => {});

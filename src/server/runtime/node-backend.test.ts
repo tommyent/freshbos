@@ -1007,6 +1007,62 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
     expect(existsSync(markerBefore)).toBe(true);
     expect(await createNodeHoldStore(dbPath).get()).not.toBeNull();
   });
+
+  it("unlinks an empty or invalid pending-restore marker on startup and logs one line", async () => {
+    for (const [label, content] of [
+      ["empty/whitespace", "   \n"],
+      ["invalid snapshot name", "../not-a-valid-snapshot.sqlite\n"],
+    ] as const) {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const dataDir = makeTempDir();
+      const dbPath = path.join(dataDir, "freshbos.sqlite");
+      const markerPath = pendingRestorePathFor(dbPath);
+      const ts = new Date(Date.now() - 60_000).toISOString().replaceAll(/[:.]/g, "-");
+      const validSnap = `freshbos.sqlite.restore-${ts}-clean001.sqlite`;
+
+      {
+        const seed = createDatabase(dbPath, { migrate: false });
+        seed.sqlite.exec(WORKER_SCHEMA_DDL);
+        migrateDatabase(seed.sqlite);
+        seed.sqlite.close();
+      }
+      copyFileSync(dbPath, path.join(dataDir, validSnap));
+      writeFileSync(markerPath, content, "utf-8");
+
+      const backend = createNodeBackend({
+        env: { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir },
+      });
+      backends.push(backend);
+      await backend.ready;
+
+      expect(existsSync(markerPath), label).toBe(false);
+      const markerLogs = [...warnSpy.mock.calls, ...errorSpy.mock.calls].filter((args) =>
+        String(args[0] ?? "")
+          .toLowerCase()
+          .includes("pending-restore"),
+      );
+      expect(markerLogs.length, label).toBe(1);
+
+      // A subsequent restore schedule succeeds instead of hitting RestoreAlreadyPendingError.
+      await backend.close();
+      backends.pop();
+      const live = createDatabase(dbPath, { migrate: false });
+      try {
+        const pitr = createNodeFilePitr(dbPath, () => live.sqlite);
+        await expect(
+          pitr.storage.onNextSessionRestoreBookmark(`file:${validSnap}`),
+        ).resolves.toMatch(/^file:freshbos\.sqlite\.restore-/);
+        await pitr.clearPendingRestore();
+      } finally {
+        live.sqlite.close();
+      }
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe("Node backend background retries, shutdown, and SQLite settings", () => {
