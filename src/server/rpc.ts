@@ -45,11 +45,7 @@ export function requestMeta(request: Request): RequestMeta {
     authorization: request.headers.get("authorization"),
     userAgent: request.headers.get("user-agent"),
     forwardedProto: request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ?? null,
-    clientIp:
-      request.headers.get("cf-connecting-ip") ??
-      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-      request.headers.get("x-real-ip")?.trim() ??
-      "unknown",
+    clientIp: request.headers.get("cf-connecting-ip") ?? "unknown",
   };
 }
 

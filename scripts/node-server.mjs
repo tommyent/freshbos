@@ -71,9 +71,10 @@ export function parseTrustedProxies(spec) {
   const list = new BlockList();
   const raw = typeof spec === "string" ? spec.trim() : "";
   if (!raw || raw.toLowerCase() === "none") {
-    return { isTrusted: () => false };
+    return { isTrusted: () => false, isEmpty: true };
   }
 
+  let added = 0;
   for (const part of raw.split(",")) {
     const token = part.trim();
     if (!token) continue;
@@ -82,6 +83,7 @@ export function parseTrustedProxies(spec) {
     if (lower === "loopback") {
       list.addSubnet("127.0.0.0", 8, "ipv4");
       list.addAddress("::1", "ipv6");
+      added += 1;
       continue;
     }
     if (lower === "private") {
@@ -89,6 +91,7 @@ export function parseTrustedProxies(spec) {
         list.addSubnet(netAddr, prefix, type);
       }
       list.addAddress("::1", "ipv6");
+      added += 1;
       continue;
     }
     const slash = token.indexOf("/");
@@ -105,6 +108,7 @@ export function parseTrustedProxies(spec) {
         throw new Error(`Invalid TRUSTED_PROXIES prefix length: ${token}`);
       }
       list.addSubnet(addr, prefix, family === 4 ? "ipv4" : "ipv6");
+      added += 1;
     } else {
       const addr = normalizeIp(token);
       const family = isIP(addr);
@@ -112,11 +116,14 @@ export function parseTrustedProxies(spec) {
         throw new Error(`Invalid TRUSTED_PROXIES entry: ${token}`);
       }
       list.addAddress(addr, family === 4 ? "ipv4" : "ipv6");
+      added += 1;
     }
   }
 
   return {
+    isEmpty: added === 0,
     isTrusted(rawIp) {
+      if (added === 0) return false;
       const ip = normalizeIp(rawIp);
       const family = isIP(ip);
       if (!family) return false;
@@ -152,7 +159,7 @@ export function resolveClientIp(nodeHeaders, remoteAddress, trustedProxies) {
     const chain = [...forwarded, peerIp];
     for (let i = chain.length - 1; i >= 0; i -= 1) {
       const hop = normalizeIp(chain[i]);
-      if (!hop) continue;
+      if (!hop) return peerIp;
       if (!trustedProxies.isTrusted(hop)) return hop;
     }
     for (const entry of forwarded) {
@@ -163,9 +170,9 @@ export function resolveClientIp(nodeHeaders, remoteAddress, trustedProxies) {
   }
 
   const realIps = headerValues(nodeHeaders["x-real-ip"]);
-  for (let i = realIps.length - 1; i >= 0; i -= 1) {
-    const hop = normalizeIp(realIps[i]);
-    if (hop) return hop;
+  if (realIps.length > 0) {
+    const hop = normalizeIp(realIps[realIps.length - 1]);
+    return hop || peerIp;
   }
   return peerIp;
 }
@@ -266,16 +273,17 @@ export function toWebHeaders(nodeHeaders, remoteAddress, { trustedProxies } = {}
     }
   }
 
-  // Never trust Cloudflare's edge header on the Node server (a client can forge it).
-  headers.delete("cf-connecting-ip");
-
   const peerIp = normalizeIp(remoteAddress ?? "");
   const trusted = Boolean(peerIp && trustedProxies?.isTrusted(peerIp));
   const clientIp = resolveClientIp(nodeHeaders, remoteAddress, trustedProxies);
+  // Overwrite CF-Connecting-IP (which Better Auth and rpc.ts read for rate limiting) with the
+  // server-verified client IP so clients can neither spoof it nor fall into a shared bucket.
   if (clientIp) {
+    headers.set("cf-connecting-ip", clientIp);
     headers.set("x-forwarded-for", clientIp);
     headers.set("x-real-ip", clientIp);
   } else {
+    headers.delete("cf-connecting-ip");
     headers.delete("x-forwarded-for");
     headers.delete("x-real-ip");
   }
@@ -367,6 +375,20 @@ export function createShutdownHandler({
   };
 }
 
+export function warnIfUntrustedHttpsProxy(env, trustedProxies) {
+  const isProduction = (env.ENVIRONMENT ?? "production").trim().toLowerCase() !== "development";
+  const appUrl = (env.APP_URL ?? "").trim().toLowerCase();
+  if (isProduction && trustedProxies?.isEmpty && appUrl.startsWith("https://")) {
+    console.warn(
+      "[Freshbos] TRUSTED_PROXIES is 'none' while ENVIRONMENT=production and APP_URL uses https://. " +
+        "X-Forwarded-Proto from a reverse proxy will be ignored and sign-in will fail with 500. " +
+        "Set TRUSTED_PROXIES (e.g. loopback, private, or your proxy IP/CIDR) if a TLS proxy sits in front.",
+    );
+    return true;
+  }
+  return false;
+}
+
 export async function startNodeServer() {
   const host = process.env.HOST?.trim() || "0.0.0.0";
   const port = Number(process.env.PORT ?? "3000");
@@ -383,6 +405,7 @@ export async function startNodeServer() {
     console.error(`[Freshbos] ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
   }
+  warnIfUntrustedHttpsProxy(process.env, trustedProxies);
 
   const mod = await import(pathToFileURL(DEFAULT_SERVER_ENTRY).href);
   const serverEntry = mod.default;

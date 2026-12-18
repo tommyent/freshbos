@@ -16,6 +16,7 @@ const {
   resolveClientIp,
   resolveStaticFile,
   toWebHeaders,
+  warnIfUntrustedHttpsProxy,
 } = nodeServer;
 
 const tempDirs: string[] = [];
@@ -160,7 +161,7 @@ describe("node-server forwarded header trust", () => {
     });
     expect(headers.get("x-forwarded-for")).toBe("203.0.113.9");
     expect(headers.get("x-real-ip")).toBe("203.0.113.9");
-    expect(headers.get("cf-connecting-ip")).toBeNull();
+    expect(headers.get("cf-connecting-ip")).toBe("203.0.113.9");
     expect(headers.get("x-forwarded-proto")).toBeNull();
     expect(headers.get("x-forwarded-host")).toBeNull();
   });
@@ -190,7 +191,7 @@ describe("node-server forwarded header trust", () => {
     });
     expect(headers.get("x-forwarded-for")).toBe("203.0.113.42");
     expect(headers.get("x-real-ip")).toBe("203.0.113.42");
-    expect(headers.get("cf-connecting-ip")).toBeNull();
+    expect(headers.get("cf-connecting-ip")).toBe("203.0.113.42");
     expect(headers.get("x-forwarded-proto")).toBe("https");
     expect(headers.get("x-forwarded-host")).toBe("books.example.com");
   });
@@ -210,6 +211,75 @@ describe("node-server forwarded header trust", () => {
     expect(resolveClientIp({ "x-forwarded-for": "1.2.3.4" }, "203.0.113.77", trusted)).toBe(
       "203.0.113.77",
     );
+  });
+
+  it("sets distinct cf-connecting-ip headers for distinct peers and strips forged values when peer is unknown", () => {
+    const trusted = parseTrustedProxies("none");
+    const first = toWebHeaders({ "cf-connecting-ip": "9.9.9.9" }, "::ffff:198.51.100.1", {
+      trustedProxies: trusted,
+    });
+    const second = toWebHeaders({ "cf-connecting-ip": "9.9.9.9" }, "::ffff:198.51.100.2", {
+      trustedProxies: trusted,
+    });
+    expect(first.get("cf-connecting-ip")).toBe("198.51.100.1");
+    expect(second.get("cf-connecting-ip")).toBe("198.51.100.2");
+    expect(first.get("cf-connecting-ip")).not.toBe(second.get("cf-connecting-ip"));
+
+    const noPeer = toWebHeaders({ "cf-connecting-ip": "9.9.9.9" }, "", {
+      trustedProxies: trusted,
+    });
+    expect(noPeer.get("cf-connecting-ip")).toBeNull();
+  });
+
+  it("stops on a malformed forwarded hop and returns the peer IP instead of stepping left", () => {
+    const trusted = parseTrustedProxies("private");
+    expect(resolveClientIp({ "x-forwarded-for": "1.2.3.4, unknown" }, "172.18.0.3", trusted)).toBe(
+      "172.18.0.3",
+    );
+    expect(resolveClientIp({ "x-forwarded-for": "unknown, 10.0.0.2" }, "172.18.0.3", trusted)).toBe(
+      "172.18.0.3",
+    );
+    // A valid untrusted hop appended by the trusted proxy on the right is still honored.
+    expect(
+      resolveClientIp({ "x-forwarded-for": "garbage, 203.0.113.55" }, "172.18.0.3", trusted),
+    ).toBe("203.0.113.55");
+    expect(resolveClientIp({ "x-real-ip": "1.2.3.4, unknown" }, "172.18.0.3", trusted)).toBe(
+      "172.18.0.3",
+    );
+  });
+
+  it("warns at startup when production has TRUSTED_PROXIES=none and an https APP_URL", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const none = parseTrustedProxies("none");
+    const priv = parseTrustedProxies("private");
+
+    expect(
+      warnIfUntrustedHttpsProxy(
+        { ENVIRONMENT: "production", APP_URL: "https://books.example.com" },
+        none,
+      ),
+    ).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain("TRUSTED_PROXIES");
+
+    expect(
+      warnIfUntrustedHttpsProxy(
+        { ENVIRONMENT: "production", APP_URL: "https://books.example.com" },
+        priv,
+      ),
+    ).toBe(false);
+    expect(
+      warnIfUntrustedHttpsProxy(
+        { ENVIRONMENT: "development", APP_URL: "https://books.example.com" },
+        none,
+      ),
+    ).toBe(false);
+    expect(
+      warnIfUntrustedHttpsProxy(
+        { ENVIRONMENT: "production", APP_URL: "http://books.example.com" },
+        none,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -279,7 +349,7 @@ describe("node-server static file resolution, request dispatch, and shutdown", (
     expect(seenUrl).toBe("http://books.example.com/api/health");
     expect(seenXff).toBe("198.51.100.20");
     expect(seenProto).toBeNull();
-    expect(seenCf).toBeNull();
+    expect(seenCf).toBe("198.51.100.20");
   });
 
   it("closes idle keep-alive sockets and awaits closeRuntime on graceful shutdown", async () => {
