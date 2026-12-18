@@ -59,6 +59,7 @@ import {
   createNodeFilePitr,
   createNodeHoldStore,
   pruneRestorePoints,
+  RestoreAlreadyPendingError,
 } from "./node-restore-points";
 import type { NodeFilePitr } from "./node-restore-points";
 import { createNodeSmtpConnector } from "./node-smtp";
@@ -174,6 +175,17 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
   const hold: HoldStore | null = isFileBacked ? createNodeHoldStore(dbFile) : null;
   const filePitr: NodeFilePitr | null = isFileBacked
     ? createNodeFilePitr(dbFile, () => sqlite)
+    : null;
+  const recoveryHold: HoldStore | null = hold
+    ? {
+        get: () => hold.get(),
+        put: (h) => hold.put(h),
+        async delete() {
+          // Don't delete another in-flight restore's hold if a pending restore marker is active.
+          if (await filePitr?.hasPendingRestore()) return;
+          await hold.delete();
+        },
+      }
     : null;
   configurePitr(filePitr?.storage ?? null);
 
@@ -414,13 +426,20 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
 
     async recoveryRequest(input, meta) {
       await ready;
-      return handleRecovery(recovery, input, {
-        sqlite,
-        clientIp: meta.clientIp,
-        setupToken: config.runtimeEnv.setupToken,
-        hold,
-        current: { appVersion: APP_VERSION, commit: APP_COMMIT },
-      });
+      try {
+        return await handleRecovery(recovery, input, {
+          sqlite,
+          clientIp: meta.clientIp,
+          setupToken: config.runtimeEnv.setupToken,
+          hold: recoveryHold,
+          current: { appVersion: APP_VERSION, commit: APP_COMMIT },
+        });
+      } catch (err) {
+        if (err instanceof RestoreAlreadyPendingError) {
+          return { status: 409, body: { ok: false, error: err.message } };
+        }
+        throw err;
+      }
     },
 
     restart() {

@@ -29,6 +29,7 @@ import { createNodeBackend, resolveNodeStoragePaths } from "./node-backend";
 import type { NodeBackend } from "./node-backend";
 import {
   applySnapshotFile,
+  createNodeFilePitr,
   createNodeHoldStore,
   pendingRestorePathFor,
 } from "./node-restore-points";
@@ -849,6 +850,83 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
     await applySnapshotFile(dbPath, snapPath);
     expect(existsSync(`${dbPath}-wal`)).toBe(false);
     expect(existsSync(`${dbPath}-shm`)).toBe(false);
+  });
+
+  it("refuses to schedule a second restore while a pending-restore marker already exists", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+    const ts = (offsetMs: number) =>
+      new Date(Date.now() + offsetMs).toISOString().replaceAll(/[:.]/g, "-");
+    const snapA = `freshbos.sqlite.restore-${ts(-120_000)}-snap000a.sqlite`;
+    const snapB = `freshbos.sqlite.restore-${ts(-60_000)}-snap000b.sqlite`;
+
+    const seed = createDatabase(dbPath, { migrate: false });
+    seed.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(seed.sqlite);
+    seed.sqlite.close();
+
+    copyFileSync(dbPath, path.join(dataDir, snapA));
+    copyFileSync(dbPath, path.join(dataDir, snapB));
+
+    // 1. Direct PITR storage rejects a second schedule without overwriting the first marker.
+    const live = createDatabase(dbPath, { migrate: false });
+    try {
+      const pitr = createNodeFilePitr(dbPath, () => live.sqlite);
+      await pitr.storage.onNextSessionRestoreBookmark(`file:${snapA}`);
+      expect(await pitr.readPendingRestore()).toBe(path.join(dataDir, snapA));
+
+      await expect(pitr.storage.onNextSessionRestoreBookmark(`file:${snapB}`)).rejects.toThrow(
+        /already in progress/i,
+      );
+      expect(await pitr.readPendingRestore()).toBe(path.join(dataDir, snapA));
+      await pitr.clearPendingRestore();
+    } finally {
+      live.sqlite.close();
+    }
+
+    // 2. Recovery endpoint returns 409 and preserves both the existing marker and migration hold.
+    {
+      const prep = createDatabase(dbPath, { migrate: false });
+      for (const m of MIGRATIONS.slice(-2)) {
+        prep.sqlite.prepare("DELETE FROM schema_migrations WHERE id = ?").run(m.id);
+      }
+      prep.sqlite.close();
+    }
+    MIGRATIONS[last - 1]!.up = () => {};
+    MIGRATIONS[last]!.up = () => {
+      throw new Error("simulated migration error");
+    };
+
+    const code = "recovery-test-token-123";
+    const backend = createNodeBackend({
+      env: {
+        ENVIRONMENT: "production",
+        FRESHBOS_DATA_DIR: dataDir,
+        SETUP_TOKEN: code,
+      },
+    });
+    backends.push(backend);
+    await backend.ready;
+
+    const first = await backend.recoveryRequest(
+      { action: "restore", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(first.status).toBe(200);
+    const markerBefore = pendingRestorePathFor(dbPath);
+    expect(existsSync(markerBefore)).toBe(true);
+
+    const second = await backend.recoveryRequest(
+      { action: "restore", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(second.status).toBe(409);
+    expect(existsSync(markerBefore)).toBe(true);
+    expect(await createNodeHoldStore(dbPath).get()).not.toBeNull();
   });
 });
 

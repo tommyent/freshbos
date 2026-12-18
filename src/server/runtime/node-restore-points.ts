@@ -7,7 +7,9 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  access,
   copyFile,
+  link,
   lstat,
   mkdir,
   readdir,
@@ -90,8 +92,17 @@ export function createNodeHoldStore(dbFilePath: string): HoldStore {
   };
 }
 
+export class RestoreAlreadyPendingError extends Error {
+  constructor() {
+    super("A restore is already in progress.");
+    this.name = "RestoreAlreadyPendingError";
+  }
+}
+
 export type NodeFilePitr = {
   storage: PitrStorage;
+  /** Returns true when a pending-restore marker exists on disk. */
+  hasPendingRestore(): Promise<boolean>;
   /** Reads and validates any persisted pending restore snapshot path, or returns null. */
   readPendingRestore(): Promise<string | null>;
   /** Removes the persisted pending restore marker if present. */
@@ -111,15 +122,41 @@ export function createNodeFilePitr(
   const dbBase = path.basename(resolvedDb);
   const pendingPath = pendingRestorePathFor(resolvedDb);
 
+  const hasPendingRestore = async (): Promise<boolean> => {
+    try {
+      await access(pendingPath);
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+      throw err;
+    }
+  };
+
   const writePendingRestore = async (filename: string): Promise<void> => {
     await mkdir(dbDir, { recursive: true });
     const tmp = `${pendingPath}.${randomUUID().slice(0, 8)}.tmp`;
     try {
       await writeFile(tmp, `${filename}\n`, "utf-8");
-      await rename(tmp, pendingPath);
-    } catch (err) {
+      try {
+        await link(tmp, pendingPath);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "EEXIST") throw new RestoreAlreadyPendingError();
+        if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV") {
+          try {
+            await writeFile(pendingPath, `${filename}\n`, { encoding: "utf-8", flag: "wx" });
+          } catch (wxErr) {
+            if ((wxErr as NodeJS.ErrnoException)?.code === "EEXIST") {
+              throw new RestoreAlreadyPendingError();
+            }
+            throw wxErr;
+          }
+        } else {
+          throw err;
+        }
+      }
+    } finally {
       await unlink(tmp).catch(() => {});
-      throw err;
     }
   };
 
@@ -189,6 +226,7 @@ export function createNodeFilePitr(
         }
       },
     },
+    hasPendingRestore,
     readPendingRestore,
     clearPendingRestore,
   };
