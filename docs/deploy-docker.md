@@ -147,7 +147,7 @@ mkdir -p backups
 docker compose stop freshbos
 docker compose run --rm --no-deps --user 0 --entrypoint sh \
   -v "$(pwd)/backups:/backup" \
-  freshbos -c 'tar czf "/backup/freshbos-data-$(date +%Y%m%d-%H%M%S).tar.gz" -C /data .'
+  freshbos -c 'tar czf "/backup/freshbos-data-$(date +%Y%m%d-%H%M%S).tar.gz" --exclude="./.restore-old-*" --exclude="./.restore-staging-*" -C /data .'
 docker compose start freshbos
 ```
 
@@ -201,16 +201,30 @@ docker compose run --rm --no-deps --user 0 --entrypoint sh \
     done
     for item in "$STAGE"/* "$STAGE"/.[!.]* "$STAGE"/..?*; do
       [ -e "$item" ] || continue
+      case "$item" in
+        "$STAGE"/.restore-old-*|"$STAGE"/.restore-staging-*) continue ;;
+      esac
       mv "$item" /data/
     done
-    rmdir "$STAGE"
+    if ! rmdir "$STAGE" 2>/dev/null; then
+      echo "Skipped archived restore folders left at $STAGE"
+    fi
     chown -R node:node /data
     echo "Restored $ARCHIVE. Previous data kept at $OLD"
   '
 docker compose start freshbos
 ```
 
-This checks that `$STAGE/freshbos.sqlite` exists before touching `/data`, keeps your previous data in `/data/.restore-old-<timestamp>-<id>`, and never removes an existing `.restore-old-*` directory if a run is interrupted and retried. Once Freshbos starts and you have verified your data, remove that `/data/.restore-old-...` directory (and any `/data/.restore-staging-...` left by an aborted attempt) inside `/data` to reclaim disk space.
+This checks that `$STAGE/freshbos.sqlite` exists before touching `/data`, keeps your previous data in `/data/.restore-old-<timestamp>-<id>`, skips any `.restore-old-*` or `.restore-staging-*` folders that may exist in older archives, and never removes an existing `.restore-old-*` directory if a run is interrupted and retried.
+
+Once Freshbos starts and you have verified your data, list the leftover restore folders (they are created mode `0700` by `root`, so inspecting or removing them needs `--user 0`):
+
+```sh
+docker compose run --rm --no-deps --user 0 --entrypoint sh freshbos \
+  -c 'ls -ld /data/.restore-old-* /data/.restore-staging-* 2>/dev/null || true'
+```
+
+Then open a `--user 0` shell in the volume (`docker compose run --rm --no-deps --user 0 --entrypoint sh freshbos`) and carefully delete only the specific `/data/.restore-old-...` or `/data/.restore-staging-...` directory by its exact name to reclaim disk space.
 
 To restore a database-only `database.sql` export, use **Settings → Backups** in the web app, or run `pnpm run restore` **from your own computer** (local checkout after `pnpm install`) against your running server (this replaces database rows, leaves existing `/data/files/` untouched, and signs everyone out):
 
@@ -233,7 +247,11 @@ git pull
 FRESHBOS_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
 ```
 
-Database migrations run automatically on startup. Before running pending migrations on an existing database, Freshbos saves a consistent SQLite snapshot next to `/data/freshbos.sqlite` using SQLite's backup API (and prunes snapshots older than 30 days on startup). On very large databases, the pre-migration snapshot and migration can take longer than the 60-second healthcheck `start_period`; if startup times out during an upgrade, raise `healthcheck.start_period` in `docker-compose.yml`. If a migration fails, Freshbos enters recovery mode while keeping `/api/health` responding so Caddy stays up and you can open `https://<your-domain>/recovery` with your `SETUP_TOKEN` (or the one-time code from `docker compose logs freshbos`) to inspect the error and restore the pre-migration snapshot, then roll back the container to the previous commit.
+Database migrations run automatically on startup. Before running pending migrations on an existing database, Freshbos saves a consistent SQLite snapshot next to `/data/freshbos.sqlite` using SQLite's backup API (and prunes snapshots older than 30 days on startup). On very large databases, the pre-migration snapshot and migration can take longer than the 60-second healthcheck `start_period`; if startup times out during an upgrade, raise `healthcheck.start_period` in `docker-compose.yml`. If a migration fails, Freshbos enters recovery mode while keeping `/api/health` responding so Caddy stays up and you can open `https://<your-domain>/recovery` with your `SETUP_TOKEN` (or the one-time code from `docker compose logs freshbos`) to inspect the error and restore the pre-migration snapshot, then roll back the container to the previous commit:
+
+```sh
+git checkout <previous-commit> && FRESHBOS_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
+```
 
 ## Running directly with Node.js (without Docker)
 
