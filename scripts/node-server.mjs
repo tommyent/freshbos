@@ -329,12 +329,19 @@ const IGNORABLE_ERROR_CODES = new Set([
 ]);
 
 function isIgnorableRequestError(err) {
+  if (
+    err &&
+    typeof err === "object" &&
+    typeof err.code === "string" &&
+    IGNORABLE_ERROR_CODES.has(err.code)
+  ) {
+    return true;
+  }
   let cur = err;
   for (let depth = 0; cur && depth < 4; depth += 1) {
     if (cur instanceof BodyTooLargeError || cur instanceof RequestAbortedError) return true;
     if (typeof cur === "object") {
       if (cur.name === "BodyTooLargeError" || cur.name === "AbortError") return true;
-      if (typeof cur.code === "string" && IGNORABLE_ERROR_CODES.has(cur.code)) return true;
       if (cur.message === "Request aborted") return true;
     }
     cur = cur?.cause;

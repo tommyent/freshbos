@@ -91,17 +91,22 @@ async function dispatchRequest(
       }
       return res;
     }) as http.ServerResponse["writeHead"];
-    (res as unknown as PassThrough).on("data", (chunk: Buffer) => chunks.push(chunk));
-    (res as unknown as PassThrough).on("end", () => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
       setImmediate(() => {
         resolve({
-          status,
+          status: res.headersSent ? status : 0,
           headers,
           body: Buffer.concat(chunks).toString("utf-8"),
           socketDestroyed,
         });
       });
-    });
+    };
+    (res as unknown as PassThrough).on("data", (chunk: Buffer) => chunks.push(chunk));
+    (res as unknown as PassThrough).on("end", finish);
+    (res as unknown as PassThrough).on("close", finish);
     (res as unknown as PassThrough).on("error", reject);
 
     server.emit("request", req, res);
@@ -572,6 +577,103 @@ describe("node-server static file resolution, request dispatch, and shutdown", (
     expect(boomRes.status).toBe(500);
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(errorSpy.mock.calls[0]?.[0]).toBe("[Freshbos] Unhandled request error");
+
+    // 5. Application error whose cause has ECONNRESET is logged and returns 500
+    const causeErr = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    const stripeErr = new Error("Stripe charge failed", { cause: causeErr });
+    const stripeServer = createNodeHttpServer({
+      clientDir: makeTempDir(),
+      port: 3000,
+      serverEntry: {
+        async fetch() {
+          throw stripeErr;
+        },
+      },
+    });
+    const stripeRes = await dispatchRequest(stripeServer, {
+      method: "POST",
+      url: "/api/charge",
+      headers: { host: "books.example.com" },
+    });
+    expect(stripeRes.status).toBe(500);
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+    expect(errorSpy.mock.calls[1]?.[0]).toBe("[Freshbos] Unhandled request error");
+    expect(errorSpy.mock.calls[1]?.[1]).toBe(stripeErr);
+
+    // 6. Streamed response error whose cause has ECONNRESET is also logged
+    const streamErr = new Error("backup page failed", { cause: causeErr });
+    const badStreamServer = createNodeHttpServer({
+      clientDir: makeTempDir(),
+      port: 3000,
+      serverEntry: {
+        async fetch() {
+          const body = new ReadableStream({
+            start(controller) {
+              controller.error(streamErr);
+            },
+          });
+          return new Response(body, { status: 200 });
+        },
+      },
+    });
+    await new Promise<void>((resolve) => {
+      const req = new PassThrough() as unknown as http.IncomingMessage;
+      req.method = "GET";
+      req.url = "/api/backup-stream";
+      req.headers = { host: "books.example.com" };
+      (req as unknown as { socket: { remoteAddress: string; destroy: () => void } }).socket = {
+        remoteAddress: "127.0.0.1",
+        destroy() {},
+      };
+      (req as unknown as PassThrough).end();
+
+      const res = new PassThrough() as unknown as http.ServerResponse & { headersSent: boolean };
+      res.headersSent = false;
+      res.setHeaders = (() => res) as unknown as http.ServerResponse["setHeaders"];
+      res.writeHead = (() => {
+        res.headersSent = true;
+        return res;
+      }) as unknown as http.ServerResponse["writeHead"];
+      res.once("close", () => setImmediate(resolve));
+      badStreamServer.emit("request", req, res);
+    });
+    expect(errorSpy).toHaveBeenCalledTimes(3);
+    expect(errorSpy.mock.calls[2]?.[0]).toBe("[Freshbos] Unhandled request error");
+    expect(errorSpy.mock.calls[2]?.[1]).toBe(streamErr);
+
+    // 7. AbortError in the cause chain is still quieted
+    const abortCause = new DOMException("The operation was aborted", "AbortError");
+    const wrappedAbortServer = createNodeHttpServer({
+      clientDir: makeTempDir(),
+      port: 3000,
+      serverEntry: {
+        async fetch() {
+          throw new Error("read aborted", { cause: abortCause });
+        },
+      },
+    });
+    await new Promise<void>((resolve) => {
+      const req = new PassThrough() as unknown as http.IncomingMessage;
+      req.method = "POST";
+      req.url = "/api/upload";
+      req.headers = { host: "books.example.com" };
+      (req as unknown as { socket: { remoteAddress: string; destroy: () => void } }).socket = {
+        remoteAddress: "127.0.0.1",
+        destroy() {},
+      };
+      (req as unknown as PassThrough).end();
+
+      const res = new PassThrough() as unknown as http.ServerResponse & { headersSent: boolean };
+      res.headersSent = false;
+      res.setHeaders = (() => res) as unknown as http.ServerResponse["setHeaders"];
+      res.writeHead = (() => {
+        res.headersSent = true;
+        return res;
+      }) as unknown as http.ServerResponse["writeHead"];
+      res.once("close", () => setImmediate(resolve));
+      wrappedAbortServer.emit("request", req, res);
+    });
+    expect(errorSpy).toHaveBeenCalledTimes(3);
   });
 
   it("closes idle keep-alive sockets and awaits closeRuntime on graceful shutdown", async () => {
