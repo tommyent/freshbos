@@ -36,6 +36,7 @@ import {
   createUpdateRestorePoint,
   ensureRestorePointsTable,
   markUpdateCompleted,
+  RestoreApplyError,
 } from "../backups/restore-points";
 import type { RestoreCarry } from "../backups/restore-points";
 import { executeOp } from "../ops/execute";
@@ -53,7 +54,12 @@ import type { SmtpConnector } from "../services/email-service";
 import { createNodeFileStorage } from "../storage/disk-file-storage";
 import { loadRuntimeConfig } from "./env";
 import type { RuntimeConfig } from "./env";
-import { applySnapshotFile, createNodeFilePitr, createNodeHoldStore } from "./node-restore-points";
+import {
+  applySnapshotFile,
+  createNodeFilePitr,
+  createNodeHoldStore,
+  pruneRestorePoints,
+} from "./node-restore-points";
 import type { NodeFilePitr } from "./node-restore-points";
 import { createNodeSmtpConnector } from "./node-smtp";
 import {
@@ -240,13 +246,41 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
     await task;
   };
 
-  const start = async (): Promise<void> => {
+  const start = async (opts?: { isRestart?: boolean }): Promise<Error | null> => {
     recovery = null;
+    let swapError: Error | null = null;
+    if (isFileBacked && filePitr) {
+      let pendingSnapshot: string | null = null;
+      try {
+        pendingSnapshot = await filePitr.readPendingRestore();
+      } catch (err) {
+        swapError = err instanceof Error ? err : new Error(String(err));
+      }
+      if (pendingSnapshot) {
+        try {
+          await applySnapshotFile(dbFile, pendingSnapshot);
+          await filePitr.clearPendingRestore();
+        } catch (err) {
+          swapError = err instanceof Error ? err : new Error(String(err));
+        }
+      }
+      if (swapError) {
+        console.error(`[${APP_NAME}] Applying restore point snapshot failed`, swapError);
+        await filePitr.clearPendingRestore().catch(() => {});
+        await hold?.delete().catch(() => {});
+      }
+    }
+
     try {
       const database = createDatabase(databaseUrl, { migrate: false });
       db = database.db;
       sqlite = database.sqlite;
       ensureRestorePointsTable(sqlite);
+      // Prune expired/orphaned snapshots and stray .tmp files on process startup (not during an
+      // in-process restart, where `afterRestore(carry)` is about to record the undo snapshot row).
+      if (isFileBacked && !opts?.isRestart) {
+        await pruneRestorePoints(dbFile, sqlite);
+      }
 
       if (schemaStatus(sqlite).pending.length) {
         // A restore from /recovery holds this version back from migrating the restored data again.
@@ -257,11 +291,11 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
             setupToken: config.runtimeEnv.setupToken,
             held: true,
           });
-          return;
+          return swapError;
         }
         await createUpdateRestorePoint(sqlite, APP_VERSION);
       }
-      if (closed) return;
+      if (closed) return swapError;
 
       ensureWorkerSchema(sqlite);
       markUpdateCompleted(sqlite);
@@ -300,9 +334,11 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
         setupToken: config.runtimeEnv.setupToken,
       });
     }
+    return swapError;
   };
 
-  let ready = start();
+  let ready: Promise<void> = start().then(() => undefined);
+  let restartInFlight: Promise<void> | null = null;
 
   return {
     config,
@@ -388,27 +424,41 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
       });
     },
 
-    async restart() {
-      await ready;
-      clearAlarmTimer();
-      if (alarmPromise) await alarmPromise.catch(() => {});
-      const pendingSnapshot = filePitr?.takePendingRestore() ?? null;
-      if (sqlite) {
+    restart() {
+      if (restartInFlight) return restartInFlight;
+      const prevReady = ready;
+      let releaseReady!: () => void;
+      ready = new Promise<void>((resolve) => {
+        releaseReady = resolve;
+      });
+      const run = (async () => {
         try {
-          sqlite.pragma("wal_checkpoint(TRUNCATE)");
-        } catch {
-          // Best-effort before closing.
+          await prevReady.catch(() => {});
+          clearAlarmTimer();
+          if (alarmPromise) await alarmPromise.catch(() => {});
+          if (sqlite) {
+            try {
+              sqlite.pragma("wal_checkpoint(TRUNCATE)");
+            } catch {
+              // Best-effort before closing.
+            }
+            sqlite.close();
+            sqlite = null;
+          }
+          if (closed) return;
+          const swapError = await start({ isRestart: true });
+          if (swapError) {
+            throw new RestoreApplyError(
+              `Restoring the database snapshot failed (${swapError.message}). The previous database was reopened.`,
+            );
+          }
+        } finally {
+          restartInFlight = null;
+          releaseReady();
         }
-        sqlite.close();
-        sqlite = null;
-      }
-      if (pendingSnapshot && isFileBacked) {
-        await applySnapshotFile(dbFile, pendingSnapshot);
-      }
-      if (!closed) {
-        ready = start();
-        await ready;
-      }
+      })();
+      restartInFlight = run;
+      return run;
     },
 
     async afterRestore(carry) {
@@ -426,7 +476,6 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
       if (closed) return;
       closed = true;
       clearAlarmTimer();
-      filePitr?.clearPendingRestore();
       await ready.catch(() => {});
       if (alarmPromise) await alarmPromise.catch(() => {});
       if (sqlite) {

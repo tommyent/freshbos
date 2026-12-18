@@ -8,6 +8,7 @@ import { createNodeBackend } from "./node-backend";
 import type { NodeBackend, NodeBackendOptions } from "./node-backend";
 
 let backend: NodeBackend | null = null;
+let closing = false;
 
 /** Exposed as `env` from `cloudflare:workers` on the Node target. */
 export const env: Record<string, unknown> = {
@@ -17,7 +18,11 @@ export const env: Record<string, unknown> = {
 
 /** Eagerly initializes the Node backend (and validates configuration). Idempotent. */
 export function initNodeRuntime(options?: NodeBackendOptions): NodeBackend {
+  if (closing && !options) {
+    throw new Error("Server is shutting down");
+  }
   if (!backend) {
+    closing = false;
     const source = options?.env ?? process.env;
     for (const key of Object.keys(env)) delete env[key];
     Object.assign(env, source, { __FRESHBOS_RUNTIME__: "node" });
@@ -33,6 +38,7 @@ export function getNodeBackend(): NodeBackend {
 
 /** Stops background timers and closes SQLite cleanly on process shutdown. */
 export async function closeNodeRuntime(): Promise<void> {
+  closing = true;
   if (backend) {
     const active = backend;
     backend = null;

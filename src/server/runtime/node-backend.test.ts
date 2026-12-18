@@ -1,14 +1,36 @@
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { WORKER_SCHEMA_DDL } from "../../db/client";
 import { MIGRATIONS, migrateDatabase, schemaStatus } from "../../db/migrations";
 import { createDatabase } from "../../db/node-sqlite";
-import { configurePitr } from "../backups/restore-points";
+import { APP_COMMIT, APP_VERSION } from "../../shared/version";
+import {
+  configurePitr,
+  ensureRestorePointsTable,
+  listRestorePoints,
+  PITR_WINDOW_MS,
+  recordRestorePoint,
+  RestoreApplyError,
+} from "../backups/restore-points";
 import { loadRuntimeConfig } from "./env";
 import { createNodeBackend, resolveNodeStoragePaths } from "./node-backend";
 import type { NodeBackend } from "./node-backend";
+import {
+  applySnapshotFile,
+  createNodeHoldStore,
+  pendingRestorePathFor,
+} from "./node-restore-points";
 
 const tempDirs: string[] = [];
 const backends: NodeBackend[] = [];
@@ -369,6 +391,382 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
       expect(healthy.data).toMatchObject({ ok: true, runtime: "node" });
       expect((healthy.data as Record<string, unknown>).recovery).toBeUndefined();
     }
+  });
+
+  it("reopens the old database, clears the hold, and throws RestoreApplyError if snapshot swap fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+
+    // Prepare a DB 2 migrations behind where migration 2 fails.
+    {
+      const seed = createDatabase(dbPath, { migrate: false });
+      seed.sqlite.exec(WORKER_SCHEMA_DDL);
+      migrateDatabase(seed.sqlite);
+      for (const m of MIGRATIONS.slice(-2)) {
+        seed.sqlite.prepare("DELETE FROM schema_migrations WHERE id = ?").run(m.id);
+      }
+      seed.sqlite.close();
+    }
+
+    MIGRATIONS[last - 1]!.up = () => {};
+    MIGRATIONS[last]!.up = () => {
+      throw new Error("simulated migration error");
+    };
+
+    const code = "recovery-test-token-123";
+    const backend = createNodeBackend({
+      env: {
+        ENVIRONMENT: "production",
+        FRESHBOS_DATA_DIR: dataDir,
+        SETUP_TOKEN: code,
+      },
+    });
+    backends.push(backend);
+    await backend.ready;
+
+    // Schedule a restore from /recovery (writes hold + .pending-restore + undo snapshot).
+    const restoreRes = await backend.recoveryRequest(
+      { action: "restore", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(restoreRes.status).toBe(200);
+    expect(restoreRes.restart).toBe(true);
+    expect(existsSync(pendingRestorePathFor(dbPath))).toBe(true);
+
+    // Delete the pre-update snapshot before restart() so applySnapshotFile fails.
+    const pendingName = readdirSync(dataDir).find(
+      (f) => f.startsWith("freshbos.sqlite.restore-") && f.endsWith(".sqlite"),
+    );
+    expect(pendingName).toBeTruthy();
+    // Remove all snapshot files so whichever one .pending-restore points to is missing.
+    for (const f of readdirSync(dataDir)) {
+      if (f.startsWith("freshbos.sqlite.restore-") && f.endsWith(".sqlite")) {
+        unlinkSync(path.join(dataDir, f));
+      }
+    }
+
+    await expect(backend.restart()).rejects.toBeInstanceOf(RestoreApplyError);
+
+    // Pending marker and hold were cleared, and the old DB was reopened cleanly.
+    expect(existsSync(pendingRestorePathFor(dbPath))).toBe(false);
+    const hold = await createNodeHoldStore(dbPath).get();
+    expect(hold).toBeNull();
+
+    // Recovery status works (SQLite handle is open, not closed) and held is false.
+    const status = await backend.recoveryRequest(
+      { action: "status", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(status.status).toBe(200);
+    expect(status.body).toMatchObject({ recovery: true, held: false });
+  });
+
+  it("applies a persisted pending restore on startup after a crash between hold and swap", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+    const priorVersion = MIGRATIONS[last - 2]!.id;
+    const midVersion = MIGRATIONS[last - 1]!.id;
+
+    // 1. Create a pre-update snapshot at priorVersion.
+    const snapshotName = "freshbos.sqlite.restore-2026-12-18T00-00-00-000Z-preupdt1.sqlite";
+    const snapshotPath = path.join(dataDir, snapshotName);
+    {
+      const seed = createDatabase(dbPath, { migrate: false });
+      seed.sqlite.exec(WORKER_SCHEMA_DDL);
+      migrateDatabase(seed.sqlite);
+      for (const m of MIGRATIONS.slice(-2)) {
+        seed.sqlite.prepare("DELETE FROM schema_migrations WHERE id = ?").run(m.id);
+      }
+      expect(schemaStatus(seed.sqlite).current).toBe(priorVersion);
+      seed.sqlite.close();
+    }
+    copyFileSync(dbPath, snapshotPath);
+
+    // 2. Simulate half-migrated DB (migration 1 committed, migration 2 still pending) plus
+    //    on-disk hold and .pending-restore left by a crash before restart() swapped the file.
+    {
+      const half = createDatabase(dbPath, { migrate: false });
+      half.sqlite
+        .prepare("INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)")
+        .run(midVersion, "mid", new Date().toISOString());
+      expect(schemaStatus(half.sqlite).current).toBe(midVersion);
+      half.sqlite.close();
+    }
+    await createNodeHoldStore(dbPath).put({
+      appVersion: APP_VERSION,
+      commit: APP_COMMIT,
+      schemaVersion: priorVersion,
+      at: new Date().toISOString(),
+    });
+    writeFileSync(pendingRestorePathFor(dbPath), `${snapshotName}\n`, "utf-8");
+
+    // 3. Boot a fresh backend: start() must apply .pending-restore before opening SQLite.
+    const code = "recovery-test-token-123";
+    const backend = createNodeBackend({
+      env: {
+        ENVIRONMENT: "production",
+        FRESHBOS_DATA_DIR: dataDir,
+        SETUP_TOKEN: code,
+      },
+    });
+    backends.push(backend);
+    await backend.ready;
+
+    expect(existsSync(pendingRestorePathFor(dbPath))).toBe(false);
+    const status = await backend.recoveryRequest(
+      { action: "status", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(status.status).toBe(200);
+    expect(status.body).toMatchObject({ recovery: true, held: true });
+
+    // Confirm the database file on disk was actually restored back to priorVersion.
+    const verify = createDatabase(dbPath, { migrate: false });
+    expect(schemaStatus(verify.sqlite).current).toBe(priorVersion);
+    verify.sqlite.close();
+  });
+
+  it("serializes requests arriving during restart() and deduplicates concurrent restarts", async () => {
+    const dataDir = makeTempDir();
+    let releaseJob!: () => void;
+    const jobGate = new Promise<void>((resolve) => {
+      releaseJob = resolve;
+    });
+    let jobStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      jobStarted = resolve;
+    });
+
+    const backend = createNodeBackend({
+      env: { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir },
+      scheduledWork: async () => {
+        jobStarted();
+        await jobGate;
+        return null;
+      },
+    });
+    backends.push(backend);
+    await backend.ready;
+
+    // Hold restart() mid-flight via an in-progress alarm.
+    const alarmRun = backend.runAlarmNow();
+    await startedPromise;
+
+    try {
+      const restart1 = backend.restart();
+      const restart2 = backend.restart();
+      expect(restart1).toBe(restart2);
+
+      // A request arriving while restart() is in progress must wait on the new `ready` promise
+      // instead of racing against the closing/reopening SQLite handle.
+      let callResolved = false;
+      const healthPromise = backend
+        .call("system.health", undefined, makeMeta("GET", "/api/health"))
+        .then((res) => {
+          callResolved = true;
+          return res;
+        });
+
+      await new Promise((r) => setTimeout(r, 20));
+      expect(callResolved).toBe(false);
+
+      releaseJob();
+      const [, , , health] = await Promise.all([alarmRun, restart1, restart2, healthPromise]);
+      expect(health.ok).toBe(true);
+      expect(health.status).toBe(200);
+    } finally {
+      releaseJob();
+    }
+  });
+
+  it("prunes expired/orphaned snapshot files and stray .tmp files on startup while keeping active snapshots", async () => {
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+
+    const recentFile = "freshbos.sqlite.restore-2026-12-17T00-00-00-000Z-recent01.sqlite";
+    const expiredFile = "freshbos.sqlite.restore-2026-10-01T00-00-00-000Z-expire01.sqlite";
+    const orphanFile = "freshbos.sqlite.restore-2026-12-17T00-00-00-000Z-orphan01.sqlite";
+    const backupTmp =
+      "freshbos.sqlite.restore-2026-12-17T00-00-00-000Z-crash001.sqlite.deadbeef.tmp";
+    const restoringTmp = "freshbos.sqlite.restoring-12345678.tmp";
+    const unrelatedFile = "keep-me.txt";
+
+    {
+      const seed = createDatabase(dbPath, { migrate: false });
+      seed.sqlite.exec(WORKER_SCHEMA_DDL);
+      migrateDatabase(seed.sqlite);
+      ensureRestorePointsTable(seed.sqlite);
+      recordRestorePoint(seed.sqlite, {
+        bookmark: `file:${recentFile}`,
+        kind: "before_restore",
+        schemaFrom: 1,
+        schemaTo: 1,
+        appVersion: APP_VERSION,
+        note: "recent",
+        createdAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      recordRestorePoint(seed.sqlite, {
+        bookmark: `file:${expiredFile}`,
+        kind: "update",
+        schemaFrom: 1,
+        schemaTo: 2,
+        appVersion: APP_VERSION,
+        note: "expired",
+        createdAt: new Date(Date.now() - PITR_WINDOW_MS - 60_000).toISOString(),
+      });
+      seed.sqlite.close();
+    }
+
+    for (const f of [recentFile, expiredFile, orphanFile, backupTmp, restoringTmp, unrelatedFile]) {
+      writeFileSync(path.join(dataDir, f), "placeholder", "utf-8");
+    }
+
+    const backend = createNodeBackend({
+      env: { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir },
+    });
+    backends.push(backend);
+    await backend.ready;
+
+    expect(existsSync(path.join(dataDir, recentFile))).toBe(true);
+    expect(existsSync(path.join(dataDir, expiredFile))).toBe(false);
+    expect(existsSync(path.join(dataDir, orphanFile))).toBe(false);
+    expect(existsSync(path.join(dataDir, backupTmp))).toBe(false);
+    expect(existsSync(path.join(dataDir, restoringTmp))).toBe(false);
+    expect(existsSync(path.join(dataDir, unrelatedFile))).toBe(true);
+  });
+
+  it("supports a live Settings restore-point restore and keeps the undo snapshot across restart()", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+    const password = "A-strong-test-password-123!";
+    const env = { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir };
+
+    const backend = createNodeBackend({ env });
+    backends.push(backend);
+
+    const setup = await backend.call(
+      "setup.complete",
+      {
+        business: {
+          name: "Acme Inc.",
+          country: "US",
+          currency: "USD",
+          timezone: "UTC",
+          email: "owner@example.com",
+        },
+        owner: {
+          firstName: "Jane",
+          lastName: "Doe",
+          email: "owner@example.com",
+          password,
+        },
+      },
+      makeMeta("POST", "/api/setup"),
+    );
+    expect(setup.ok).toBe(true);
+    const sessionCookie =
+      (setup.headers.find(([k]) => k.toLowerCase() === "set-cookie")?.[1] ?? "").split(";")[0] ??
+      "";
+
+    // Create a valid snapshot file and record it as a restore point before mutating data.
+    const beforeSnapshot = "freshbos.sqlite.restore-2026-12-18T00-00-00-000Z-live0001.sqlite";
+    await backend.close();
+    backends.pop();
+    copyFileSync(dbPath, path.join(dataDir, beforeSnapshot));
+    {
+      const seed = createDatabase(dbPath, { migrate: false });
+      ensureRestorePointsTable(seed.sqlite);
+      recordRestorePoint(seed.sqlite, {
+        bookmark: `file:${beforeSnapshot}`,
+        kind: "before_restore",
+        schemaFrom: 1,
+        schemaTo: 1,
+        appVersion: APP_VERSION,
+        note: "before creating client",
+        createdAt: new Date().toISOString(),
+      });
+      seed.sqlite.close();
+    }
+
+    const live = createNodeBackend({ env });
+    backends.push(live);
+    await live.ready;
+
+    // Create a client after the restore point.
+    const created = await live.call(
+      "resources.create",
+      {
+        resource: "clients",
+        body: {
+          organization: "Post-Snapshot Co",
+          firstName: "Sam",
+          lastName: "Lee",
+          email: "sam@example.com",
+        },
+      },
+      makeMeta("POST", "/api/resources/clients", sessionCookie),
+    );
+    expect(created.ok).toBe(true);
+
+    // Trigger Settings → Backups restore-point restore.
+    const restoreOp = await live.call(
+      "backups.restorePoint",
+      { id: 1, password },
+      makeMeta("POST", "/api/backups/restore-points/restore", sessionCookie),
+    );
+    expect(restoreOp.ok).toBe(true);
+    if (!restoreOp.ok) return;
+    const carry = (restoreOp.data as { carry: Parameters<NodeBackend["afterRestore"]>[0] }).carry;
+    expect(carry.undo?.bookmark).toMatch(/^file:freshbos\.sqlite\.restore-/);
+
+    await live.restart();
+    await live.afterRestore(carry);
+
+    // Client created after the restore point is gone, and undo snapshot still exists on disk.
+    const clients = await live.call(
+      "resources.list",
+      { resource: "clients", query: {} },
+      makeMeta("GET", "/api/resources/clients", sessionCookie),
+    );
+    expect(clients.ok).toBe(true);
+    if (clients.ok) {
+      const list = (clients.data as { data: Array<{ organization: string }> }).data;
+      expect(list.some((c) => c.organization === "Post-Snapshot Co")).toBe(false);
+    }
+
+    const undoFile = carry.undo!.bookmark.slice("file:".length);
+    expect(existsSync(path.join(dataDir, undoFile))).toBe(true);
+
+    // Confirm the undo row was persisted into restore_points by afterRestore().
+    await live.close();
+    backends.pop();
+    const check = createDatabase(dbPath, { migrate: false });
+    const points = listRestorePoints(check.sqlite);
+    expect(points.some((p) => p.bookmark === carry.undo!.bookmark && p.kind === "undo")).toBe(true);
+    check.sqlite.close();
+  });
+
+  it("removes stale -wal and -shm files when applying a snapshot", async () => {
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+    const snapPath = path.join(dataDir, "freshbos.sqlite.restore-test.sqlite");
+    writeFileSync(dbPath, "old-db");
+    writeFileSync(`${dbPath}-wal`, "old-wal");
+    writeFileSync(`${dbPath}-shm`, "old-shm");
+    writeFileSync(snapPath, "restored-db");
+
+    await applySnapshotFile(dbPath, snapPath);
+    expect(existsSync(`${dbPath}-wal`)).toBe(false);
+    expect(existsSync(`${dbPath}-shm`)).toBe(false);
   });
 });
 

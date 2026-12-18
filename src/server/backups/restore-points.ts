@@ -63,6 +63,14 @@ export class PitrUnavailableError extends Error {
   }
 }
 
+/** Thrown by a backend's `restart()` when swapping in a restore point fails (Node runtime). */
+export class RestoreApplyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RestoreApplyError";
+  }
+}
+
 export type RestorePointKind = "update" | "before_restore" | "undo";
 
 export type RestorePoint = {

@@ -11,6 +11,7 @@ import type { ZodType } from "zod";
 import { MAX_UPLOAD_BYTES } from "./file-storage";
 import type { OpInput, OpName, OpOutput } from "./ops";
 import type { OpResult, RequestMeta } from "./ops/types";
+import { RestoreApplyError } from "./backups/restore-points";
 import type { RestoreCarry } from "./backups/restore-points";
 import type { FreshbosDatabaseDO } from "./runtime/database-do";
 import { loadRuntimeConfig } from "./runtime/env";
@@ -67,7 +68,8 @@ export async function callOp<K extends OpName>(
 export async function restartWithRestore(carry: RestoreCarry | null): Promise<void> {
   try {
     await databaseStub().restart();
-  } catch {
+  } catch (err) {
+    if (err instanceof RestoreApplyError) throw new ApiError(500, err.message);
     // Expected: ctx.abort() ends the call.
   }
   if (!carry) return;

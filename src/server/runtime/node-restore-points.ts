@@ -6,13 +6,29 @@
  * restoring from `/recovery` prevents a broken version from re-running the failed migration.
  */
 import { randomUUID } from "node:crypto";
-import { copyFile, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import type Database from "better-sqlite3";
+import type { MigratableDatabase } from "../../db/migrations";
+import { APP_NAME } from "../../shared/app-info";
 import type { HoldStore, MigrationHold } from "../backups/recovery";
+import { isRestorable, RESTORE_POINTS_TABLE } from "../backups/restore-points";
 import type { PitrStorage } from "../backups/restore-points";
 
 const BOOKMARK_PREFIX = "file:";
+
+export function pendingRestorePathFor(dbFilePath: string): string {
+  return `${path.resolve(dbFilePath)}.pending-restore`;
+}
 
 function safeTimestamp(): string {
   return new Date().toISOString().replaceAll(/[:.]/g, "-");
@@ -77,10 +93,10 @@ export function createNodeHoldStore(dbFilePath: string): HoldStore {
 
 export type NodeFilePitr = {
   storage: PitrStorage;
-  /** Consumes and returns the scheduled snapshot file path to swap in on restart, or null. */
-  takePendingRestore(): string | null;
-  /** Clears any pending restore path (e.g. if a restore is aborted). */
-  clearPendingRestore(): void;
+  /** Reads and validates any persisted pending restore snapshot path, or returns null. */
+  readPendingRestore(): Promise<string | null>;
+  /** Removes the persisted pending restore marker if present. */
+  clearPendingRestore(): Promise<void>;
 };
 
 /**
@@ -94,7 +110,40 @@ export function createNodeFilePitr(
   const resolvedDb = path.resolve(dbFilePath);
   const dbDir = path.dirname(resolvedDb);
   const dbBase = path.basename(resolvedDb);
-  let pendingRestorePath: string | null = null;
+  const pendingPath = pendingRestorePathFor(resolvedDb);
+
+  const writePendingRestore = async (filename: string): Promise<void> => {
+    await mkdir(dbDir, { recursive: true });
+    const tmp = `${pendingPath}.${randomUUID().slice(0, 8)}.tmp`;
+    try {
+      await writeFile(tmp, `${filename}\n`, "utf-8");
+      await rename(tmp, pendingPath);
+    } catch (err) {
+      await unlink(tmp).catch(() => {});
+      throw err;
+    }
+  };
+
+  const clearPendingRestore = async (): Promise<void> => {
+    try {
+      await unlink(pendingPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    }
+  };
+
+  const readPendingRestore = async (): Promise<string | null> => {
+    let raw: string;
+    try {
+      raw = await readFile(pendingPath, "utf-8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+      throw err;
+    }
+    const filename = raw.trim();
+    if (!filename) return null;
+    return resolveSnapshotPath(dbDir, dbBase, `${BOOKMARK_PREFIX}${filename}`);
+  };
 
   const takeSnapshot = async (): Promise<string> => {
     const sqlite = getSqlite();
@@ -129,36 +178,94 @@ export function createNodeFilePitr(
         if (info.isSymbolicLink() || !info.isFile()) {
           throw new Error("Restore point snapshot is not a regular file");
         }
-        const undoBookmark = await takeSnapshot();
-        pendingRestorePath = snapshotPath;
-        return undoBookmark;
+        // Persist the pending restore before taking the undo snapshot so a crash mid-restore
+        // still applies the restore on next startup rather than stranding a migration hold.
+        const filename = bookmark.slice(BOOKMARK_PREFIX.length);
+        await writePendingRestore(filename);
+        try {
+          return await takeSnapshot();
+        } catch (err) {
+          await clearPendingRestore().catch(() => {});
+          throw err;
+        }
       },
     },
-    takePendingRestore() {
-      const next = pendingRestorePath;
-      pendingRestorePath = null;
-      return next;
-    },
-    clearPendingRestore() {
-      pendingRestorePath = null;
-    },
+    readPendingRestore,
+    clearPendingRestore,
   };
 }
 
 /**
- * Atomically replaces `dbFilePath` with a copy of `snapshotPath` and removes any stale WAL/SHM
- * sidecar files so the reopened SQLite handle reads the restored snapshot cleanly.
+ * Atomically replaces `dbFilePath` with a copy of `snapshotPath`, removing any stale WAL/SHM
+ * sidecar files before the rename so a crash between rename and cleanup cannot replay old WAL
+ * frames onto the restored database.
  */
 export async function applySnapshotFile(dbFilePath: string, snapshotPath: string): Promise<void> {
+  const info = await lstat(snapshotPath);
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error("Restore point snapshot is not a regular file");
+  }
   const resolvedDb = path.resolve(dbFilePath);
   const tmpPath = `${resolvedDb}.restoring-${randomUUID().slice(0, 8)}.tmp`;
   try {
     await copyFile(snapshotPath, tmpPath);
+    await unlink(`${resolvedDb}-wal`).catch(() => {});
+    await unlink(`${resolvedDb}-shm`).catch(() => {});
     await rename(tmpPath, resolvedDb);
   } catch (err) {
     await unlink(tmpPath).catch(() => {});
     throw err;
   }
-  await unlink(`${resolvedDb}-wal`).catch(() => {});
-  await unlink(`${resolvedDb}-shm`).catch(() => {});
+}
+
+/**
+ * Deletes expired or orphaned restore-point snapshot files and stray `.tmp` files next to the
+ * database on startup so snapshots do not grow without bound. Never throws.
+ */
+export async function pruneRestorePoints(
+  dbFilePath: string,
+  sqlite: MigratableDatabase,
+  now = Date.now(),
+): Promise<number> {
+  const resolvedDb = path.resolve(dbFilePath);
+  const dbDir = path.dirname(resolvedDb);
+  const dbBase = path.basename(resolvedDb);
+  const snapshotPrefix = `${dbBase}.restore-`;
+  const tempPrefix = `${dbBase}.`;
+
+  let deleted = 0;
+  try {
+    const rows = sqlite
+      .prepare(`SELECT bookmark, created_at FROM ${RESTORE_POINTS_TABLE}`)
+      .all() as Array<{ bookmark: string; created_at: string }>;
+    const keep = new Set<string>();
+    for (const row of rows) {
+      if (
+        typeof row.bookmark === "string" &&
+        row.bookmark.startsWith(BOOKMARK_PREFIX) &&
+        isRestorable({ createdAt: row.created_at }, now)
+      ) {
+        keep.add(row.bookmark.slice(BOOKMARK_PREFIX.length));
+      }
+    }
+
+    const entries = await readdir(dbDir);
+    for (const name of entries) {
+      const isSnapshot = name.startsWith(snapshotPrefix) && name.endsWith(".sqlite");
+      const isStrayTmp = name.startsWith(tempPrefix) && name.endsWith(".tmp");
+      if ((!isSnapshot || keep.has(name)) && !isStrayTmp) continue;
+      try {
+        await unlink(path.join(dbDir, name));
+        deleted += 1;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT" && code !== "EISDIR") {
+          console.warn(`[${APP_NAME}] Couldn't prune stale file ${name}`, err);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn(`[${APP_NAME}] Couldn't prune restore point files`, err);
+  }
+  return deleted;
 }
