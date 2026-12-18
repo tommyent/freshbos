@@ -11,6 +11,7 @@ services:
       FRESHBOS_FILES_DIR: /data/files
       HOST: 0.0.0.0
       PORT: 3000
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private}
     volumes:
       - freshbos_data:/data
     expose:

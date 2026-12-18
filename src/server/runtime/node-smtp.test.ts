@@ -257,4 +257,28 @@ describe("Node SMTP socket adapter (net/tls)", () => {
       })!.send(baseMessage),
     ).rejects.toThrow(/self-signed|unable to verify/i);
   });
+
+  it("refuses to send credentials or mail when a remote server omits STARTTLS", async () => {
+    const server = makeInMemoryTcpServer({});
+    configureEmailRuntime({ runtime: "node" });
+    configureSmtpConnector(createNodeSmtpConnector({}, server.connectTcp));
+
+    await expect(
+      createEmailTransport({
+        provider: "smtp",
+        apiKey: null,
+        host: "smtp.example.com",
+        port: 587,
+        secure: false,
+        user: "mailer",
+        pass: "secret",
+        from: "billing@example.com",
+        fromName: "Acme Inc.",
+        allowInsecure: false,
+      })!.send(baseMessage),
+    ).rejects.toThrow(/does not offer STARTTLS/i);
+
+    expect(server.log.some((line) => line.startsWith("AUTH"))).toBe(false);
+    expect(server.log.some((line) => line.startsWith("MAIL FROM"))).toBe(false);
+  });
 });

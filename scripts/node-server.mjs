@@ -7,10 +7,11 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import http from "node:http";
+import { BlockList, isIP } from "node:net";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 const MIME_TYPES = {
   ".css": "text/css; charset=utf-8",
@@ -33,32 +34,143 @@ const MIME_TYPES = {
   ".xml": "application/xml; charset=utf-8",
 };
 
-const ROOT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-const CLIENT_DIR = path.join(ROOT_DIR, "dist", "client");
-const SERVER_ENTRY = path.join(ROOT_DIR, "dist", "server", "server-node.js");
+const ROOT_DIR = path.resolve(import.meta.dirname, "..");
+const DEFAULT_CLIENT_DIR = path.join(ROOT_DIR, "dist", "client");
+const DEFAULT_SERVER_ENTRY = path.join(ROOT_DIR, "dist", "server", "server-node.js");
 
-const HOST = process.env.HOST?.trim() || "0.0.0.0";
-const PORT = Number(process.env.PORT ?? "3000");
+const PRIVATE_CIDRS = [
+  ["127.0.0.0", 8, "ipv4"],
+  ["10.0.0.0", 8, "ipv4"],
+  ["172.16.0.0", 12, "ipv4"],
+  ["192.168.0.0", 16, "ipv4"],
+  ["169.254.0.0", 16, "ipv4"],
+  ["fc00::", 7, "ipv6"],
+  ["fe80::", 10, "ipv6"],
+];
 
-if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
-  console.error(`[Freshbos] Invalid PORT: ${process.env.PORT}`);
-  process.exit(1);
+/** Normalizes an IP address (strips IPv6 brackets, zone IDs, and `::ffff:` IPv4-mapped prefixes). */
+export function normalizeIp(raw) {
+  if (typeof raw !== "string") return "";
+  let ip = raw.trim();
+  if (!ip) return "";
+  if (ip.startsWith("[") && ip.endsWith("]")) ip = ip.slice(1, -1);
+  const zoneIdx = ip.indexOf("%");
+  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
+  if (ip.toLowerCase().startsWith("::ffff:")) {
+    const v4 = ip.slice(7);
+    if (isIP(v4) === 4) return v4;
+  }
+  return isIP(ip) ? ip : "";
 }
 
-const mod = await import(pathToFileURL(SERVER_ENTRY).href);
-const serverEntry = mod.default;
-const initNodeRuntime = mod.initNodeRuntime;
-const closeNodeRuntime = mod.closeNodeRuntime;
+/**
+ * Parses `TRUSTED_PROXIES` (comma-separated IPs, CIDRs, or presets `none`, `loopback`, `private`).
+ * Empty/unset or `none` trusts no proxies.
+ */
+export function parseTrustedProxies(spec) {
+  const list = new BlockList();
+  const raw = typeof spec === "string" ? spec.trim() : "";
+  if (!raw || raw.toLowerCase() === "none") {
+    return { isTrusted: () => false };
+  }
 
-if (typeof serverEntry?.fetch !== "function") {
-  console.error(`[Freshbos] Built server entry (${SERVER_ENTRY}) has no default.fetch() handler.`);
-  process.exit(1);
+  for (const part of raw.split(",")) {
+    const token = part.trim();
+    if (!token) continue;
+    const lower = token.toLowerCase();
+    if (lower === "none") continue;
+    if (lower === "loopback") {
+      list.addSubnet("127.0.0.0", 8, "ipv4");
+      list.addAddress("::1", "ipv6");
+      continue;
+    }
+    if (lower === "private") {
+      for (const [netAddr, prefix, type] of PRIVATE_CIDRS) {
+        list.addSubnet(netAddr, prefix, type);
+      }
+      list.addAddress("::1", "ipv6");
+      continue;
+    }
+    const slash = token.indexOf("/");
+    if (slash >= 0) {
+      const addr = normalizeIp(token.slice(0, slash));
+      const prefixStr = token.slice(slash + 1).trim();
+      const family = isIP(addr);
+      if (!family || !/^\d+$/.test(prefixStr)) {
+        throw new Error(`Invalid TRUSTED_PROXIES entry: ${token}`);
+      }
+      const prefix = Number(prefixStr);
+      const maxPrefix = family === 4 ? 32 : 128;
+      if (prefix < 0 || prefix > maxPrefix) {
+        throw new Error(`Invalid TRUSTED_PROXIES prefix length: ${token}`);
+      }
+      list.addSubnet(addr, prefix, family === 4 ? "ipv4" : "ipv6");
+    } else {
+      const addr = normalizeIp(token);
+      const family = isIP(addr);
+      if (!family) {
+        throw new Error(`Invalid TRUSTED_PROXIES entry: ${token}`);
+      }
+      list.addAddress(addr, family === 4 ? "ipv4" : "ipv6");
+    }
+  }
+
+  return {
+    isTrusted(rawIp) {
+      const ip = normalizeIp(rawIp);
+      const family = isIP(ip);
+      if (!family) return false;
+      return list.check(ip, family === 4 ? "ipv4" : "ipv6");
+    },
+  };
 }
 
-// Validate environment variables, open SQLite, run migrations and print any first-run setup code now.
-const backend = typeof initNodeRuntime === "function" ? initNodeRuntime() : null;
+function headerValues(raw) {
+  if (raw === undefined) return [];
+  const items = Array.isArray(raw) ? raw : [String(raw)];
+  const out = [];
+  for (const item of items) {
+    for (const part of item.split(",")) {
+      const trimmed = part.trim();
+      if (trimmed) out.push(trimmed);
+    }
+  }
+  return out;
+}
 
-function resolveStaticFile(pathname) {
+/**
+ * Resolves the client IP. Only trusts `X-Forwarded-For` / `X-Real-IP` when the TCP peer is in
+ * `trustedProxies`, and walks right-to-left to pick the rightmost untrusted hop.
+ */
+export function resolveClientIp(nodeHeaders, remoteAddress, trustedProxies) {
+  const peerIp = normalizeIp(remoteAddress ?? "");
+  if (!peerIp) return "";
+  if (!trustedProxies?.isTrusted(peerIp)) return peerIp;
+
+  const forwarded = headerValues(nodeHeaders["x-forwarded-for"]);
+  if (forwarded.length > 0) {
+    const chain = [...forwarded, peerIp];
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      const hop = normalizeIp(chain[i]);
+      if (!hop) continue;
+      if (!trustedProxies.isTrusted(hop)) return hop;
+    }
+    for (const entry of forwarded) {
+      const hop = normalizeIp(entry);
+      if (hop) return hop;
+    }
+    return peerIp;
+  }
+
+  const realIps = headerValues(nodeHeaders["x-real-ip"]);
+  for (let i = realIps.length - 1; i >= 0; i -= 1) {
+    const hop = normalizeIp(realIps[i]);
+    if (hop) return hop;
+  }
+  return peerIp;
+}
+
+export function resolveStaticFile(pathname, clientDir = DEFAULT_CLIENT_DIR) {
   let decoded;
   try {
     decoded = decodeURIComponent(pathname);
@@ -67,8 +179,9 @@ function resolveStaticFile(pathname) {
   }
   if (!decoded || decoded === "/" || decoded.includes("\0") || decoded.includes("\\")) return null;
   const rel = decoded.replace(/^\/+/, "");
-  const full = path.resolve(CLIENT_DIR, rel);
-  if (!full.startsWith(`${CLIENT_DIR}${path.sep}`)) return null;
+  const resolvedClientDir = path.resolve(clientDir);
+  const full = path.resolve(resolvedClientDir, rel);
+  if (!full.startsWith(`${resolvedClientDir}${path.sep}`)) return null;
   return full;
 }
 
@@ -78,9 +191,9 @@ function cacheControlFor(pathname) {
   return "public, max-age=3600";
 }
 
-async function tryServeStatic(req, res, pathname) {
+async function tryServeStatic(req, res, pathname, clientDir) {
   if (req.method !== "GET" && req.method !== "HEAD") return false;
-  const filePath = resolveStaticFile(pathname);
+  const filePath = resolveStaticFile(pathname, clientDir);
   if (!filePath) return false;
   let info;
   try {
@@ -110,20 +223,39 @@ async function tryServeStatic(req, res, pathname) {
   return true;
 }
 
-function buildRequestUrl(req) {
-  const rawProto = String(req.headers["x-forwarded-proto"] ?? "")
-    .split(",")[0]
-    ?.trim()
-    .toLowerCase();
-  const proto = rawProto === "https" || rawProto === "http" ? rawProto : "http";
-  const rawHost = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "")
-    .split(",")[0]
-    ?.trim();
-  const host = rawHost || `localhost:${PORT}`;
-  return new URL(req.url || "/", `${proto}://${host}`);
+function rightmostForwardedProto(nodeHeaders) {
+  const values = headerValues(nodeHeaders["x-forwarded-proto"]);
+  for (let i = values.length - 1; i >= 0; i -= 1) {
+    const val = values[i].toLowerCase();
+    if (val === "https" || val === "http") return val;
+  }
+  return null;
 }
 
-function toWebHeaders(nodeHeaders, remoteAddress) {
+function rightmostForwardedHost(nodeHeaders) {
+  const values = headerValues(nodeHeaders["x-forwarded-host"]);
+  return values.length > 0 ? values[values.length - 1] : null;
+}
+
+export function buildRequestUrl(req, { port = 3000, trustedProxies } = {}) {
+  const peerIp = normalizeIp(req.socket?.remoteAddress ?? "");
+  const trusted = Boolean(peerIp && trustedProxies?.isTrusted(peerIp));
+
+  const proto = trusted ? (rightmostForwardedProto(req.headers) ?? "http") : "http";
+  const candidateHost = trusted
+    ? (rightmostForwardedHost(req.headers) ?? String(req.headers.host ?? "").trim())
+    : String(req.headers.host ?? "").trim();
+  const fallbackHost = `localhost:${port}`;
+  const host = candidateHost || fallbackHost;
+
+  try {
+    return new URL(req.url || "/", `${proto}://${host}`);
+  } catch {
+    return new URL(req.url || "/", `${proto}://${fallbackHost}`);
+  }
+}
+
+export function toWebHeaders(nodeHeaders, remoteAddress, { trustedProxies } = {}) {
   const headers = new Headers();
   for (const [key, value] of Object.entries(nodeHeaders)) {
     if (value === undefined) continue;
@@ -133,64 +265,164 @@ function toWebHeaders(nodeHeaders, remoteAddress) {
       headers.set(key, value);
     }
   }
-  if (!headers.has("x-forwarded-for") && !headers.has("x-real-ip") && remoteAddress) {
-    headers.set("x-real-ip", remoteAddress);
+
+  // Never trust Cloudflare's edge header on the Node server (a client can forge it).
+  headers.delete("cf-connecting-ip");
+
+  const peerIp = normalizeIp(remoteAddress ?? "");
+  const trusted = Boolean(peerIp && trustedProxies?.isTrusted(peerIp));
+  const clientIp = resolveClientIp(nodeHeaders, remoteAddress, trustedProxies);
+  if (clientIp) {
+    headers.set("x-forwarded-for", clientIp);
+    headers.set("x-real-ip", clientIp);
+  } else {
+    headers.delete("x-forwarded-for");
+    headers.delete("x-real-ip");
   }
+
+  if (!trusted) {
+    headers.delete("x-forwarded-proto");
+    headers.delete("x-forwarded-host");
+  } else {
+    const proto = rightmostForwardedProto(nodeHeaders);
+    if (proto) headers.set("x-forwarded-proto", proto);
+    else headers.delete("x-forwarded-proto");
+
+    const host = rightmostForwardedHost(nodeHeaders);
+    if (host) headers.set("x-forwarded-host", host);
+    else headers.delete("x-forwarded-host");
+  }
+
   return headers;
 }
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const url = buildRequestUrl(req);
-    if (await tryServeStatic(req, res, url.pathname)) return;
+export function createNodeHttpServer({
+  serverEntry,
+  clientDir = DEFAULT_CLIENT_DIR,
+  port = 3000,
+  trustedProxies = parseTrustedProxies("none"),
+}) {
+  return http.createServer(async (req, res) => {
+    try {
+      const url = buildRequestUrl(req, { port, trustedProxies });
+      if (await tryServeStatic(req, res, url.pathname, clientDir)) return;
 
-    const method = (req.method || "GET").toUpperCase();
-    const hasBody = method !== "GET" && method !== "HEAD";
-    const init = {
-      method,
-      headers: toWebHeaders(req.headers, req.socket.remoteAddress),
-      ...(hasBody ? { body: Readable.toWeb(req), duplex: "half" } : {}),
-    };
-    const webRequest = new Request(url.toString(), init);
-    const webResponse = await serverEntry.fetch(webRequest);
+      const method = (req.method || "GET").toUpperCase();
+      const hasBody = method !== "GET" && method !== "HEAD";
+      const init = {
+        method,
+        headers: toWebHeaders(req.headers, req.socket.remoteAddress, { trustedProxies }),
+        ...(hasBody ? { body: Readable.toWeb(req), duplex: "half" } : {}),
+      };
+      const webRequest = new Request(url.toString(), init);
+      const webResponse = await serverEntry.fetch(webRequest);
 
-    res.setHeaders(webResponse.headers);
-    res.writeHead(webResponse.status, webResponse.statusText);
-    if (method === "HEAD" || !webResponse.body) {
-      res.end();
-      return;
+      res.setHeaders(webResponse.headers);
+      res.writeHead(webResponse.status, webResponse.statusText);
+      if (method === "HEAD" || !webResponse.body) {
+        res.end();
+        return;
+      }
+      await pipeline(Readable.fromWeb(webResponse.body), res);
+    } catch (err) {
+      console.error("[Freshbos] Unhandled request error", err);
+      if (!res.headersSent) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "Internal server error" }));
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
     }
-    await pipeline(Readable.fromWeb(webResponse.body), res);
-  } catch (err) {
-    console.error("[Freshbos] Unhandled request error", err);
-    if (!res.headersSent) {
-      res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ ok: false, error: "Internal server error" }));
-    } else if (!res.destroyed) {
-      res.destroy();
-    }
-  }
-});
-
-let shuttingDown = false;
-function shutdown(signal) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  console.log(`[Freshbos] Received ${signal}, shutting down...`);
-  server.close(() => {
-    if (typeof closeNodeRuntime === "function") closeNodeRuntime();
-    process.exit(0);
   });
-  setTimeout(() => {
-    if (typeof closeNodeRuntime === "function") closeNodeRuntime();
-    process.exit(1);
-  }, 10_000).unref();
 }
 
-process.on("SIGTERM", () => shutdown("SIGTERM"));
-process.on("SIGINT", () => shutdown("SIGINT"));
+export function createShutdownHandler({
+  server,
+  closeRuntime,
+  timeoutMs = 10_000,
+  exit = (code) => process.exit(code),
+}) {
+  let shuttingDown = false;
+  return function shutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Freshbos] Received ${signal}, shutting down...`);
+    const timer = setTimeout(() => {
+      void Promise.resolve(closeRuntime?.())
+        .catch(() => {})
+        .finally(() => exit(1));
+    }, timeoutMs);
+    timer.unref?.();
 
-server.listen(PORT, HOST, () => {
-  const details = backend ? ` (db: ${backend.databaseUrl}, files: ${backend.filesDir})` : "";
-  console.log(`[Freshbos] Listening on http://${HOST}:${PORT}${details}`);
-});
+    server.close(() => {
+      clearTimeout(timer);
+      void Promise.resolve(closeRuntime?.())
+        .catch((err) => {
+          console.error("[Freshbos] Error while closing runtime", err);
+        })
+        .finally(() => exit(0));
+    });
+    // Drop idle keep-alive sockets (e.g. Caddy's upstream pool) so server.close() finishes promptly.
+    server.closeIdleConnections?.();
+  };
+}
+
+export async function startNodeServer() {
+  const host = process.env.HOST?.trim() || "0.0.0.0";
+  const port = Number(process.env.PORT ?? "3000");
+
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`[Freshbos] Invalid PORT: ${process.env.PORT}`);
+    process.exit(1);
+  }
+
+  let trustedProxies;
+  try {
+    trustedProxies = parseTrustedProxies(process.env.TRUSTED_PROXIES ?? "none");
+  } catch (err) {
+    console.error(`[Freshbos] ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+
+  const mod = await import(pathToFileURL(DEFAULT_SERVER_ENTRY).href);
+  const serverEntry = mod.default;
+  const initNodeRuntime = mod.initNodeRuntime;
+  const closeNodeRuntime = mod.closeNodeRuntime;
+
+  if (typeof serverEntry?.fetch !== "function") {
+    console.error(
+      `[Freshbos] Built server entry (${DEFAULT_SERVER_ENTRY}) has no default.fetch() handler.`,
+    );
+    process.exit(1);
+  }
+
+  // Validate environment variables, open SQLite, run migrations and print any first-run setup code now.
+  const backend = typeof initNodeRuntime === "function" ? initNodeRuntime() : null;
+  if (backend?.ready) await backend.ready;
+
+  const server = createNodeHttpServer({
+    serverEntry,
+    clientDir: DEFAULT_CLIENT_DIR,
+    port,
+    trustedProxies,
+  });
+
+  const shutdown = createShutdownHandler({
+    server,
+    closeRuntime: typeof closeNodeRuntime === "function" ? closeNodeRuntime : undefined,
+  });
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+
+  server.listen(port, host, () => {
+    const details = backend ? ` (db: ${backend.databaseUrl}, files: ${backend.filesDir})` : "";
+    console.log(`[Freshbos] Listening on http://${host}:${port}${details}`);
+  });
+}
+
+const isMain =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
+
+if (isMain) {
+  await startNodeServer();
+}
