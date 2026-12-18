@@ -63,9 +63,12 @@ import {
   runScheduledWork,
   startupPendingAlarmAt,
 } from "./scheduled-work";
+import type { ScheduledWorkDeps } from "./scheduled-work";
 
 /** Cap single setTimeout delays so values never overflow Node's 32-bit timer limit (~24.8 days). */
 const MAX_TIMER_MS = 6 * 60 * 60 * 1000;
+/** Retry delay when a scheduled background step throws without returning a next run time. */
+const ALARM_RETRY_DELAY_MS = 5 * 60 * 1000;
 
 export type NodeStoragePaths = {
   databaseUrl: string;
@@ -114,6 +117,8 @@ export type NodeBackendOptions = {
   databaseUrl?: string;
   filesDir?: string;
   smtpConnector?: SmtpConnector;
+  scheduledWork?: (deps: ScheduledWorkDeps) => Promise<number | null>;
+  retryDelayMs?: number;
 };
 
 export interface NodeBackend {
@@ -166,9 +171,13 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
     : null;
   configurePitr(filePitr?.storage ?? null);
 
+  const runWork = options.scheduledWork ?? runScheduledWork;
+  const retryDelayMs = options.retryDelayMs ?? ALARM_RETRY_DELAY_MS;
+
   let alarmTimer: ReturnType<typeof setTimeout> | null = null;
   let alarmScheduledAt: number | null = null;
   let alarmRunning = false;
+  let alarmPromise: Promise<void> | null = null;
   let pendingRescheduleAt: number | null = null;
 
   const clearAlarmTimer = () => {
@@ -207,20 +216,28 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
   const runAlarm = async (): Promise<void> => {
     if (closed || recovery || alarmRunning || !sqlite) return;
     alarmRunning = true;
-    try {
-      const next = await runScheduledWork({ db, sqlite, services });
-      if (next !== null) {
+    const task = (async () => {
+      try {
+        const next = await runWork({ db, sqlite, services });
+        if (next !== null) {
+          pendingRescheduleAt =
+            pendingRescheduleAt === null ? next : Math.min(pendingRescheduleAt, next);
+        }
+      } catch (err) {
+        console.error(`[${APP_NAME}] Scheduled background work failed`, err);
+        const retryAt = Date.now() + retryDelayMs;
         pendingRescheduleAt =
-          pendingRescheduleAt === null ? next : Math.min(pendingRescheduleAt, next);
+          pendingRescheduleAt === null ? retryAt : Math.min(pendingRescheduleAt, retryAt);
+      } finally {
+        alarmRunning = false;
+        alarmPromise = null;
+        const next = pendingRescheduleAt;
+        pendingRescheduleAt = null;
+        if (next !== null && !closed && !recovery) scheduleAlarm(next);
       }
-    } catch (err) {
-      console.error(`[${APP_NAME}] Scheduled background work failed`, err);
-    } finally {
-      alarmRunning = false;
-      const next = pendingRescheduleAt;
-      pendingRescheduleAt = null;
-      if (next !== null && !closed && !recovery) scheduleAlarm(next);
-    }
+    })();
+    alarmPromise = task;
+    await task;
   };
 
   const start = async (): Promise<void> => {
@@ -374,6 +391,7 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
     async restart() {
       await ready;
       clearAlarmTimer();
+      if (alarmPromise) await alarmPromise.catch(() => {});
       const pendingSnapshot = filePitr?.takePendingRestore() ?? null;
       if (sqlite) {
         try {
@@ -410,6 +428,7 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
       clearAlarmTimer();
       filePitr?.clearPendingRestore();
       await ready.catch(() => {});
+      if (alarmPromise) await alarmPromise.catch(() => {});
       if (sqlite) {
         try {
           sqlite.pragma("wal_checkpoint(TRUNCATE)");

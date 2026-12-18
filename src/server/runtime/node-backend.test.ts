@@ -371,3 +371,77 @@ describe("Node backend recovery mode and pre-migration restore points", () => {
     }
   });
 });
+
+describe("Node backend background retries, shutdown, and SQLite settings", () => {
+  it("reschedules a retry when a background step throws without returning a next time", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const dataDir = makeTempDir();
+    let attempts = 0;
+    let resolveSecond!: () => void;
+    const secondRun = new Promise<void>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    const backend = createNodeBackend({
+      env: { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir },
+      retryDelayMs: 25,
+      scheduledWork: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("transient import failure");
+        resolveSecond();
+        return null;
+      },
+    });
+    backends.push(backend);
+
+    await backend.runAlarmNow();
+    expect(attempts).toBe(1);
+
+    await secondRun;
+    expect(attempts).toBe(2);
+  });
+
+  it("waits for an in-flight background job before checkpointing and closing SQLite", async () => {
+    const dataDir = makeTempDir();
+    const order: string[] = [];
+    let releaseJob!: () => void;
+    const jobGate = new Promise<void>((resolve) => {
+      releaseJob = resolve;
+    });
+    let jobStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      jobStarted = resolve;
+    });
+
+    const backend = createNodeBackend({
+      env: { ENVIRONMENT: "development", FRESHBOS_DATA_DIR: dataDir },
+      scheduledWork: async ({ sqlite }) => {
+        order.push("job:start");
+        jobStarted();
+        await jobGate;
+        // SQLite must still be open until the in-flight job finishes.
+        const val = sqlite.pragma("busy_timeout", { simple: true });
+        expect(val).toBe(5000);
+        order.push("job:done");
+        return null;
+      },
+    });
+    backends.push(backend);
+
+    const alarmRun = backend.runAlarmNow();
+    await startedPromise;
+
+    const closePromise = backend.close().then(() => {
+      order.push("close:done");
+    });
+    // Give close() a tick to confirm it does not finish before the job finishes.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual(["job:start"]);
+
+    releaseJob();
+    await Promise.all([alarmRun, closePromise]);
+    backends.pop();
+
+    expect(order).toEqual(["job:start", "job:done", "close:done"]);
+  });
+});
