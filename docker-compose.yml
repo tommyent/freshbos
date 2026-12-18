@@ -1,4 +1,5 @@
 services:
+  # Run a single replica only: SQLite does not support multiple writer containers on the same file.
   freshbos:
     build: .
     restart: unless-stopped
