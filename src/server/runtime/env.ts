@@ -133,27 +133,45 @@ export type RuntimeConfig = {
 
 const cache = new WeakMap<object, RuntimeConfig>();
 
-/** Validates the Worker env once per env object and returns the parsed config. */
-export function loadRuntimeConfig(env: WorkerEnv): RuntimeConfig {
+/**
+ * Validates the runtime env once per env object and returns the parsed config.
+ * Worker envs default to `runtime: "worker"`; the Node server marks its env with
+ * `__FRESHBOS_RUNTIME__: "node"` (or passes `{ runtime: "node" }`).
+ */
+export function loadRuntimeConfig(
+  env: WorkerEnv | Record<string, unknown>,
+  options?: { runtime?: "node" | "worker" },
+): RuntimeConfig {
   const cached = cache.get(env);
   if (cached) return cached;
 
+  const runtime: "node" | "worker" =
+    options?.runtime ??
+    ((env as { __FRESHBOS_RUNTIME__?: unknown }).__FRESHBOS_RUNTIME__ === "node"
+      ? "node"
+      : "worker");
+
   const vars: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) if (typeof value === "string") vars[key] = value;
+  for (const [key, value] of Object.entries(env)) {
+    if (key === "__FRESHBOS_RUNTIME__") continue;
+    if (typeof value === "string") vars[key] = value;
+  }
 
   const parsed = VarsSchema.safeParse(vars);
   if (!parsed.success) {
     const problems = parsed.error.issues
       .map((i) => `  - ${i.path.join(".")}: ${i.message}`)
       .join("\n");
-    throw new Error(
-      `Invalid Freshbos configuration (check cloudflare.config.ts env, secrets and .dev.vars):\n${problems}`,
-    );
+    const where =
+      runtime === "node"
+        ? "check your environment variables / .env"
+        : "check cloudflare.config.ts env, secrets and .dev.vars";
+    throw new Error(`Invalid Freshbos configuration (${where}):\n${problems}`);
   }
   const v = parsed.data;
   const config: RuntimeConfig = {
     runtimeEnv: {
-      runtime: "worker",
+      runtime,
       appUrl: v.APP_URL ? v.APP_URL.replace(/\/$/, "") : null,
       production: v.ENVIRONMENT !== "development",
       allowedOrigins: (v.ALLOWED_ORIGINS ?? "")

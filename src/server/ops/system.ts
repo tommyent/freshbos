@@ -5,9 +5,9 @@ import { defineOp, OpError } from "./types";
 /** GET /api/health. Never returns secrets, paths or counts. */
 export const health = defineOp({
   access: "public",
-  run: () => ({
+  run: ({ env }) => ({
     ok: true as const,
-    runtime: "worker" as const,
+    runtime: env.runtime,
     version: APP_VERSION,
     commit: APP_COMMIT,
   }),

@@ -5,18 +5,15 @@
  *   (through `callDb()` in src/server/rpc.ts). Session checks, RBAC and the operation all run here,
  *   in one round trip, against the synchronous SQLite API.
  * - The object has no `fetch` handler: HTTP is only ever served by the Start routes in the Worker.
- * - `alarm()` runs background work: the in-app FreshBooks import advances one bounded step per alarm
- *   (src/server/freshbooks/import-job.ts), and AI categorization works through new uncategorized
- *   expenses in small batches (src/server/ai/categorize.ts). The alarm re-arms for whichever needs
- *   to run next. Recurring invoices and recurring expenses (src/server/recurring) run here too, and
- *   late-payment reminders and late fees (src/server/reminders), and outbound webhook deliveries
- *   (src/server/webhooks).
+ * - `alarm()` runs background work via `runScheduledWork()` (src/server/runtime/scheduled-work.ts):
+ *   in-app FreshBooks import, AI categorization, recurring invoices and expenses, retainers,
+ *   reminders and late fees, automatic billing retries, daily bank refresh, notification emails,
+ *   push notifications and outbound webhook deliveries.
  * - Start-up saves a restore point (a point-in-time recovery bookmark) before it runs pending
  *   migrations (src/server/backups/restore-points.ts). If start-up throws, the object serves only
  *   recovery mode (src/server/backups/recovery.ts): every op answers 503 and /recovery can restore
  *   the database to before the update.
  */
-import { baselineAllInventory } from "../repositories/inventory";
 import { connect } from "cloudflare:sockets";
 import { DurableObject } from "cloudflare:workers";
 import { createWorkerSqliteDatabase, ensureWorkerSchema } from "../../db/d1-adapter";
@@ -24,31 +21,12 @@ import type { DatabaseClient, SqliteDatabase } from "../../db/d1-adapter";
 import { schemaStatus } from "../../db/migrations";
 import { APP_NAME } from "../../shared/app-info";
 import { APP_COMMIT, APP_VERSION } from "../../shared/version";
-import { aiCategorizationPendingAt, runAiCategorizationStep } from "../ai/categorize";
 import { configureAiBinding } from "../ai/decider";
 import type { WorkersAiBinding } from "../ai/decider";
-import {
-  deliverNotificationEmails,
-  notificationsPendingAt,
-} from "../notifications/notification-emails";
-import { deliverPushNotifications, pushesPendingAt } from "../notifications/push";
-import { recurringPendingAt, runRecurringStep } from "../recurring/recurring";
-import { deliverWebhooks, webhooksPendingAt } from "../webhooks/webhooks";
-import { retainersPendingAt, runRetainersStep } from "../recurring/retainers";
-import { recordLockedSkips } from "../recurring/locked-skips";
-import type { LockedSkip } from "../recurring/locked-skips";
-import { remindersPendingAt, runRemindersStep } from "../reminders/reminders";
-import { autoBillRetriesPendingAt, runAutoBillRetriesStep } from "../payments/autobill-retries";
-import { bankRefreshPendingAt, runBankRefreshStep } from "../banking/bank-refresh";
-import {
-  recurringExpensesPendingAt,
-  runRecurringExpensesStep,
-} from "../recurring/recurring-expenses";
 import { createServices, prepareDatabase } from "../app-context";
 import type { AppServices } from "../app-context";
-import { freshbooksHosts } from "../freshbooks/client";
-import { pendingAlarmAt, runImportStep } from "../freshbooks/import-job";
 import { handleAuthRequest } from "../auth/handler";
+import type { SerializedRequest, SerializedResponse } from "../auth/handler";
 import {
   enterRecovery,
   handleRecovery,
@@ -71,13 +49,11 @@ import {
   markUpdateCompleted,
 } from "../backups/restore-points";
 import type { PitrStorage, RestoreCarry } from "../backups/restore-points";
-import type { SerializedRequest, SerializedResponse } from "../auth/handler";
 import { executeOp } from "../ops/execute";
-import { getStripeCheckoutConfig } from "../ops/public-shared";
 import { prepareSetupCode } from "../ops/setup";
+import type { OpResult, RequestMeta } from "../ops/types";
 import { ingestReceiptEmail } from "../receipts/inbox";
 import type { InboundReceiptEmail, IngestResult } from "../receipts/types";
-import type { OpResult, RequestMeta } from "../ops/types";
 import { configureSecretKey, isEncryptionEnabled } from "../security/secret-box";
 import {
   configureEmailBinding,
@@ -88,6 +64,13 @@ import type { EmailBinding, SmtpConnector } from "../services/email-service";
 import { createFileStorage } from "../storage/sqlite-file-storage";
 import { loadRuntimeConfig } from "./env";
 import type { RuntimeConfig, WorkerEnv } from "./env";
+import {
+  aiPendingAt,
+  mutationPendingAlarmAt,
+  notifyPendingAlarmAt,
+  runScheduledWork,
+  startupPendingAlarmAt,
+} from "./scheduled-work";
 
 export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   private db!: DatabaseClient;
@@ -176,12 +159,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     prepareSetupCode(this.services);
 
     // Resume background work after a restart or deploy: re-arm the alarm if a job is still active.
-    let pending = earliest(
-      earliest(pendingAlarmAt(sqlite), this.aiPendingAt()),
-      earliest(this.recurringAt(), earliest(this.notificationsAt(), this.remindersAt())),
-    );
-    pending = earliest(earliest(pending, this.webhooksAt()), this.bankRefreshAt());
-    pending = earliest(pending, this.autoBillRetriesAt());
+    const pending = startupPendingAlarmAt(this.db, sqlite);
     if (pending !== null) this.ctx.waitUntil(this.scheduleAlarm(pending));
   }
 
@@ -191,199 +169,14 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     if (current === null || current > atMs) await this.ctx.storage.setAlarm(atMs);
   }
 
-  /** When background AI categorization should run, or null. Never throws. */
-  private aiPendingAt(): number | null {
-    try {
-      return aiCategorizationPendingAt({ db: this.db, sqlite: this.sqlite! });
-    } catch {
-      return null;
-    }
-  }
-
-  /** When recurring invoices, recurring expenses or retainer periods are next due, or null. Never throws. */
-  private recurringAt(): number | null {
-    let invoicesAt: number | null = null;
-    let expensesAt: number | null = null;
-    try {
-      invoicesAt = recurringPendingAt(this.db);
-    } catch {
-      invoicesAt = null;
-    }
-    try {
-      expensesAt = recurringExpensesPendingAt(this.db);
-    } catch {
-      expensesAt = null;
-    }
-    let retainersAt: number | null = null;
-    try {
-      retainersAt = retainersPendingAt(this.db);
-    } catch {
-      retainersAt = null;
-    }
-    return earliest(earliest(invoicesAt, expensesAt), retainersAt);
-  }
-
-  /** When a late-payment reminder or late fee is next due, or null. Never throws. */
-  private remindersAt(): number | null {
-    try {
-      return remindersPendingAt(this.db, this.sqlite!);
-    } catch {
-      return null;
-    }
-  }
-
-  /** When queued notification emails or push notifications are next due, or null. Never throws. */
-  private notificationsAt(): number | null {
-    let emailsAt: number | null = null;
-    let pushesAt: number | null = null;
-    try {
-      emailsAt = notificationsPendingAt(this.db);
-    } catch {
-      emailsAt = null;
-    }
-    try {
-      pushesAt = pushesPendingAt(this.db);
-    } catch {
-      pushesAt = null;
-    }
-    return earliest(emailsAt, pushesAt);
-  }
-
-  /** When the next retry of a failed automatic charge is due, or null. Never throws. */
-  private autoBillRetriesAt(): number | null {
-    try {
-      return autoBillRetriesPendingAt(this.db);
-    } catch {
-      return null;
-    }
-  }
-
-  /** When a live bank connection's daily refresh is next due, or null. Never throws. */
-  private bankRefreshAt(): number | null {
-    try {
-      return bankRefreshPendingAt(this.db);
-    } catch {
-      return null;
-    }
-  }
-
-  /** When the next outbound webhook delivery is due, or null. Never throws. */
-  private webhooksAt(): number | null {
-    try {
-      return webhooksPendingAt(this.sqlite!);
-    } catch {
-      return null;
-    }
-  }
-
-  /** Durable Object alarm: one step of the in-app FreshBooks import, one AI batch, any due recurring invoices and expenses, reminders and late fees, and queued notification emails, then the next alarm. */
+  /** Durable Object alarm: one step of every background job, then re-arm for whichever is next. */
   async alarm(): Promise<void> {
     if (this.recovery) return;
-    const { nextRunAt: importAt } = await runImportStep({
-      sqlite: this.sqlite!,
-      storage: this.services.storage,
-      fetch: this.services.fetch,
-      hosts: freshbooksHosts(this.config.runtimeEnv),
-      // Imported invoices already took their stock in FreshBooks: record it without changing counts.
-      onCompleted: () => baselineAllInventory(this.db),
-    });
-    let aiAt: number | null = null;
-    try {
-      aiAt = await runAiCategorizationStep({
-        db: this.db,
-        sqlite: this.sqlite!,
-        recordEvent: this.services.recordEvent,
-      });
-    } catch (err) {
-      console.error(`[${APP_NAME}] AI categorization step failed`, err);
-    }
-    // Catch-up dates skipped because the books are locked: one notification for all three steps.
-    const lockedSkips: LockedSkip[] = [];
-    let recurringAt: number | null = null;
-    try {
-      recurringAt = await runRecurringStep({
-        db: this.db,
-        sqlite: this.sqlite!,
-        stripe: getStripeCheckoutConfig(this.services),
-        recordEvent: this.services.recordEvent,
-        lockedSkips,
-      });
-    } catch (err) {
-      console.error(`[${APP_NAME}] Recurring invoices step failed`, err);
-    }
-    try {
-      recurringAt = earliest(
-        recurringAt,
-        await runRetainersStep({
-          db: this.db,
-          sqlite: this.sqlite!,
-          stripe: getStripeCheckoutConfig(this.services),
-          recordEvent: this.services.recordEvent,
-          lockedSkips,
-        }),
-      );
-    } catch (err) {
-      console.error(`[${APP_NAME}] Retainer periods step failed`, err);
-    }
-    let recurringExpensesAt: number | null = null;
-    try {
-      recurringExpensesAt = await runRecurringExpensesStep({
-        db: this.db,
-        sqlite: this.sqlite!,
-        recordEvent: this.services.recordEvent,
-        lockedSkips,
-      });
-    } catch (err) {
-      console.error(`[${APP_NAME}] Recurring expenses step failed`, err);
-    }
-    try {
-      recordLockedSkips(this.services.recordEvent, lockedSkips);
-    } catch (err) {
-      console.error(`[${APP_NAME}] Recording skipped locked dates failed`, err);
-    }
-    // After recurring invoices, so an invoice issued today is looked at too.
-    let remindersAt: number | null = null;
-    try {
-      remindersAt = await runRemindersStep({
-        db: this.db,
-        sqlite: this.sqlite!,
-        appUrl: this.config.runtimeEnv.appUrl,
-        recordEvent: this.services.recordEvent,
-      });
-    } catch (err) {
-      console.error(`[${APP_NAME}] Reminders and late fees step failed`, err);
-    }
-    // Retries of failed automatic charges (FreshBooks: once, 24 hours later). Never throws.
-    const retriesAt = await runAutoBillRetriesStep({
+    const next = await runScheduledWork({
       db: this.db,
       sqlite: this.sqlite!,
-      stripe: getStripeCheckoutConfig(this.services),
-      recordEvent: this.services.recordEvent,
+      services: this.services,
     });
-    // Live bank connections: the daily refresh. A connection that broke queues the owner's email.
-    const bankAt = await runBankRefreshStep({
-      db: this.db,
-      recordEvent: this.services.recordEvent,
-      vars: this.config.runtimeEnv.vars,
-    });
-    // Last, so emails queued by the steps above (a recurring invoice sent) go out in this run.
-    const emailsAt = await deliverNotificationEmails({ db: this.db, sqlite: this.sqlite! });
-    const pushesAt = await deliverPushNotifications({
-      db: this.db,
-      sqlite: this.sqlite!,
-      appUrl: this.config.runtimeEnv.appUrl,
-      fetch: this.services.fetch,
-    });
-    const notifyAt = earliest(emailsAt, pushesAt);
-    // Webhooks for every change above (and the ops since the last run).
-    const webhooksAt = await deliverWebhooks({ db: this.db, sqlite: this.sqlite! });
-    const next = earliest(
-      earliest(earliest(importAt, aiAt), earliest(webhooksAt, bankAt)),
-      earliest(
-        earliest(earliest(recurringAt, recurringExpensesAt), earliest(remindersAt, notifyAt)),
-        retriesAt,
-      ),
-    );
     if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 
@@ -400,29 +193,18 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       input,
       meta,
     );
-    // A change may have added uncategorized expenses (an import, a bank sync, a new expense) or
-    // turned AI categorization on: wake the background categorizer if it has work.
-    // A template (invoice or expense) created, edited or resumed may move the next recurring date.
-    // An invoice sent, paid or given a new due date (or new reminder settings) moves its reminders.
+    // A change may have added uncategorized expenses, moved a recurring/reminder/retry date, or
+    // updated a bank connection: wake the background alarm if work is due.
     if (result.ok && meta.method !== "GET") {
-      // A failed automatic charge (a Stripe webhook) schedules its retry.
-      const next = earliest(
-        earliest(earliest(this.aiPendingAt(), this.recurringAt()), this.autoBillRetriesAt()),
-        earliest(this.remindersAt(), this.bankRefreshAt()),
-      );
+      const next = mutationPendingAlarmAt(this.db, this.sqlite!);
       if (next !== null) await this.scheduleAlarm(next);
     }
-    // Any call can queue a notification email (a webhook, a client opening an invoice): send it soon.
-    // Any change can queue a webhook delivery too.
-    const notifyAt = earliest(this.notificationsAt(), this.webhooksAt());
+    // Any call can queue a notification email or webhook delivery: send it soon.
+    const notifyAt = notifyPendingAlarmAt(this.db, this.sqlite!);
     if (notifyAt !== null) await this.scheduleAlarm(notifyAt);
     return result;
   }
 
-  /**
-   * Workers RPC from the Worker's `email()` handler (src/server/receipts/email-handler.ts): a receipt
-   * emailed in by a team member becomes a draft expense or an upload.
-   */
   /** Better Auth (/api/auth/*, OAuth discovery): runs against this object's database. */
   async auth(request: SerializedRequest): Promise<SerializedResponse> {
     if (this.recovery)
@@ -434,12 +216,16 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     return handleAuthRequest(this.services, request);
   }
 
+  /**
+   * Workers RPC from the Worker's `email()` handler (src/server/receipts/email-handler.ts): a receipt
+   * emailed in by a team member becomes a draft expense or an upload.
+   */
   async receiveReceiptEmail(email: InboundReceiptEmail): Promise<IngestResult> {
     if (this.recovery) return { ok: false, reason: RECOVERY_MESSAGE };
     const result = await ingestReceiptEmail(this.services, email);
     // New expenses may be uncategorized: wake the background categorizer if it is on.
     if (result.ok && result.expenses.length) {
-      const next = this.aiPendingAt();
+      const next = aiPendingAt(this.db, this.sqlite!);
       if (next !== null) await this.scheduleAlarm(next);
     }
     return result;
@@ -473,10 +259,4 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     if (!this.sqlite) return;
     applyRestoreCarry(this.sqlite, carry, this.recovery ? undefined : this.services.recordEvent);
   }
-}
-
-function earliest(a: number | null, b: number | null): number | null {
-  if (a === null) return b;
-  if (b === null) return a;
-  return Math.min(a, b);
 }

@@ -154,7 +154,9 @@ export const completeSetup = defineOp({
     ) {
       throw new OpError(
         403,
-        "Enter the setup code printed in the server log (pnpm exec cf observability tail --worker <worker name>).",
+        services.env.runtime === "node"
+          ? "Enter the setup code printed in the server log."
+          : "Enter the setup code printed in the server log (pnpm exec cf observability tail --worker <worker name>).",
       );
     }
     const policy = validatePasswordPolicy(input.owner.password);

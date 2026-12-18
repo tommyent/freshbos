@@ -45,7 +45,11 @@ export function requestMeta(request: Request): RequestMeta {
     authorization: request.headers.get("authorization"),
     userAgent: request.headers.get("user-agent"),
     forwardedProto: request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ?? null,
-    clientIp: request.headers.get("cf-connecting-ip") ?? "unknown",
+    clientIp:
+      request.headers.get("cf-connecting-ip") ??
+      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+      request.headers.get("x-real-ip")?.trim() ??
+      "unknown",
   };
 }
 
@@ -271,7 +275,7 @@ export function apiHandlers(handlers: Partial<Record<Method, Handler>>) {
         policy = originPolicy();
       } catch (err) {
         console.error(err);
-        return errorResponse(500, "Server configuration error. Check the Worker logs.");
+        return errorResponse(500, "Server configuration error. Check the server logs.");
       }
       if (csrfBlocked(request, policy))
         return finalize(errorResponse(403, "Cross-origin request blocked"), request, policy);
