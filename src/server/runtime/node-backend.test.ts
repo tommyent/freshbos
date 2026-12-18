@@ -1,7 +1,11 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { WORKER_SCHEMA_DDL } from "../../db/client";
+import { MIGRATIONS, migrateDatabase, schemaStatus } from "../../db/migrations";
+import { createDatabase } from "../../db/node-sqlite";
+import { configurePitr } from "../backups/restore-points";
 import { loadRuntimeConfig } from "./env";
 import { createNodeBackend, resolveNodeStoragePaths } from "./node-backend";
 import type { NodeBackend } from "./node-backend";
@@ -27,9 +31,24 @@ function makeMeta(method: string, urlPath: string, cookie?: string) {
   };
 }
 
-afterEach(() => {
-  while (backends.length) backends.pop()!.close();
-  while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const last = MIGRATIONS.length - 1;
+const savedMigrations = [{ ...MIGRATIONS[last - 1]! }, { ...MIGRATIONS[last]! }];
+
+afterEach(async () => {
+  Object.assign(MIGRATIONS[last - 1]!, savedMigrations[0]);
+  Object.assign(MIGRATIONS[last]!, savedMigrations[1]);
+  while (backends.length) await backends.pop()!.close();
+  configurePitr(null);
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!;
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // ignore if already removed
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+  vi.restoreAllMocks();
 });
 
 describe("Node storage path and config selection", () => {
@@ -128,7 +147,7 @@ describe("Node backend lifecycle and persistence", () => {
     const sessionCookie = cookieHeader.split(";")[0];
     expect(sessionCookie).toContain("freshbos_session=");
 
-    // Upload a file via admin.seedFile (writes to disk storage)
+    // Upload a file via files.upload (writes to disk storage)
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
     const upload = await first.call(
       "files.upload",
@@ -161,7 +180,7 @@ describe("Node backend lifecycle and persistence", () => {
     expect(existsSync(path.join(dataDir, "freshbos.sqlite"))).toBe(true);
 
     // Close and reopen a brand-new backend pointing at the same volume directory
-    first.close();
+    await first.close();
     backends.pop();
 
     const second = createNodeBackend({ env });
@@ -187,6 +206,168 @@ describe("Node backend lifecycle and persistence", () => {
     if (content.ok) {
       const returned = (content.data as { bytes: Uint8Array }).bytes;
       expect(Buffer.from(returned).equals(Buffer.from(png))).toBe(true);
+    }
+  });
+});
+
+describe("Node backend recovery mode and pre-migration restore points", () => {
+  it("keeps /api/health at 200 with recovery:true when /data cannot be opened", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const readOnlyDir = makeTempDir();
+    chmodSync(readOnlyDir, 0o500);
+
+    const backend = createNodeBackend({
+      env: {
+        ENVIRONMENT: "production",
+        FRESHBOS_DATA_DIR: readOnlyDir,
+        SETUP_TOKEN: "recovery-test-token-123",
+      },
+    });
+    backends.push(backend);
+
+    const health = await backend.call("system.health", undefined, makeMeta("GET", "/api/health"));
+    expect(health.ok).toBe(true);
+    expect(health.status).toBe(200);
+    if (health.ok) {
+      expect(health.data).toMatchObject({ ok: true, recovery: true, runtime: "node" });
+    }
+
+    const setup = await backend.call(
+      "setup.status",
+      undefined,
+      makeMeta("GET", "/api/setup/status"),
+    );
+    expect(setup).toMatchObject({ ok: false, status: 503, details: { recovery: true } });
+
+    const recoveryPublic = await backend.recoveryRequest(null, { clientIp: "127.0.0.1" });
+    expect(recoveryPublic.status).toBe(200);
+    expect(recoveryPublic.body).toMatchObject({ recovery: true, codeKind: "token" });
+
+    const recoveryStatus = await backend.recoveryRequest(
+      { action: "status", code: "recovery-test-token-123" },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(recoveryStatus.status).toBe(200);
+    expect(recoveryStatus.body.recovery).toBe(true);
+  });
+
+  it("backs up SQLite before pending migrations and restores it from /recovery", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const dataDir = makeTempDir();
+    const dbPath = path.join(dataDir, "freshbos.sqlite");
+    const latest = MIGRATIONS[last]!.id;
+    const priorVersion = MIGRATIONS[last - 2]!.id;
+
+    // Prepare an existing database that is 2 migrations behind.
+    {
+      const seed = createDatabase(dbPath, { migrate: false });
+      seed.sqlite.exec(WORKER_SCHEMA_DDL);
+      migrateDatabase(seed.sqlite);
+      for (const m of MIGRATIONS.slice(-2)) {
+        seed.sqlite.prepare("DELETE FROM schema_migrations WHERE id = ?").run(m.id);
+      }
+      expect(schemaStatus(seed.sqlite).current).toBe(priorVersion);
+      seed.sqlite.close();
+    }
+
+    // First pending migration commits; second throws.
+    MIGRATIONS[last - 1]!.up = () => {};
+    MIGRATIONS[last]!.up = () => {
+      throw new Error("no such column: widgets.colour");
+    };
+
+    const code = "recovery-test-token-123";
+    const backend = createNodeBackend({
+      env: {
+        ENVIRONMENT: "production",
+        FRESHBOS_DATA_DIR: dataDir,
+        SETUP_TOKEN: code,
+      },
+    });
+    backends.push(backend);
+
+    // Health stays 200 with recovery: true while other ops answer 503.
+    const health = await backend.call("system.health", undefined, makeMeta("GET", "/api/health"));
+    expect(health.ok).toBe(true);
+    if (health.ok) {
+      expect(health.data).toMatchObject({ ok: true, recovery: true, runtime: "node" });
+    }
+    expect(
+      await backend.call("setup.status", undefined, makeMeta("GET", "/api/setup/status")),
+    ).toMatchObject({ ok: false, status: 503 });
+
+    // A sibling SQLite snapshot file was created before migrating.
+    const snapshots = readdirSync(dataDir).filter(
+      (f) => f.startsWith("freshbos.sqlite.restore-") && f.endsWith(".sqlite"),
+    );
+    expect(snapshots).toHaveLength(1);
+
+    // /api/recovery shows the error and the pre-update restore point.
+    const status = await backend.recoveryRequest(
+      { action: "status", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(status.status).toBe(200);
+    expect(status.body).toMatchObject({
+      ok: true,
+      recovery: true,
+      updateFailed: true,
+      pitrAvailable: true,
+      holdAvailable: true,
+      restorePoint: {
+        id: 1,
+        schemaFrom: priorVersion,
+        schemaTo: latest,
+        restorable: true,
+      },
+    });
+    expect(String(status.body.error)).toContain("no such column: widgets.colour");
+
+    // Restoring swaps the snapshot back in, holds this version back, and preserves the undo point.
+    const restored = await backend.recoveryRequest(
+      { action: "restore", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(restored.status).toBe(200);
+    expect(restored.restart).toBe(true);
+    expect(restored.carry).toBeDefined();
+
+    await backend.restart();
+    await backend.afterRestore(restored.carry!);
+
+    // This version stays held in recovery instead of re-running the failing migration.
+    const heldStatus = await backend.recoveryRequest(
+      { action: "status", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(heldStatus.status).toBe(200);
+    expect(heldStatus.body).toMatchObject({ recovery: true, held: true });
+
+    // Even the first migration that had committed before the failure is now rolled back.
+    {
+      const check = createDatabase(dbPath, { migrate: false });
+      expect(schemaStatus(check.sqlite).current).toBe(priorVersion);
+      check.sqlite.close();
+    }
+
+    // Once the failing migration is fixed, "retry" clears the hold and boots cleanly.
+    Object.assign(MIGRATIONS[last]!, savedMigrations[1]);
+    const retry = await backend.recoveryRequest(
+      { action: "retry", code },
+      { clientIp: "127.0.0.1" },
+    );
+    expect(retry.status).toBe(200);
+    expect(retry.restart).toBe(true);
+
+    await backend.restart();
+    const healthy = await backend.call("system.health", undefined, makeMeta("GET", "/api/health"));
+    expect(healthy.ok).toBe(true);
+    if (healthy.ok) {
+      expect(healthy.data).toMatchObject({ ok: true, runtime: "node" });
+      expect((healthy.data as Record<string, unknown>).recovery).toBeUndefined();
     }
   });
 });

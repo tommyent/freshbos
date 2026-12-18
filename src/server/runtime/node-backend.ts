@@ -2,11 +2,13 @@
  * Node / Docker backend: the in-process equivalent of `FreshbosDatabaseDO` for self-hosted VPS
  * deployments. Uses better-sqlite3 on a file in a volume, disk-backed file storage (with SQLite
  * fallback for databases restored from no-R2 Cloudflare installs), Node `net`/`tls` SMTP sockets,
- * and a `setTimeout`-based scheduler for all background work.
+ * sibling SQLite snapshot restore points, and a `setTimeout`-based scheduler for background work.
  */
 import path from "node:path";
+import type Database from "better-sqlite3";
 import type { DatabaseClient, SqliteDatabase } from "../../db/d1-adapter";
 import { ensureWorkerSchema } from "../../db/d1-adapter";
+import { schemaStatus } from "../../db/migrations";
 import { createDatabase } from "../../db/node-sqlite";
 import { APP_NAME } from "../../shared/app-info";
 import { APP_COMMIT, APP_VERSION } from "../../shared/version";
@@ -18,13 +20,20 @@ import type { SerializedRequest, SerializedResponse } from "../auth/handler";
 import {
   enterRecovery,
   handleRecovery,
+  holdApplies,
   RECOVERY_MESSAGE,
   recoveryOpResult,
 } from "../backups/recovery";
-import type { RecoveryInput, RecoveryResponse, RecoveryState } from "../backups/recovery";
+import type {
+  HoldStore,
+  RecoveryInput,
+  RecoveryResponse,
+  RecoveryState,
+} from "../backups/recovery";
 import {
   applyRestoreCarry,
   configurePitr,
+  createUpdateRestorePoint,
   ensureRestorePointsTable,
   markUpdateCompleted,
 } from "../backups/restore-points";
@@ -44,6 +53,8 @@ import type { SmtpConnector } from "../services/email-service";
 import { createNodeFileStorage } from "../storage/disk-file-storage";
 import { loadRuntimeConfig } from "./env";
 import type { RuntimeConfig } from "./env";
+import { applySnapshotFile, createNodeFilePitr, createNodeHoldStore } from "./node-restore-points";
+import type { NodeFilePitr } from "./node-restore-points";
 import { createNodeSmtpConnector } from "./node-smtp";
 import {
   aiPendingAt,
@@ -109,6 +120,7 @@ export interface NodeBackend {
   readonly config: RuntimeConfig;
   readonly databaseUrl: string;
   readonly filesDir: string;
+  readonly ready: Promise<void>;
   call(op: string, input: unknown, meta: RequestMeta): Promise<OpResult>;
   auth(request: SerializedRequest): Promise<SerializedResponse>;
   receiveReceiptEmail(email: InboundReceiptEmail): Promise<IngestResult>;
@@ -119,7 +131,7 @@ export interface NodeBackend {
   restart(): Promise<void>;
   afterRestore(carry: RestoreCarry): Promise<void>;
   runAlarmNow(): Promise<void>;
-  close(): void;
+  close(): Promise<void>;
 }
 
 export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend {
@@ -133,19 +145,26 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
   );
   const databaseUrl = options.databaseUrl ?? resolved.databaseUrl;
   const filesDir = options.filesDir ?? resolved.filesDir;
+  const dbFile = databaseUrl.replace(/^file:/, "");
+  const isFileBacked = dbFile !== ":memory:";
 
   configureSecretKey(config.settingsEncryptionKey);
   configureEmailRuntime({ runtime: "node", env: config.vars });
   configureSmtpConnector(options.smtpConnector ?? createNodeSmtpConnector());
   configureEmailBinding(null);
   configureAiBinding(null);
-  configurePitr(null);
 
   let db!: DatabaseClient;
-  let sqlite: SqliteDatabase | null = null;
+  let sqlite: Database.Database | null = null;
   let services!: AppServices;
   let recovery: RecoveryState | null = null;
   let closed = false;
+
+  const hold: HoldStore | null = isFileBacked ? createNodeHoldStore(dbFile) : null;
+  const filePitr: NodeFilePitr | null = isFileBacked
+    ? createNodeFilePitr(dbFile, () => sqlite)
+    : null;
+  configurePitr(filePitr?.storage ?? null);
 
   let alarmTimer: ReturnType<typeof setTimeout> | null = null;
   let alarmScheduledAt: number | null = null;
@@ -204,56 +223,99 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
     }
   };
 
-  try {
-    const database = createDatabase(databaseUrl, { migrate: false });
-    db = database.db;
-    sqlite = database.sqlite;
-    ensureRestorePointsTable(sqlite);
-    ensureWorkerSchema(sqlite);
-    markUpdateCompleted(sqlite);
+  const start = async (): Promise<void> => {
+    recovery = null;
+    try {
+      const database = createDatabase(databaseUrl, { migrate: false });
+      db = database.db;
+      sqlite = database.sqlite;
+      ensureRestorePointsTable(sqlite);
 
-    prepareDatabase({ db, sqlite, env: config.runtimeEnv });
-    if (!isEncryptionEnabled() && config.runtimeEnv.production) {
-      console.warn(
-        `[${APP_NAME}] SETTINGS_ENCRYPTION_KEY is not set: secrets saved in Settings (SMTP password, API keys) are stored unencrypted.`,
-      );
+      if (schemaStatus(sqlite).pending.length) {
+        // A restore from /recovery holds this version back from migrating the restored data again.
+        const activeHold = await hold?.get().catch(() => null);
+        if (holdApplies(activeHold ?? null, { appVersion: APP_VERSION, commit: APP_COMMIT })) {
+          recovery = enterRecovery(sqlite, null, {
+            appVersion: APP_VERSION,
+            setupToken: config.runtimeEnv.setupToken,
+            held: true,
+          });
+          return;
+        }
+        await createUpdateRestorePoint(sqlite, APP_VERSION);
+      }
+      if (closed) return;
+
+      ensureWorkerSchema(sqlite);
+      markUpdateCompleted(sqlite);
+
+      prepareDatabase({ db, sqlite, env: config.runtimeEnv });
+      if (!isEncryptionEnabled() && config.runtimeEnv.production) {
+        console.warn(
+          `[${APP_NAME}] SETTINGS_ENCRYPTION_KEY is not set: secrets saved in Settings (SMTP password, API keys) are stored unencrypted.`,
+        );
+      }
+      if (config.runtimeEnv.production && !config.runtimeEnv.appUrl) {
+        console.warn(
+          `[${APP_NAME}] APP_URL is not set. Password-reset and invite emails, share links and Stripe redirects need it.`,
+        );
+      }
+
+      services = createServices({
+        db,
+        sqlite,
+        storage: createNodeFileStorage(filesDir, sqlite),
+        env: config.runtimeEnv,
+        scheduleAlarm: (atMs) => scheduleAlarm(atMs),
+        defer: (task) => {
+          void Promise.resolve(task).catch((err) => {
+            console.error(`[${APP_NAME}] Background task failed`, err);
+          });
+        },
+      });
+      prepareSetupCode(services);
+
+      const pending = startupPendingAlarmAt(db, sqlite);
+      if (pending !== null) scheduleAlarm(pending);
+    } catch (err) {
+      recovery = enterRecovery(sqlite, err, {
+        appVersion: APP_VERSION,
+        setupToken: config.runtimeEnv.setupToken,
+      });
     }
-    if (config.runtimeEnv.production && !config.runtimeEnv.appUrl) {
-      console.warn(
-        `[${APP_NAME}] APP_URL is not set. Password-reset and invite emails, share links and Stripe redirects need it.`,
-      );
-    }
+  };
 
-    services = createServices({
-      db,
-      sqlite,
-      storage: createNodeFileStorage(filesDir, sqlite),
-      env: config.runtimeEnv,
-      scheduleAlarm: (atMs) => scheduleAlarm(atMs),
-      defer: (task) => {
-        void Promise.resolve(task).catch((err) => {
-          console.error(`[${APP_NAME}] Background task failed`, err);
-        });
-      },
-    });
-    prepareSetupCode(services);
-
-    const pending = startupPendingAlarmAt(db, sqlite);
-    if (pending !== null) scheduleAlarm(pending);
-  } catch (err) {
-    recovery = enterRecovery(sqlite, err, {
-      appVersion: APP_VERSION,
-      setupToken: config.runtimeEnv.setupToken,
-    });
-  }
+  let ready = start();
 
   return {
     config,
     databaseUrl,
     filesDir,
+    get ready() {
+      return ready;
+    },
 
     async call(op, input, meta) {
-      if (recovery) return recoveryOpResult();
+      await ready;
+      if (recovery) {
+        // Keep /api/health returning 200 while the process is up so Docker/Caddy stays reachable
+        // and operators can open /recovery to inspect the error or restore a snapshot.
+        if (op === "system.health") {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              recovery: true,
+              runtime: "node",
+              version: APP_VERSION,
+              commit: APP_COMMIT,
+            },
+            headers: [],
+          };
+        }
+        return recoveryOpResult();
+      }
       const result = await executeOp(
         {
           services,
@@ -276,6 +338,7 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
     },
 
     async auth(request) {
+      await ready;
       if (recovery) {
         return {
           status: 503,
@@ -287,6 +350,7 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
     },
 
     async receiveReceiptEmail(email) {
+      await ready;
       if (recovery) return { ok: false, reason: RECOVERY_MESSAGE };
       const result = await ingestReceiptEmail(services, email);
       if (result.ok && result.expenses.length && sqlite) {
@@ -297,33 +361,64 @@ export function createNodeBackend(options: NodeBackendOptions = {}): NodeBackend
     },
 
     async recoveryRequest(input, meta) {
+      await ready;
       return handleRecovery(recovery, input, {
         sqlite,
         clientIp: meta.clientIp,
         setupToken: config.runtimeEnv.setupToken,
-        hold: null,
+        hold,
         current: { appVersion: APP_VERSION, commit: APP_COMMIT },
       });
     },
 
     async restart() {
-      // No Durable Object isolate to abort in Node; PITR is not used here.
+      await ready;
+      clearAlarmTimer();
+      const pendingSnapshot = filePitr?.takePendingRestore() ?? null;
+      if (sqlite) {
+        try {
+          sqlite.pragma("wal_checkpoint(TRUNCATE)");
+        } catch {
+          // Best-effort before closing.
+        }
+        sqlite.close();
+        sqlite = null;
+      }
+      if (pendingSnapshot && isFileBacked) {
+        await applySnapshotFile(dbFile, pendingSnapshot);
+      }
+      if (!closed) {
+        ready = start();
+        await ready;
+      }
     },
 
     async afterRestore(carry) {
+      await ready;
       if (!sqlite) return;
       applyRestoreCarry(sqlite, carry, recovery ? undefined : services.recordEvent);
     },
 
     async runAlarmNow() {
+      await ready;
       await runAlarm();
     },
 
-    close() {
+    async close() {
       if (closed) return;
       closed = true;
       clearAlarmTimer();
-      sqlite?.close();
+      filePitr?.clearPendingRestore();
+      await ready.catch(() => {});
+      if (sqlite) {
+        try {
+          sqlite.pragma("wal_checkpoint(TRUNCATE)");
+        } catch {
+          // Best-effort before closing.
+        }
+        sqlite.close();
+        sqlite = null;
+      }
     },
   };
 }

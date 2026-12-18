@@ -32,10 +32,11 @@ export function getNodeBackend(): NodeBackend {
 }
 
 /** Stops background timers and closes SQLite cleanly on process shutdown. */
-export function closeNodeRuntime(): void {
+export async function closeNodeRuntime(): Promise<void> {
   if (backend) {
-    backend.close();
+    const active = backend;
     backend = null;
+    await active.close();
   }
 }
 
