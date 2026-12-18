@@ -5,6 +5,7 @@
  *
  *   pnpm run smoke http://localhost:5173
  *   SMOKE_BASE_URL=http://localhost:4173 pnpm run smoke
+ *   SETUP_CODE=<SETUP_TOKEN or one-time code> pnpm run smoke https://books.example.com
  *
  * Exits non-zero on the first failed check.
  */
@@ -65,7 +66,9 @@ async function expectStatus(method, path, status, opts) {
 }
 
 const password = `smoke-${crypto.randomUUID()}`;
+const setupCode = process.env.SETUP_CODE?.trim();
 const setupBody = {
+  ...(setupCode ? { setupCode } : {}),
   business: {
     name: "Acme Inc.",
     country: "US",
