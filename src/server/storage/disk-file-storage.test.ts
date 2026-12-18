@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -108,5 +108,34 @@ describe("disk-backed file storage", () => {
     expect(await storage.get("uploads/receipt.png")).toBeNull();
 
     database.sqlite.close();
+  });
+
+  it("refuses to read, write, or delete through symlinks", async () => {
+    const storageDir = makeTempDir();
+    const outsideDir = makeTempDir();
+    const secretFile = path.join(outsideDir, "secret.txt");
+    writeFileSync(secretFile, "top-secret");
+
+    mkdirSync(path.join(storageDir, "uploads"), { recursive: true });
+    symlinkSync(secretFile, path.join(storageDir, "uploads", "linked.txt"));
+    symlinkSync(outsideDir, path.join(storageDir, "linked-dir"));
+
+    const storage = createDiskFileStorage(storageDir);
+    const payload = new Uint8Array([1, 2, 3, 4]);
+
+    await expect(storage.get("uploads/linked.txt")).rejects.toThrow(/symbolic link/i);
+    await expect(storage.put("uploads/linked.txt", payload, "text/plain")).rejects.toThrow(
+      /symbolic link/i,
+    );
+    await expect(storage.delete!("uploads/linked.txt")).rejects.toThrow(/symbolic link/i);
+
+    await expect(storage.get("linked-dir/secret.txt")).rejects.toThrow(/symbolic link/i);
+    await expect(storage.put("linked-dir/new.txt", payload, "text/plain")).rejects.toThrow(
+      /symbolic link/i,
+    );
+    await expect(storage.delete!("linked-dir/secret.txt")).rejects.toThrow(/symbolic link/i);
+
+    // Outside file remains untouched.
+    expect(readFileSync(secretFile, "utf-8")).toBe("top-secret");
   });
 });

@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { lstat, mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { SqliteDatabase } from "../../db/client";
 import type { FileStorage } from "../file-storage";
 import { createSqliteFileStorage } from "./sqlite-file-storage";
+
+const SYMLINK_ERROR = "Refusing to follow symbolic link in storage path";
 
 function resolveSafePath(rootDir: string, key: string): string {
   if (
@@ -24,15 +27,38 @@ function resolveSafePath(rootDir: string, key: string): string {
 }
 
 /**
+ * Checks every existing path component from `resolvedRoot` down through `key` with `lstat` and
+ * rejects if any component is a symbolic link.
+ */
+async function assertNoSymlinks(resolvedRoot: string, key: string): Promise<void> {
+  const segments = key.split("/");
+  let current = resolvedRoot;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    try {
+      const info = await lstat(current);
+      if (info.isSymbolicLink()) {
+        throw new Error(SYMLINK_ERROR);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw err;
+    }
+  }
+}
+
+/**
  * Disk-backed FileStorage for the Node / Docker target. Keys always come from the database, never
- * directly from a URL, and are still verified against path traversal before touching the filesystem.
- * Writes go through a sibling temp file and atomic rename so a crash never leaves a half-written file.
+ * directly from a URL, and are still verified against path traversal and symlinks before touching
+ * the filesystem. Writes go through a sibling temp file and atomic rename so a crash never leaves
+ * a half-written file.
  */
 export function createDiskFileStorage(rootDir: string): FileStorage {
   const resolvedRoot = path.resolve(rootDir);
   return {
     async put(key, bytes) {
       const target = resolveSafePath(resolvedRoot, key);
+      await assertNoSymlinks(resolvedRoot, key);
       const dir = path.dirname(target);
       await mkdir(dir, { recursive: true });
       const tmp = path.join(dir, `.${path.basename(target)}.${randomUUID()}.tmp`);
@@ -52,13 +78,23 @@ export function createDiskFileStorage(rootDir: string): FileStorage {
       } catch {
         return null;
       }
+      await assertNoSymlinks(resolvedRoot, key);
+      const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+      let handle;
       try {
-        const buf = await readFile(target);
+        handle = await open(target, flags);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT") return null;
+        if (code === "ELOOP") throw new Error(SYMLINK_ERROR);
+        throw err;
+      }
+      try {
+        const buf = await handle.readFile();
         const body = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
         return { body, size: body.byteLength };
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-        throw err;
+      } finally {
+        await handle.close();
       }
     },
     async delete(key) {
@@ -69,6 +105,7 @@ export function createDiskFileStorage(rootDir: string): FileStorage {
       } catch {
         return;
       }
+      await assertNoSymlinks(resolvedRoot, key);
       try {
         await unlink(target);
       } catch (err) {
