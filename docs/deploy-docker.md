@@ -20,7 +20,7 @@ These steps use a **DigitalOcean Droplet** as an example; any Ubuntu 24.04 serve
 3. Pick a plan with at least **2 GB of RAM** (recommended so the image builds smoothly; on a 1 GB droplet, add a 2 GB swap file first).
 4. Add your SSH key (or set a root password) and click **Create Droplet**.
 5. Copy the droplet's public IPv4 address.
-6. At your DNS provider, create an **A** record pointing your domain (for example, `books.example.com`) to that IPv4 address. If the domain already has an **AAAA** (IPv6) record pointing somewhere else, remove it or update it to your droplet's IPv6 address — a stale AAAA record causes Let's Encrypt certificate verification to fail. Wait a minute for DNS to update.
+6. At your DNS provider, create an **A** record pointing your domain (for example, `books.example.com`) to that IPv4 address. If the domain already has an **AAAA** (IPv6) record pointing somewhere else, remove it or update it to your droplet's IPv6 address — a stale AAAA record causes Let's Encrypt certificate verification to fail. Note that if you enable IPv6 and Docker forwards it through its userland proxy, IPv6 visitors may reach Caddy with the Docker bridge gateway address and share one rate-limit bucket. Wait a minute for DNS to update.
 
 ## 2. Connect and install prerequisites and Docker
 
@@ -104,10 +104,10 @@ HTTP providers (`EMAIL_PROVIDER=resend` or `EMAIL_PROVIDER=postmark` with `EMAIL
 
 ## 5. Start Freshbos
 
-Build the image and start both containers in the background:
+Build the image (passing the current git commit so `/api/health` and recovery holds can identify the build) and start both containers in the background:
 
 ```sh
-docker compose up -d --build
+FRESHBOS_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
 ```
 
 Check that both containers are running and healthy:
@@ -153,51 +153,66 @@ docker compose start freshbos
 
 Copy the archive off the server (for example with `scp` or `rclone`) so a lost droplet does not take your backups with it. DigitalOcean's automatic droplet backups are also an easy safety net.
 
-### Database-only SQL export (`backup` script)
+### Database-only SQL export (**Settings → Backups** or local CLI)
 
-`database.sql` contains **database rows only** — it does **not** include uploaded files stored on disk in `/data/files/`. The `download-files.sh` script that `pnpm run backup` also generates uses `cf r2 objects get` and is for Cloudflare R2 installs only; it cannot download files from a Docker volume. Use the volume archive above to back up uploaded files alongside the database.
+You can download or restore `database.sql` directly in the web app under **Settings → Backups**.
 
-To export `database.sql`, set `ADMIN_SEED_TOKEN` in `.env` (at least 16 characters, e.g. `openssl rand -hex 32`) and restart Freshbos (`docker compose up -d`). Then run:
+`database.sql` contains **database rows only** — it does **not** include uploaded files stored on disk in `/data/files/`. Use the volume archive above to back up uploaded files alongside the database.
+
+If you prefer the CLI (`pnpm run backup` and `pnpm run restore`), run those commands **from your own computer** (in a local Freshbos checkout after `pnpm install`) against `https://<your-domain>` — the VPS setup above does not install Node or `pnpm` on the droplet. Set `ADMIN_SEED_TOKEN` in `.env` on the server (at least 16 characters, e.g. `openssl rand -hex 32`), restart Freshbos (`docker compose up -d`), and then run from your local machine:
 
 ```sh
 ADMIN_SEED_TOKEN=<your token> pnpm run backup --url https://books.example.com --dest ./backups
 ```
 
-This writes `backups/freshbos-<timestamp>/database.sql` and `manifest.json`. Keep `database.sql` private: it holds password hashes, bank credentials and Settings secrets. You can also download `database.sql` directly from **Settings → Backups**.
+This writes `backups/freshbos-<timestamp>/database.sql` and `manifest.json`. Keep `database.sql` private: it holds password hashes, bank credentials and Settings secrets. Note that the `download-files.sh` script it also generates uses `cf r2 objects get` and is for Cloudflare R2 installs only; it cannot download files from a Docker volume.
 
 ### Restoring a backup
 
-To restore a full volume archive (database and uploaded files) safely — extracting into an empty staging directory first so a bad or missing archive cannot wipe `/data`:
+To restore a full volume archive (database and uploaded files) without deleting your current data:
+
+- Set `ARCHIVE` to the **bare file name** exactly as `ls backups` prints it (for example `freshbos-data-20261218-120000.tar.gz`, not `backups/...`).
+- Make sure the `/data` volume has **free space at least equal to the archive's unpacked size** (extraction happens into a temporary staging folder on `/data`, and your previous data is kept in `/data/.restore-old-<timestamp>` until you remove it yourself).
 
 ```sh
 cd /opt/freshbos
+ls backups
 docker compose stop freshbos
 docker compose run --rm --no-deps --user 0 --entrypoint sh \
   -v "$(pwd)/backups:/backup:ro" \
-  -e ARCHIVE=<archive>.tar.gz \
+  -e ARCHIVE=<archive-filename>.tar.gz \
   freshbos -c '
     set -eu
-    STAGE=/data/.restore-staging
-    OLD=/data/.restore-old
-    rm -rf "$STAGE" "$OLD"
-    mkdir -p "$STAGE" "$OLD"
+    [ -f "/backup/$ARCHIVE" ] || { echo "Archive not found: /backup/$ARCHIVE" >&2; exit 1; }
+    TS=$(date +%s)
+    STAGE=$(mktemp -d "/data/.restore-staging-$TS-XXXXXX")
     tar xzf "/backup/$ARCHIVE" -C "$STAGE"
+    if [ ! -f "$STAGE/freshbos.sqlite" ]; then
+      echo "Archive does not contain freshbos.sqlite at its root; /data was not changed. Staging left at $STAGE" >&2
+      exit 1
+    fi
+    OLD=$(mktemp -d "/data/.restore-old-$TS-XXXXXX")
     for item in /data/* /data/.[!.]* /data/..?*; do
       [ -e "$item" ] || continue
-      case "$item" in "$STAGE"|"$OLD") continue ;; esac
+      case "$item" in
+        "$STAGE"|"$OLD"|/data/.restore-old-*|/data/.restore-staging-*) continue ;;
+      esac
       mv "$item" "$OLD/"
     done
     for item in "$STAGE"/* "$STAGE"/.[!.]* "$STAGE"/..?*; do
       [ -e "$item" ] || continue
       mv "$item" /data/
     done
-    rm -rf "$STAGE" "$OLD"
+    rmdir "$STAGE"
     chown -R node:node /data
+    echo "Restored $ARCHIVE. Previous data kept at $OLD"
   '
 docker compose start freshbos
 ```
 
-To restore a database-only `database.sql` export into a running Freshbos install (this replaces database rows, leaves existing `/data/files/` untouched, and signs everyone out):
+This checks that `$STAGE/freshbos.sqlite` exists before touching `/data`, keeps your previous data in `/data/.restore-old-<timestamp>-<id>`, and never removes an existing `.restore-old-*` directory if a run is interrupted and retried. Once Freshbos starts and you have verified your data, remove that `/data/.restore-old-...` directory (and any `/data/.restore-staging-...` left by an aborted attempt) inside `/data` to reclaim disk space.
+
+To restore a database-only `database.sql` export, use **Settings → Backups** in the web app, or run `pnpm run restore` **from your own computer** (local checkout after `pnpm install`) against your running server (this replaces database rows, leaves existing `/data/files/` untouched, and signs everyone out):
 
 ```sh
 ADMIN_SEED_TOKEN=<your token> pnpm run restore \
@@ -210,15 +225,15 @@ If you are restoring onto a new server, put the original `SETTINGS_ENCRYPTION_KE
 
 ## Updating
 
-Back up first, then pull the latest changes and rebuild:
+Back up first, then pull the latest changes and rebuild with the new commit SHA:
 
 ```sh
 cd /opt/freshbos
 git pull
-docker compose up -d --build
+FRESHBOS_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build
 ```
 
-Database migrations run automatically on startup. Before running pending migrations on an existing database, Freshbos saves a consistent SQLite snapshot next to `/data/freshbos.sqlite` using SQLite's backup API. If a migration fails, Freshbos enters recovery mode while keeping `/api/health` responding so Caddy stays up and you can open `https://<your-domain>/recovery` with your `SETUP_TOKEN` (or the one-time code from `docker compose logs freshbos`) to inspect the error and restore the pre-migration snapshot, then roll back the container to the previous commit.
+Database migrations run automatically on startup. Before running pending migrations on an existing database, Freshbos saves a consistent SQLite snapshot next to `/data/freshbos.sqlite` using SQLite's backup API (and prunes snapshots older than 30 days on startup). On very large databases, the pre-migration snapshot and migration can take longer than the 60-second healthcheck `start_period`; if startup times out during an upgrade, raise `healthcheck.start_period` in `docker-compose.yml`. If a migration fails, Freshbos enters recovery mode while keeping `/api/health` responding so Caddy stays up and you can open `https://<your-domain>/recovery` with your `SETUP_TOKEN` (or the one-time code from `docker compose logs freshbos`) to inspect the error and restore the pre-migration snapshot, then roll back the container to the previous commit.
 
 ## Running directly with Node.js (without Docker)
 
@@ -230,4 +245,6 @@ pnpm run build:node
 FRESHBOS_DATA_DIR=./data PORT=3000 pnpm run start:node
 ```
 
-Open `http://localhost:3000`. Put a reverse proxy (Caddy, nginx, or similar) in front of it for HTTPS in production, and set `APP_URL`, `SETTINGS_ENCRYPTION_KEY`, and `TRUSTED_PROXIES` in the environment. By default, standalone Node sets `TRUSTED_PROXIES=none` and ignores client-supplied `X-Forwarded-*` headers; set `TRUSTED_PROXIES=loopback` (or your proxy's IP/CIDR, or `private` on an isolated container network) so Freshbos trusts forwarded headers only from your proxy and uses the rightmost untrusted client IP.
+Open `http://localhost:3000`. Put a reverse proxy (Caddy, nginx, or similar) in front of it for HTTPS in production, and set `APP_URL`, `SETTINGS_ENCRYPTION_KEY`, and `TRUSTED_PROXIES` in the environment.
+
+`TRUSTED_PROXIES` is **required** whenever a TLS reverse proxy other than the bundled Compose Caddy sits in front of Freshbos (whether on bare Node or in front of Docker). By default, standalone Node sets `TRUSTED_PROXIES=none` and ignores `X-Forwarded-Proto`, `X-Forwarded-Host`, and `X-Forwarded-For` from every peer — if `ENVIRONMENT=production` and `APP_URL` is `https://...` while `TRUSTED_PROXIES=none`, the app builds `http://` request origins and sign-in fails with HTTP **500** (`MCP resource URL must use HTTPS`). Set `TRUSTED_PROXIES=loopback` (when your proxy connects over `127.0.0.1`/`::1`), `private` (on an isolated private container network), or your proxy's exact IP/CIDR so Freshbos trusts forwarded headers only from your proxy and uses the rightmost untrusted client IP.
