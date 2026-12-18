@@ -1,7 +1,12 @@
 services:
   # Run a single replica only: SQLite does not support multiple writer containers on the same file.
   freshbos:
-    build: .
+    build:
+      context: .
+      args:
+        GITHUB_SHA: ${FRESHBOS_COMMIT:-}
+    init: true
+    stop_grace_period: 30s
     restart: unless-stopped
     env_file:
       - .env
@@ -27,7 +32,7 @@ services:
         ]
       interval: 30s
       timeout: 5s
-      start_period: 15s
+      start_period: 60s
       retries: 3
 
   caddy:

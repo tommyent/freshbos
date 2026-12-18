@@ -102,7 +102,10 @@ export const updateCheck = defineOp({
       current,
       latest,
       updateAvailable: Boolean(latest && compareVersions(latest.version, APP_VERSION) > 0),
-      howToUpdateUrl: `${REPO_URL}/blob/main/docs/updating.md`,
+      howToUpdateUrl:
+        ctx.env.runtime === "node"
+          ? `${REPO_URL}/blob/main/docs/deploy-docker.md#updating`
+          : `${REPO_URL}/blob/main/docs/updating.md`,
       updateLinks: updateLinks(ctx.env.vars),
     };
   },

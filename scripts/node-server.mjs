@@ -474,7 +474,8 @@ export function createNodeHttpServer({
 export function createShutdownHandler({
   server,
   closeRuntime,
-  timeoutMs = 10_000,
+  // Stay well below docker-compose.yml's stop_grace_period (30s) so SQLite always finishes closing before SIGKILL.
+  timeoutMs = 20_000,
   exit = (code) => process.exit(code),
 }) {
   let shuttingDown = false;
