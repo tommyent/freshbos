@@ -94,6 +94,10 @@ pnpm run deploy
 
 Then set the secrets and `APP_URL`: see [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md).
 
+### Docker / VPS (no Cloudflare account)
+
+Run Freshbos on any Linux VPS (such as DigitalOcean) with Docker Compose, SQLite on disk, and automatic HTTPS via Caddy. See [docs/deploy-docker.md](docs/deploy-docker.md).
+
 ### Run it locally
 
 No Cloudflare account needed. Needs Node.js 22.23+ and [pnpm](https://pnpm.io/installation) 11.28.4 or newer (older pnpm, such as 10.x from Homebrew, fails with `ENOEXEC`; run `pnpm self-update`).
@@ -112,6 +116,7 @@ Owners see a banner when a new release is out, and your copy gets a weekly **Upd
 ## Docs
 
 - [Deploying to Cloudflare](docs/deploy-cloudflare.md): free accounts, custom domains, backups
+- [Deploying with Docker (VPS)](docs/deploy-docker.md): DigitalOcean/Linux setup, Caddy HTTPS, backups and updates
 - [Configuration](docs/configuration.md): environment variables, email, Stripe, PayPal
 - [Updating](docs/updating.md)
 - [Importing from FreshBooks](docs/importing-from-freshbooks.md) and [FreshBooks feature parity](docs/freshbooks-parity.md)
