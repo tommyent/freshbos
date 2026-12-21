@@ -102,7 +102,7 @@ export default defineConfig((ctx) => ({
       ENVIRONMENT: bindings.text(
         ctx.mode === "development" || e2eStripe ? "development" : "production",
       ),
-      // Static assets (the client build and public/), read by the PDF writer for its CJK fallback
+      // Static assets (the client build and public/), read by the PDF writer for its fallback
       // fonts (public/pdf-fonts, see src/server/services/pdf-font.ts).
       ASSETS: bindings.assets(),
       FILES: bindings.r2({

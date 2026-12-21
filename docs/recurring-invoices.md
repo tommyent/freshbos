@@ -21,7 +21,7 @@ Each template has:
 
 **Archive** moves a template to the archived list. As in FreshBooks, an archived template still makes invoices while it's Active: pause it to stop billing. **Delete** stops it for good and moves it to the deleted list. **Restore** brings either back.
 
-**Generate Invoice Now** issues an invoice immediately, dated today, and handles it the way the template says: it's emailed (or saved as a draft) and, with AutoPay on, charged to the client's saved card. If today is the template's next issue date, this is that invoice and the date moves on. Otherwise the schedule is left as it is, and a missed earlier date is still issued.
+**Generate Invoice Now** issues an invoice immediately, dated today, and handles it the way the template says: it's emailed (or saved as a draft) and, with AutoPay on, charged to the client's saved card. If the template's next issue date is today or has passed, this is the invoice for it: the date moves on to the first one after today, and missed dates aren't issued as well. Otherwise the next issue date stays as it is.
 
 ## Good to know
 
@@ -31,7 +31,7 @@ Each template has:
 - **Catch-up.** If issue dates were missed (for example, the scheduled run couldn't happen), every missed invoice is created, but only the most recent one is emailed. A client never gets a burst of emails.
 - **Locked books.** A missed date on or before the lock date (Settings → Accounting) is skipped, not back-dated into the closed period, as FreshBooks refuses anything dated on or before its lock date. The schedule still moves on, and a skipped date doesn't count toward the number of invoices. Retainers follow the same rule for missed periods. You get one notification listing every template and date skipped in that run (recurring invoices, retainers and recurring expenses together).
 - **Pausing.** Use **Pause** in a template's row actions (or set the status to Paused) to stop issuing; **Resume** sets it back to Active from the next issue date. Pausing changes nothing else on the template.
-- **Moving from FreshBooks.** Imported templates arrive **Paused**, with FreshBooks' next issue date when it has one, so nothing is billed by both apps. When you're ready to move a client over, turn off their template in FreshBooks, then set the template to Active in Freshbos. A later re-import never changes a template you've set to Active. Templates archived in FreshBooks are in the archived list, marked **Archived**: FreshBooks keeps generating archived templates, so Freshbos issues them when you set them to Active, the same as any other.
+- **Moving from FreshBooks.** Imported templates arrive **Paused**, with FreshBooks' next issue date when it has one, so nothing is billed by both apps. When you're ready to move a client over, turn off their template in FreshBooks, then set the template to Active in Freshbos. A later re-import leaves a template alone once it has made an invoice in Freshbos. Before that, a re-import with **Overwrite records imported earlier** replaces its content with FreshBooks' copy, but an Active template keeps its status and next issue date. Templates archived in FreshBooks are in the archived list, marked **Archived**: FreshBooks keeps generating archived templates, so Freshbos issues them when you set them to Active, the same as any other.
 
 ## Charging a saved card or bank account automatically
 

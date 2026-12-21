@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { RestoreInput } from "../../../server/ops/admin-restore";
-import { apiHandlers, callDb, readJson, requireAdminToken } from "../../../server/rpc";
+import { apiHandlers, callDb, readJson, refuseWrongAdminToken } from "../../../server/rpc";
 
 /** Row batches stay well under the 32 MiB Workers RPC message limit. */
 const RESTORE_BODY_LIMIT = 25 * 1024 * 1024;
@@ -16,7 +16,8 @@ export const Route = createFileRoute("/api/admin/restore")({
   server: {
     handlers: apiHandlers({
       POST: async ({ request }) => {
-        requireAdminToken(request);
+        const refused = await refuseWrongAdminToken(request);
+        if (refused) return refused;
         return callDb(
           request,
           "admin.restore",

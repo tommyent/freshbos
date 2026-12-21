@@ -9,7 +9,10 @@ import { MIGRATIONS, migrateDatabase } from "../../db/migrations";
 import { APP_COMMIT, APP_VERSION } from "../../shared/version";
 import { enterRecovery, MIGRATION_HOLD_KEY } from "../backups/recovery";
 import { listRestorePoints, recordRestorePoint } from "../backups/restore-points";
+import type { AppServices } from "../app-context";
 
+/** The objects a test reaches through the namespace, by name. */
+const objects = vi.hoisted(() => new Map<string, unknown>());
 vi.mock("cloudflare:workers", () => ({
   DurableObject: class {
     ctx: unknown;
@@ -20,7 +23,12 @@ vi.mock("cloudflare:workers", () => ({
     }
   },
   env: {},
-  exports: {},
+  exports: {
+    FreshbosDatabaseDO: {
+      idFromName: (name: string) => name,
+      get: (name: string) => objects.get(name),
+    },
+  },
 }));
 vi.mock("cloudflare:sockets", () => ({ connect: () => null }));
 
@@ -551,5 +559,35 @@ describe("which business an object is", () => {
     const res = await object.call("system.health", undefined, { ...meta, doName: "primary" });
     expect(res).toMatchObject({ ok: false, status: 503 });
     expect(storage.kv.has("freshbos:doName")).toBe(false);
+  });
+});
+
+describe("push notifications in another business", () => {
+  it("are stopped by that business's object: one browser's, or all of the person's", async () => {
+    const database = createDatabase(":memory:");
+    database.sqlite.exec(WORKER_SCHEMA_DDL);
+    migrateDatabase(database.sqlite);
+    const name = "business:biz_abcdef0123";
+    objects.set(name, (await start(database, {}, {}, name)).object);
+    const { object } = await start(oldDatabase());
+    const { stopPushIn } = (object as unknown as { services: AppServices }).services;
+
+    const add = database.sqlite.prepare(
+      "INSERT INTO push_subscriptions (id, user_source_id, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, 'k', 'a', '2027-01-01')",
+    );
+    add.run("1", "jane", "https://push.example.com/laptop");
+    add.run("2", "jane", "https://push.example.com/phone");
+    add.run("3", "sam", "https://push.example.com/sam");
+    const left = () =>
+      (
+        database.sqlite.prepare("SELECT id FROM push_subscriptions ORDER BY id").all() as Array<{
+          id: string;
+        }>
+      ).map((r) => r.id);
+
+    await stopPushIn!(name, "jane", "https://push.example.com/laptop");
+    expect(left()).toEqual(["2", "3"]);
+    await stopPushIn!(name, "jane", null);
+    expect(left()).toEqual(["3"]);
   });
 });

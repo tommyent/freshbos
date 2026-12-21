@@ -300,6 +300,8 @@ export function ItemsPage() {
       if (!tid || tid === "0" || tid === "null" || tid === "undefined") continue;
       const found = taxMap.get(tid);
       if (found) taxLabels.push(found.label);
+      // Taxed, but the taxes haven't loaded: "—" would say it has none.
+      else if (!taxesQuery.data) taxLabels.push("…");
       else if (Number.isNaN(Number(tid))) taxLabels.push(tid);
     }
 
@@ -343,6 +345,8 @@ export function ItemsPage() {
       if (!tid || tid === "0" || tid === "null" || tid === "undefined") continue;
       const found = taxMap.get(tid);
       if (found) taxLabels.push(found.label);
+      // Taxed, but the taxes haven't loaded: "—" would say it has none.
+      else if (!taxesQuery.data) taxLabels.push("…");
       else if (Number.isNaN(Number(tid))) taxLabels.push(tid);
     }
     const vis = getVisState(s);

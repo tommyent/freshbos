@@ -34,6 +34,11 @@ body:
     attributes:
       label: Version or commit
   - type: textarea
+    id: details
+    attributes:
+      label: Environment details
+      description: Filled in by Freshbos when you open this form from the app. Delete anything you don't want to share.
+  - type: textarea
     id: logs
     attributes:
       label: Relevant logs

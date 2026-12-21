@@ -764,7 +764,7 @@ export function authorizeTeamMemberChange(
   }
   if (body.clientAccess !== undefined) {
     if (isSelf) return "You cannot change your own client access";
-    if (target.role === "owner") return "Owners always see every client";
+    if (nextRole === "owner") return "Owners always see every client";
     if (!editorIsOwner && restrictsClients(editor.clientAccess))
       return "Only members who see every client can change client access";
   }
@@ -800,7 +800,14 @@ export function updateTeamMemberRecord(
   db: AppDatabase,
   identifier: string,
   body: Record<string, any>,
-  options: { ceiling?: ResolvedPermissions | null } = {},
+  options: {
+    ceiling?: ResolvedPermissions | null;
+    /**
+     * Invited again without a Client Access: they get the team default when they accept, within the
+     * inviter's own when that's limited (`cap`), as on a new invite (createTeamMemberRecord).
+     */
+    pendingClientAccess?: { cap: ClientAccess | null };
+  } = {},
 ): TeamMemberRecord {
   const found = findTeamMemberByIdentifier(db, identifier);
   if (!found) throw new TeamMemberError("Team member not found", 404);
@@ -885,6 +892,11 @@ export function updateTeamMemberRecord(
     body.clientAccess !== undefined
       ? normalizeClientAccess(body.clientAccess)
       : member.clientAccess;
+  const pendingAccess = options.pendingClientAccess
+    ? { clientAccessPending: true, clientAccessCap: options.pendingClientAccess.cap }
+    : body.clientAccess !== undefined
+      ? { clientAccessPending: false }
+      : {};
 
   const joinedAt =
     typeof uRaw.joinedAt === "string" && uRaw.joinedAt
@@ -911,7 +923,7 @@ export function updateTeamMemberRecord(
     visibilityState: nextVis,
     assignedProjectIds,
     clientAccess,
-    ...(body.clientAccess !== undefined ? { clientAccessPending: false } : {}),
+    ...pendingAccess,
     customPermissions,
     restoreAsInvited,
     ...(joinedAt ? { joinedAt } : {}),
@@ -966,7 +978,7 @@ export function updateTeamMemberRecord(
           active,
           assignedProjectIds,
           clientAccess,
-          ...(body.clientAccess !== undefined ? { clientAccessPending: false } : {}),
+          ...pendingAccess,
           customPermissions,
         },
       })

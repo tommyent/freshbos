@@ -14,6 +14,8 @@
  * are ignored by browsers that understand nonces and are only a fallback for very old ones.
  * Styles, images, frames and connections are not restricted (Stripe and Plaid use iframes).
  */
+import { normalizeApiPath } from "../shared/api-permissions";
+
 export const APP_CSP = "frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
 export const HSTS = "max-age=31536000";
 /** Browser features no page here uses (photos of receipts go through the file picker). */
@@ -63,8 +65,8 @@ export function withDocumentHeaders(
 /** Pages that show one client's documents: the client portal and the signing pages. */
 export function isPrivatePage(request: Request): boolean {
   try {
-    const path = new URL(request.url).pathname;
-    return /^\/(portal|sign)(\/|$)/.test(path);
+    const path = normalizeApiPath(new URL(request.url).pathname);
+    return path === null || /^\/(portal|sign)(\/|$)/.test(path);
   } catch {
     return false;
   }

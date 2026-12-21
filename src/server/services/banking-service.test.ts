@@ -386,6 +386,35 @@ describe("statement import", () => {
     expect(runExpenseCategorizer(db, { dryRun: true }).bankTransactionsCategorized).toBe(0);
   });
 
+  it("the categorizer dry run says what the run then does to bank transactions", () => {
+    seedSettings();
+    // Imported without making expenses: a charge, a transfer (held for review) and a deposit.
+    parseAndImportBankStatement(db, {
+      content: ofx("1111", [
+        ["QA0001", "20261210", "-4.50", "ACME COFFEE"],
+        ["QA0002", "20261211", "-200.00", "ONLINE TRANSFER TO SAVINGS"],
+        ["QA0003", "20261212", "75.00", "DEPOSIT"],
+      ]),
+      filename: "a.ofx",
+      bankConnectionSourceId: "conn-a",
+      autoConvertExpenses: false,
+    });
+    const amounts = () =>
+      sqlite.prepare("SELECT amount FROM bank_transactions ORDER BY id").pluck().all();
+    const before = amounts();
+    const counts = { categorizedCount: 0, bankTransactionsCategorized: 1, createdExpensesCount: 1 };
+    expect(runExpenseCategorizer(db, { dryRun: true })).toMatchObject(counts);
+    expect(sqlite.prepare("SELECT count(*) FROM expenses").pluck().get()).toBe(0);
+    expect(runExpenseCategorizer(db)).toMatchObject(counts);
+    expect(sqlite.prepare("SELECT vendor, amount FROM expenses").all()).toHaveLength(1);
+    expect(amounts()).toEqual(before);
+    // The transfer still waits for review, but there's nothing left to apply.
+    expect(runExpenseCategorizer(db, { dryRun: true })).toMatchObject({
+      bankTransactionsCategorized: 0,
+      createdExpensesCount: 0,
+    });
+  });
+
   const typedOfx = (rows: Array<[type: string, amount: string, name: string]>) =>
     `OFXHEADER:100\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>111<ACCTID>3333</BANKACCTFROM><BANKTRANLIST>` +
     rows

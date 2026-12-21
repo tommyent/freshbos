@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { GenericRow } from "../../lib/api";
-import { projectServiceIds, servicesForProject, timeByService } from "./project-services";
+import {
+  noServiceLabel,
+  projectServiceIds,
+  servicesForProject,
+  timeByService,
+} from "./project-services";
 
 const services = [{ sourceId: "1" }, { sourceId: "2" }, { sourceId: "3" }];
 
@@ -27,6 +32,17 @@ describe("servicesForProject", () => {
   it("offers every service when the project has none picked, or no project is chosen", () => {
     expect(servicesForProject(services, { services: [] })).toHaveLength(3);
     expect(servicesForProject(services, undefined)).toHaveLength(3);
+  });
+});
+
+describe("noServiceLabel", () => {
+  it("says there are no services only once they have loaded", () => {
+    expect(noServiceLabel({ data: undefined, isError: false })).toBe("Loading services…");
+    expect(noServiceLabel({ data: undefined, isError: true })).toBe("Couldn't load services");
+    expect(noServiceLabel({ data: [], isError: false })).toBe("No services yet");
+    expect(noServiceLabel({ data: services, isError: false })).toBe("No service");
+    // A refresh that fails keeps the services already listed.
+    expect(noServiceLabel({ data: services, isError: true })).toBe("No service");
   });
 });
 

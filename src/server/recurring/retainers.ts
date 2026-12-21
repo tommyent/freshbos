@@ -31,6 +31,7 @@ import {
   clientBillingBlock,
   deletedClientIds,
   deliverIssuedInvoice,
+  moreDue,
   RECURRING_ACTOR,
   nextIssueDate,
   parseFrequency,
@@ -104,15 +105,17 @@ function isDueCandidate(r: Retainer, deletedClients?: Set<string>): boolean {
   return !(total > 0 && occurrences(r) >= total);
 }
 
-/** Active retainers whose next period starts today or earlier (business timezone). */
+/** Active retainers whose next period starts today or earlier (business timezone), or just `sourceId`. */
 export function dueRetainers(
   db: DatabaseClient,
   today = businessToday(loadReportBusinessInfo(db)),
+  sourceId?: string,
 ): Retainer[] {
   const deletedClients = deletedClientIds(db);
   return db
     .select()
     .from(retainers)
+    .where(sourceId ? eq(retainers.sourceId, sourceId) : undefined)
     .all()
     .filter((r) => isDueCandidate(r, deletedClients) && r.nextIssueDate!.slice(0, 10) <= today);
 }
@@ -237,8 +240,13 @@ function eqPeriod(retainerSourceId: string, periodStart: string) {
   );
 }
 
-/** Moves a retainer on past `issued` new periods. */
-function advance(db: DatabaseClient, r: Retainer, next: string, issued: number) {
+/**
+ * Moves a retainer on past `issued` new periods. `before` is the retainer when they were started: while
+ * they were emailed it may have been paused, edited or invoiced by hand, and that stays.
+ */
+function advance(db: DatabaseClient, before: Retainer, nextStart: string, issued: number) {
+  const r = loadRetainer(db, before.sourceId) ?? before;
+  const next = r.nextIssueDate === before.nextIssueDate ? nextStart : r.nextIssueDate;
   const raw = rawOf(r);
   const count = occurrences(r) + issued;
   const total = totalOccurrences(r);
@@ -320,7 +328,11 @@ export async function runRetainer(
     next = retainerPeriodEnd(r, next);
   }
   if (!dates.length || !next) return [];
-  const sendAutomatically = opts.send !== false && rawOf(r).send_email === true;
+  // Not while more are due than one run makes: a later run has the most recent one.
+  const sendAutomatically =
+    opts.send !== false &&
+    rawOf(r).send_email === true &&
+    !moreDue(deps.db, dates, next, today, already, total);
   const results: RetainerIssueResult[] = [];
   for (let i = 0; i < dates.length; i++) {
     // A missed period in locked books (Settings → Accounting) isn't back-dated into the closed period.
@@ -357,7 +369,10 @@ export async function runRetainersStep(
   const due = dueRetainers(deps.db).filter(
     (r) => !onlySourceIds || onlySourceIds.includes(r.sourceId),
   );
-  for (const r of due) {
+  for (const { sourceId } of due) {
+    // Read again: it may have been paused or edited while the one before it was emailed.
+    const [r] = dueRetainers(deps.db, undefined, sourceId);
+    if (!r) continue;
     try {
       const results = await runRetainer(deps, r, {
         recordEvent: deps.recordEvent,

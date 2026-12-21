@@ -101,6 +101,16 @@ const BARE_LINK_TLDS = new Set([
   "live",
   "pay",
   "bank",
+  "club",
+  "vip",
+  "icu",
+  "space",
+  "support",
+  "cfd",
+  "sbs",
+  "cyou",
+  "pw",
+  "ws",
   "edu",
   "gov",
   "mil",
@@ -173,8 +183,9 @@ const BARE_LINK_TLDS = new Set([
 
 /**
  * True when a client-authored invite note contains a URL or link-like web address (scheme,
- * protocol-relative link, `www.`, domain with path, or bare domain). Leaves ordinary prose,
- * abbreviations (`e.g.`), decimals (`$10.50`, `v2.0`) and email addresses alone.
+ * protocol-relative link, `www.`, domain or IP address with path, or bare domain). Leaves ordinary
+ * prose, abbreviations (`e.g.`), decimals (`$10.50`, `v2.0`), file names (`invoices.zip`) and email
+ * addresses alone.
  */
 export function inviteMessageHasLink(value: string | null | undefined): boolean {
   if (!value) return false;
@@ -182,7 +193,9 @@ export function inviteMessageHasLink(value: string | null | undefined): boolean 
   if (/\b(?:mailto|tel|sms|javascript|data|vbscript|file):/i.test(value)) return true;
   if (/(?:^|[\s(<[{"'])\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(value)) return true;
   if (/(?:^|[\s(<[{"'])www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(value)) return true;
-  if (/(?<![@\w.-])\b(?:[a-z0-9-]+\.)+[a-z]{2,24}\/[^\s]*/i.test(value)) return true;
+  // An @ in front (`@example.com/pay`) is still a link; after a name (`ap@example.com`) it's an email.
+  if (/(?<![\w.-]|[\w.%+-]@)\b(?:[a-z0-9-]+\.)+[a-z]{2,24}\/[^\s]*/i.test(value)) return true;
+  if (/(?<![\w.-])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\/[^\s]*/.test(value)) return true;
   const bareDomain = /(?<![@\w.-])\b((?:[a-z0-9-]+\.)+(xn--[a-z0-9-]+|[a-z]{2,24}))\b/gi;
   for (const match of value.matchAll(bareDomain)) {
     const full = match[1];

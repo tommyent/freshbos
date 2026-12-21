@@ -139,3 +139,18 @@ test("new vendor form refuses malformed email and clears the error once fixed (#
   await page.getByRole("button", { name: /^Save/ }).click();
   await expect(page).toHaveURL(/\/vendors$/);
 });
+
+test("Export Invoices: a date range the wrong way round is refused in red", async ({ page }) => {
+  await page.goto("/invoices");
+  await page.getByRole("button", { name: "More Actions" }).first().click();
+  await page.getByRole("menuitem", { name: "Export Invoices" }).click();
+  const dialog = page.getByRole("dialog", { name: "Export Invoices" });
+  await dialog.getByLabel("Date Range").click();
+  await page.getByRole("option", { name: "Custom" }).click();
+  const to = dialog.getByRole("textbox", { name: "To" });
+  await to.fill("2020-01-01");
+  await to.press("Tab");
+  const error = dialog.getByText("The start date must be on or before the end date.");
+  await expect(error).toHaveCSS("color", "rgb(161, 38, 27)"); // --danger-text
+  await expect(error).toHaveRole("alert");
+});

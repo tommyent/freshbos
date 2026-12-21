@@ -9,7 +9,7 @@ import {
   apiHandlers,
   callDb,
   jsonResponse,
-  requireAdminToken,
+  refuseWrongAdminToken,
 } from "../../../../server/rpc";
 
 /**
@@ -21,7 +21,8 @@ export const Route = createFileRoute("/api/admin/seed-r2/$")({
   server: {
     handlers: apiHandlers({
       PUT: async ({ request, params }) => {
-        requireAdminToken(request);
+        const refused = await refuseWrongAdminToken(request);
+        if (refused) return refused;
         let key: string;
         try {
           key = decodeURIComponent(params._splat ?? "");

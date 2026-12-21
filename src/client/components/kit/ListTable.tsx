@@ -25,7 +25,7 @@ import { EmptyState, LoadError, Loading, StatusBadge, useMenuDismiss } from "../
 import { defaultCurrency, money } from "../../lib/format";
 import { useToast } from "../toast";
 import { useDebouncedValue } from "../../lib/use-debounced-value";
-import { FEEDBACK_URL } from "../../../shared/app-info";
+import { FeedbackModal } from "../feedback-modal";
 import {
   allMatchingSelection,
   emptySelection,
@@ -409,6 +409,7 @@ export function ListTable<T>({
   );
   const [page, setPage] = useState(initialUrl.page ?? 1);
   const [pageSize, setPageSize] = useState(initialUrl.per ?? pageSizeDefault);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   // URL state: report the table's search, sort and paging, and follow the URL when it changes
   // from outside (Back, a link to the same page with other params).
@@ -1617,15 +1618,16 @@ export function ListTable<T>({
         </div>
       )}
 
-      {/* Feedback footer: opens the project's issue tracker */}
+      {/* Feedback footer: opens the feedback dialog */}
       {showShareFeedback && (
         <div className="ui-share-feedback">
           We’d like to hear your thoughts on how we can make {effectiveResourceLabel} better.{" "}
-          <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">
+          <button type="button" onClick={() => setFeedbackOpen(true)}>
             Share Feedback
-          </a>
+          </button>
         </div>
       )}
+      {feedbackOpen ? <FeedbackModal onClose={() => setFeedbackOpen(false)} /> : null}
     </section>
   );
 }

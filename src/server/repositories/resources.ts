@@ -160,7 +160,7 @@ import {
   overpaymentInvoiceSourceId,
 } from "../../shared/credits";
 import { billLineCategory } from "../../shared/bill-category";
-import { validateResourceBody } from "./validation";
+import { isEntryStart, validateResourceBody } from "./validation";
 import {
   billPaymentMismatch,
   billPaymentProblem,
@@ -358,7 +358,7 @@ function auditStamp(actor: ResourceActor | null | undefined, nowIso: string) {
   };
 }
 
-const ALL_RESOURCE_NAMES = new Set<string>([
+export const ALL_RESOURCE_NAMES = new Set<string>([
   "clients",
   "clientContacts",
   "sentEmails",
@@ -454,6 +454,19 @@ function serviceExtras(rawJson: unknown): {
 
 function withSafeRaw<T extends { rawJson?: unknown }>(row: T): T {
   return { ...row, rawJson: stripCredentialKeys(row.rawJson ?? {}) };
+}
+
+/**
+ * A bank account as every reader gets it. One added by hand before its balance could be left out was
+ * saved with 0.00, in the column and in raw_json, whether or not that was entered. Nothing tells that
+ * zero from a real one, so it reads as unknown. A feed's zero, or a statement's, is real.
+ */
+function bankConnectionRow(row: typeof bankConnections.$inferSelect) {
+  const safe = withSafeRaw(row);
+  if (!isRecord(safe.rawJson) || safe.rawJson.provider === "simplefin") return safe;
+  const { balance: addedWith, ...rawJson } = safe.rawJson;
+  if (addedWith === undefined || Number(addedWith) !== 0 || Number(row.balance) !== 0) return safe;
+  return { ...safe, balance: null, rawJson };
 }
 
 /** A client language from a request: a supported document language code, or the cleaned value as sent. */
@@ -3313,7 +3326,7 @@ function listResourcesUnpaged(
     case "bankConnections": {
       const rows = db.select().from(bankConnections).orderBy(asc(bankConnections.id)).all();
       return applyCommonFilters(
-        rows.map(withSafeRaw).map((r) => ({
+        rows.map(bankConnectionRow).map((r) => ({
           ...r,
           title: r.accountName || r.institutionName,
           amount: r.balance,
@@ -3784,7 +3797,7 @@ export function getResource(db: DatabaseClient, resource: ResourceName, sourceId
         .from(bankConnections)
         .where(eq(bankConnections.sourceId, sourceId))
         .get();
-      return row ? withSafeRaw(row) : undefined;
+      return row ? bankConnectionRow(row) : undefined;
     }
     case "bankTransactions": {
       const row = db
@@ -4164,7 +4177,7 @@ export function summarizeDashboard(
     : emptyUnbilledTime(db, currency);
 
   const bankConnectionsRows = ifSees("bankConnections", () =>
-    db.select().from(bankConnections).all().map(withSafeRaw),
+    db.select().from(bankConnections).all().map(bankConnectionRow),
   );
 
   return {
@@ -5734,6 +5747,18 @@ function linkTimeEntriesToInvoice(
     if (te.projectSourceId) touched.add(te.projectSourceId);
   }
   return touched;
+}
+
+/**
+ * Refuses (409) to archive a deleted invoice: an archived one counts in the books, so archiving
+ * would bring it back without restore's checks (its time, expenses and estimate billed elsewhere).
+ */
+function assertInvoiceNotDeleted(existing: Record<string, unknown>): void {
+  if (Number(existing.visibilityState ?? 0) === 1)
+    throw httpError(
+      409,
+      `Invoice ${String(existing.invoiceNumber || existing.sourceId)} was deleted, so it can't be archived. Restore it first.`,
+    );
 }
 
 /**
@@ -8884,6 +8909,7 @@ function createTypedResourceImpl(
             : true;
       const activeTimer = Boolean(body.activeTimer ?? body.active_timer ?? !isLogged);
       const startedAt = str(body.startedAt ?? body.started_at ?? body.date) ?? nowIso;
+      assertEntryStart(startedAt);
       const localStartedAt = entryLocalStart(startedAt, biz.timezone);
       const billable = Boolean(body.billable ?? true);
       const billed = Boolean(body.billed ?? false);
@@ -9995,7 +10021,18 @@ function updateTypedResourceImpl(
       const discountAmount = math ? math.discountAmount : Math.abs(num(existing.discountTotal));
 
       const reqStatus = str(body.status ?? body.v3Status ?? body.displayStatus);
-      let displayStatus = (existing.displayStatus as string | null) ?? "draft";
+      // A deleted invoice reads "deleted" from formatInvoiceRow (#763); keep the stored status so
+      // restoring a deleted draft (or viewed invoice) by update doesn't turn it into sent.
+      const storedDisplayStatus =
+        Number(existing.visibilityState ?? 0) === 1
+          ? db
+              .select({ displayStatus: invoices.displayStatus })
+              .from(invoices)
+              .where(eq(invoices.sourceId, sourceId))
+              .get()?.displayStatus
+          : (existing.displayStatus as string | null);
+      // An import can leave it empty: then v3Status says whether it was a draft, as formatInvoiceRow reads it.
+      let displayStatus = storedDisplayStatus || (existing.v3Status === "draft" ? "draft" : "sent");
       if (reqStatus === "draft" || reqStatus === "1") displayStatus = "draft";
       else if (reqStatus === "sent" || reqStatus === "2") displayStatus = "sent";
       else if (reqStatus === "viewed" || reqStatus === "3") displayStatus = "viewed";
@@ -10248,11 +10285,13 @@ function updateTypedResourceImpl(
           if (!linkedBefore.has(id)) markExpenseInvoiced(db, id, sourceId);
       }
 
-      // Un-deleting by setting visibilityState bills its time and expenses again, as restore does.
-      const relinked =
-        Number(existing.visibilityState ?? 0) === 1 && visibilityState !== 1
-          ? relinkRestoredInvoice(db, sourceId)
-          : new Set<string>();
+      if (visibilityState === 2) assertInvoiceNotDeleted(existing);
+      // Un-deleting by setting visibilityState bills its estimate, time and expenses again, as
+      // restore does.
+      const restoringDeleted = Number(existing.visibilityState ?? 0) === 1 && visibilityState !== 1;
+      if (restoringDeleted && existing.estimateSourceId)
+        relinkConvertedEstimate(db, String(existing.estimateSourceId), sourceId);
+      const relinked = restoringDeleted ? relinkRestoredInvoice(db, sourceId) : new Set<string>();
       db.update(invoices)
         .set({
           clientSourceId,
@@ -11523,8 +11562,10 @@ function updateTypedResourceImpl(
       let startedAt = prevStarted;
       let localStartedAt = prevLocal;
       if (dateIn) {
+        // The stored start sent back is no change, so an older entry with a bad one can still be edited.
+        const changed = dateIn !== prevStarted && dateIn !== prevLocal;
+        if (changed) assertEntryStart(dateIn);
         if (/^\d{4}-\d{2}-\d{2}$/.test(dateIn)) {
-          if (!isRealIsoDate(dateIn)) throw httpError(400, invalidDateMessage(dateIn));
           // Saving the entry's current day keeps both timestamps as stored, so an older row
           // (or one in a fall-back hour) isn't shifted or rejected as a date change.
           if (dateIn !== (prevLocal || prevStarted || "").slice(0, 10)) {
@@ -11543,13 +11584,9 @@ function updateTypedResourceImpl(
                     .replace(".000Z", "Z")
                 : `${dateIn}${keepTime(prevStarted)}`;
           }
-        } else if (!Number.isNaN(Date.parse(dateIn))) {
-          if (dateIn !== prevStarted && dateIn !== prevLocal) {
-            startedAt = dateIn;
-            localStartedAt = entryLocalStart(dateIn, timeZone);
-          }
-        } else {
-          throw httpError(400, "Date must be YYYY-MM-DD or an ISO timestamp");
+        } else if (changed) {
+          startedAt = dateIn;
+          localStartedAt = entryLocalStart(dateIn, timeZone);
         }
       }
 
@@ -13101,6 +13138,17 @@ function withStartEndTimes(body: Body, fallbackDate: string): Body {
     ...rest
   } = body;
   return { ...rest, startedAt: out.startedAt, duration: out.duration };
+}
+
+/** Refuses a time entry's new start that isn't a date: no day, month or date range would list the entry. */
+function assertEntryStart(value: string): void {
+  if (isEntryStart(value)) return;
+  throw httpError(
+    400,
+    /^\d{4}-\d{2}-\d{2}/.test(value) && !isRealIsoDay(value)
+      ? invalidDateMessage(value)
+      : "Date must be YYYY-MM-DD or an ISO timestamp",
+  );
 }
 
 /**
@@ -14718,6 +14766,7 @@ function executeSyncResourceAction(
         raw.ext_archive = targetVis === 2 ? 1 : 0;
 
         if (resource === "invoices") {
+          if (action === "archive") assertInvoiceNotDeleted(existing);
           // Restoring a deleted invoice bills its time and expenses again, or is refused (#242).
           const restoringDeleted = targetVis === 0 && Number(existing.visibilityState ?? 0) === 1;
           // Its estimate is converted again, unless it has been converted to another invoice since.

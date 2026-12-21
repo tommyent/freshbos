@@ -129,13 +129,13 @@ export function isBadDebtLine(l: Raw): boolean {
  * off what the original's client didn't pay, and a copy of them would make the new invoice's total
  * negative. The copy bills the work only.
  */
-export function copyLines(lines: unknown): Raw[] {
+export function copyLines(lines: unknown, copy: (l: Raw) => Raw = copyLine): Raw[] {
   return (Array.isArray(lines) ? (lines as unknown[]) : [])
     .filter(
       (l): l is Raw =>
         typeof l === "object" && l !== null && !isLateFeeLine(l) && !isBadDebtLine(l as Raw),
     )
-    .map(copyLine);
+    .map(copy);
 }
 
 /**

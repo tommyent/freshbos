@@ -189,6 +189,15 @@ export function formatDateText(value: string): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? formatDate(value) : value;
 }
 
+/** A day by name, "Sun, Dec 20" in the business locale, from YYYY-MM-DD with or without a time. */
+export function formatDayLabel(iso: string): string {
+  return new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString(defaultLocale() || undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 /** Same as formatDate (kept for callers that asked for the short numeric date). */
 export function formatDateShort(value: string | null | undefined): string {
   return formatDate(value);

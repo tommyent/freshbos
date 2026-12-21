@@ -9,6 +9,7 @@
  * Freshbos made) or verified webhooks, never from what the browser says.
  */
 import { gatewayFetch } from "./gateway-fetch";
+import { sha256Hex } from "./security/passwords";
 import { parseMinor } from "../shared/money";
 import { toPayPalValue } from "../shared/gateway-amounts";
 
@@ -27,6 +28,10 @@ export function paypalApiBase(config: Pick<PayPalConfig, "sandbox">): string {
   return config.sandbox ? "https://api-m.sandbox.paypal.com" : "https://api-m.paypal.com";
 }
 
+/**
+ * Access tokens by the credentials that earned them: sandbox or live, the client ID and a digest of
+ * the secret, so a wrong or replaced secret never gets the token of the right one.
+ */
 const tokens = new Map<string, { token: string; expiresAt: number }>();
 
 function basicAuth(config: PayPalConfig): string {
@@ -45,7 +50,7 @@ export class PayPalError extends Error {
 }
 
 async function accessToken(config: PayPalConfig): Promise<string> {
-  const key = `${config.sandbox ? "sandbox" : "live"}:${config.clientId}`;
+  const key = `${config.sandbox ? "sandbox" : "live"}:${config.clientId}:${sha256Hex(config.clientSecret)}`;
   const cached = tokens.get(key);
   if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
   const resp = await gatewayFetch("PayPal", `${paypalApiBase(config)}/v1/oauth2/token`, {
@@ -75,7 +80,7 @@ async function accessToken(config: PayPalConfig): Promise<string> {
   return json.access_token;
 }
 
-/** Forgets cached access tokens (tests, or new credentials saved). */
+/** Forgets cached access tokens, for tests. New credentials need no clearing: they have their own. */
 export function clearPayPalTokens(): void {
   tokens.clear();
 }

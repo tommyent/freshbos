@@ -19,6 +19,17 @@ import { AuthLayout, FormError } from "./login";
 
 const READ = "mcp:read";
 const WRITE = "mcp:write";
+/** OpenID scopes that let the app read the member's name and email from userinfo. */
+const IDENTITY_SCOPES = ["openid", "profile", "email"];
+
+/**
+ * Only scopes originally requested at /oauth2/authorize can be approved on /oauth2/consent
+ * (Better Auth rejects unrequested scopes with invalid_request). Drop mcp:write when the member
+ * chooses read-only; never append scopes the client didn't ask for (#1111).
+ */
+export function resolveConsentScopes(requested: string[], readOnly: boolean): string[] {
+  return requested.filter((s) => !(readOnly && s === WRITE));
+}
 
 type PublicClient = { client_id: string; client_name?: string; client_uri?: string };
 
@@ -64,8 +75,11 @@ export function OAuthConsentPage() {
   const clientId = query.get("client_id") ?? "";
   const redirectUri = query.get("redirect_uri") ?? "";
   const requested = (query.get("scope") ?? "").split(/\s+/).filter(Boolean);
-  // A client that names no MCP scope gets both, as if it asked for what the server offers.
-  const writeRequested = requested.includes(WRITE) || !requested.includes(READ);
+  // Only offer Read & write when the client actually requested mcp:write (Better Auth rejects
+  // unrequested scopes at consent, and fills default scopes when the client omits scope altogether).
+  const writeRequested = requested.includes(WRITE);
+  const booksRequested = writeRequested || requested.includes(READ);
+  const identityRequested = requested.some((s) => IDENTITY_SCOPES.includes(s));
   const { state: session } = useSession();
   const businesses = useMyBusinesses(Boolean(session?.user));
   const business = consentBusiness(query.get("resource"), businesses.data?.data ?? []);
@@ -95,9 +109,7 @@ export function OAuthConsentPage() {
     setSubmitting(accept ? "approve" : "deny");
     setError(null);
     const readOnly = !writeRequested || accessLevel === "read";
-    const scopes = requested.filter((s) => !(readOnly && s === WRITE));
-    if (!requested.includes(READ) && !requested.includes(WRITE))
-      scopes.push(READ, ...(readOnly ? [] : [WRITE]));
+    const scopes = resolveConsentScopes(requested, readOnly);
     try {
       const res = await apiSend<{ url: string }>("/api/auth/oauth2/consent", "POST", {
         accept,
@@ -232,8 +244,11 @@ export function OAuthConsentPage() {
 
       <p style={{ margin: "0 0 6px", fontSize: 13.5 }}>It will be able to:</p>
       <ul style={{ margin: "0 0 14px", paddingLeft: 20, fontSize: 13.5, display: "grid", gap: 4 }}>
-        <li>Read clients, invoices, estimates, expenses, payments, time and reports</li>
+        {booksRequested ? (
+          <li>Read clients, invoices, estimates, expenses, payments, time and reports</li>
+        ) : null}
         {writeAllowed ? <li>Create and change records</li> : null}
+        {identityRequested ? <li>See your name and email address</li> : null}
         <li>Only what your role allows; you can disconnect it any time in Settings</li>
       </ul>
 

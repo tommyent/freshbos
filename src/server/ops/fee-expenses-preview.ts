@@ -6,7 +6,8 @@
 import { z } from "zod";
 import { isRealIsoDay } from "../../shared/iso-date";
 import { countDueFeeExpenses } from "../payments/fee-expenses";
-import { defineOp } from "./types";
+import { sessionOf } from "./domain-shared";
+import { defineOp, OpError } from "./types";
 
 export const FeeExpensesPreviewInput = z.object({
   from: z.string().refine(isRealIsoDay, { error: "from must be a date (YYYY-MM-DD)" }),
@@ -15,8 +16,10 @@ export const FeeExpensesPreviewInput = z.object({
 export const feeExpensesPreview = defineOp({
   access: "session",
   input: FeeExpensesPreviewInput,
-  run: ({ db }, { from }) => ({
-    ok: true as const,
-    data: { from, count: countDueFeeExpenses(db, from) },
-  }),
+  run: (ctx, { from }) => {
+    const { role } = sessionOf(ctx).member;
+    if (role !== "owner" && role !== "admin")
+      throw new OpError(403, "Only owners and admins can change settings");
+    return { ok: true as const, data: { from, count: countDueFeeExpenses(ctx.db, from) } };
+  },
 });

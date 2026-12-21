@@ -984,4 +984,36 @@ describe("Google Drive scheduled backups, invalid_grant, retention, pruning, and
     expect(disc.json.config.enabled).toBe(false);
     expect(readOffsiteConfig(t.sqlite)?.googleRefreshTokenSet).toBe(false);
   });
+
+  it("leaves automatic backups off on first connect, and on a reconnect if the owner had them off", async () => {
+    const drive = fakeGoogleDrive();
+    const t = await setUp(drive);
+
+    // First connect: no backup is scheduled until the owner picks a passphrase and saves.
+    const first = await connectGoogleDrive(t);
+    expect(first.cb.status).toBe(303);
+    const afterFirst = await t.request("GET", "/api/backups/offsite");
+    expect(afterFirst.json.config.googleConnected).toBe(true);
+    expect(afterFirst.json.config.passphraseSet).toBe(false);
+    expect(afterFirst.json.config.enabled).toBe(false);
+    expect(offsiteBackupPendingAt(t.sqlite, Date.now())).toBeNull();
+
+    // Owner sets a passphrase and leaves automatic backups off, then reconnects Drive.
+    await t.request("PUT", "/api/backups/offsite", {
+      password: TEST_OWNER.password,
+      config: {
+        provider: "google_drive",
+        pathPrefix: "",
+        enabled: false,
+        passphrase: PASS,
+        schedule: "daily",
+        keepCopies: 5,
+      },
+    });
+    await connectGoogleDrive(t);
+    const afterOffReconnect = await t.request("GET", "/api/backups/offsite");
+    expect(afterOffReconnect.json.config.passphraseSet).toBe(true);
+    expect(afterOffReconnect.json.config.enabled).toBe(false);
+    expect(offsiteBackupPendingAt(t.sqlite, Date.now())).toBeNull();
+  });
 });

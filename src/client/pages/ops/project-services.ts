@@ -39,6 +39,12 @@ export function servicesForProject<T extends { sourceId: string }>(
   return services.filter((s) => ids.has(String(s.sourceId)) || String(s.sourceId) === keepId);
 }
 
+/** A Service dropdown's first choice: "No services yet" only once they have loaded. */
+export function noServiceLabel(query: { data?: unknown[]; isError: boolean }): string {
+  if (!query.data) return query.isError ? "Couldn't load services" : "Loading services…";
+  return query.data.length ? "No service" : "No services yet";
+}
+
 export type ServiceTime = { loggedSeconds: number; unbilledSeconds: number; entries: number };
 
 /** Logged and unbilled (billable, not yet invoiced) seconds per key (`keyOf` the entry). */

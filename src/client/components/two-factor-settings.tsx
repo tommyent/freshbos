@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiSend, errorMessage } from "../lib/api";
 import { qrCodeDataUrl } from "../lib/qr";
 import { useToast } from "./toast";
+import { LoadError, Loading } from "./ui";
 
 type SessionInfo = { user?: { twoFactorEnabled?: boolean | null } } | null;
 
@@ -98,7 +99,8 @@ export function TwoFactorSettings() {
       setCode("");
       setNewCodes(setup?.backupCodes ?? null);
       setSetup(null);
-      await qc.invalidateQueries({ queryKey: STATUS_KEY });
+      // Reset, not refetched: the old status is wrong now, even if the new one doesn't load.
+      await qc.resetQueries({ queryKey: STATUS_KEY });
       toast("Two-factor authentication is on", "success");
     });
   };
@@ -110,7 +112,7 @@ export function TwoFactorSettings() {
       await apiSend("/api/auth/two-factor/disable", "POST", { password });
       setPassword("");
       setNewCodes(null);
-      await qc.invalidateQueries({ queryKey: STATUS_KEY });
+      await qc.resetQueries({ queryKey: STATUS_KEY });
       toast("Two-factor authentication is off", "success");
     });
   };
@@ -175,6 +177,10 @@ export function TwoFactorSettings() {
             </button>
           </div>
         </form>
+      ) : status.isPending ? (
+        <Loading />
+      ) : !status.data?.user ? (
+        <LoadError what="your two-factor status" onRetry={() => void status.refetch()} />
       ) : (
         <form onSubmit={enabled ? turnOff : start} noValidate style={{ display: "grid", gap: 10 }}>
           <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
@@ -199,7 +205,7 @@ export function TwoFactorSettings() {
                 New backup codes
               </button>
             ) : null}
-            <button type="submit" className="btn primary" disabled={busy || status.isLoading}>
+            <button type="submit" className="btn primary" disabled={busy}>
               {enabled ? "Turn off" : "Set up"}
             </button>
           </div>

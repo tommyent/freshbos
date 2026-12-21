@@ -105,6 +105,43 @@ test("the client's invoice page works at 390px wide", async ({ page, browser }) 
   await context.close();
 });
 
+test("an open expense fits a phone: its details, then the receipt, with Save in reach", async ({
+  page,
+}) => {
+  const vendor = uniq("Corner Cafe");
+  await create(page, "expenses", { vendor, amount: 18.4, date: today() });
+  await page.goto("/expenses");
+  await page.getByText(vendor).first().tap();
+  const dialog = page.getByRole("dialog");
+  const merchant = dialog.getByLabel("Merchant / Vendor");
+  await expect(merchant).toHaveValue(vendor);
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "receipt.png",
+    mimeType: "image/png",
+    buffer: await page.screenshot(),
+  });
+  await expect(page.getByText("Attached receipt.png")).toBeVisible();
+  const receipt = dialog.getByRole("img", { name: "receipt.png" });
+  await expect(receipt).toHaveJSProperty("complete", true);
+
+  // Every field and button is within the screen's width.
+  for (const control of await dialog.locator("button, a, input, select, textarea").all())
+    if (await control.isVisible()) await expectOnScreen(page, control);
+
+  // Scrolling to the receipt moves the details away (one page, not two halves), and the buttons at
+  // the top stay.
+  await receipt.scrollIntoViewIfNeeded();
+  await expect(receipt).toBeInViewport({ ratio: 0.5 });
+  await expectOnScreen(page, receipt);
+  await expect(merchant).not.toBeInViewport();
+  const save = dialog.getByRole("button", { name: "Save Changes" });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await save.tap();
+  await expect(page.getByText("Expense updated")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).tap();
+  await expect(dialog).toBeHidden();
+});
+
 test.describe("at 320px wide (#523)", () => {
   test.use({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
 

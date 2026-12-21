@@ -173,6 +173,128 @@ describe("generic resources API", () => {
     }
   });
 
+  it("keeps a bank account's balance unknown until one is given", async () => {
+    const { t, call } = await setupOwner();
+    const add = async (sourceId: string, extra: Record<string, unknown> = {}) =>
+      (
+        await call("POST", "/api/resources/bankConnections", "resources.create", {
+          resource: "bankConnections",
+          body: { sourceId, institutionName: "Example Bank", ...extra },
+        })
+      ).json;
+    const put = (sourceId: string, body: Record<string, unknown>) =>
+      call("PUT", `/api/resources/bankConnections/${sourceId}`, "resources.update", {
+        resource: "bankConnections",
+        sourceId,
+        body,
+      });
+    expect((await add("none")).data.balance).toBeNull();
+    expect((await add("null", { balance: null })).data.balance).toBeNull();
+    expect((await add("blank", { balance: " " })).data.balance).toBeNull();
+    expect((await add("zero", { balance: 0 })).data.balance).toBe("0.00");
+    expect((await add("some", { balance: "12.5" })).data.balance).toBe("12.50");
+    expect((await add("bad", { balance: "abc" })).error).toBe("balance must be a number");
+
+    // Another edit leaves it unknown; a balance given later is kept, and can be cleared.
+    expect((await put("none", { accountName: "Operating" })).json.data.balance).toBeNull();
+    expect((await put("none", { balance: "0" })).json.data.balance).toBe("0.00");
+    expect((await put("none", { balance: null })).json.data.balance).toBeNull();
+    expect((await put("some", { balance: "abc" })).status).toBe(400);
+
+    // Importing a statement without a balance column doesn't give it one.
+    await call("POST", "/api/banking/import-statement", "banking.importStatement", {
+      content: "Date,Description,Amount\n2026-12-02,Paper Store,-25.00\n2026-12-03,Deposit,100.00",
+      filename: "s.csv",
+      bankConnectionSourceId: "none",
+      autoConvertExpenses: false,
+    });
+    const list = await call("GET", "/api/resources/bankConnections", "resources.list", {
+      resource: "bankConnections",
+    });
+    const rows = list.json.data as Array<Record<string, unknown>>;
+    expect(Object.fromEntries(rows.map((r) => [r.sourceId, r.balance]))).toEqual({
+      none: null,
+      null: null,
+      blank: null,
+      zero: "0.00",
+      some: "12.50",
+    });
+    expect(
+      t.db
+        .select()
+        .from(bankConnections)
+        .all()
+        .map((c) => c.balance),
+    ).toEqual([null, null, null, "0.00", "12.50"]);
+  });
+
+  it("reads the zero older versions saved for a bank account without a balance as unknown", async () => {
+    const { t, call } = await setupOwner();
+    // As saved then: 0.00 in the column and in raw_json, given or not.
+    for (const [sourceId, balance] of [
+      ["old-zero", "0.00"],
+      ["old-some", "40.00"],
+    ] as const)
+      t.db
+        .insert(bankConnections)
+        .values({
+          sourceId,
+          institutionName: "Example Bank",
+          accountName: "Operating",
+          currencyCode: "USD",
+          balance,
+          status: "manual",
+          rawJson: { source_id: sourceId, balance, status: "manual" },
+        })
+        .run();
+    const read = async (sourceId: string) =>
+      (
+        await call("GET", `/api/resources/bankConnections/${sourceId}`, "resources.get", {
+          resource: "bankConnections",
+          sourceId,
+        })
+      ).json.data;
+    const put = async (body: Record<string, unknown>) =>
+      (
+        await call("PUT", "/api/resources/bankConnections/old-zero", "resources.update", {
+          resource: "bankConnections",
+          sourceId: "old-zero",
+          body,
+        })
+      ).json.data.balance;
+    expect((await read("old-zero")).balance).toBeNull();
+    expect((await read("old-zero")).rawJson).not.toHaveProperty("balance");
+    expect((await read("old-some")).balance).toBe("40.00");
+    const list = await call("GET", "/api/resources/bankConnections", "resources.list", {
+      resource: "bankConnections",
+    });
+    expect(list.json.data[0]).toMatchObject({ balance: null, amount: null });
+    const dashboard = await call("GET", "/api/dashboard", "dashboard.summary", {});
+    expect(dashboard.json.bankConnections).toMatchObject([
+      { sourceId: "old-zero", balance: null },
+      { sourceId: "old-some", balance: "40.00" },
+    ]);
+
+    // A statement that says $0.00 is a real zero, and so is one given from now on.
+    const imported = await call(
+      "POST",
+      "/api/banking/import-statement",
+      "banking.importStatement",
+      {
+        content:
+          "OFXHEADER:100\n<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>111<ACCTID>3333</BANKACCTFROM><BANKTRANLIST><STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261218<TRNAMT>-5.00<FITID>T1<NAME>PAPER STORE</STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>0.00<DTASOF>20261218</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>",
+        filename: "s.ofx",
+        bankConnectionSourceId: "old-zero",
+        autoConvertExpenses: false,
+      },
+    );
+    expect(imported.json.importedTransactionsCount).toBe(1);
+    expect((await read("old-zero")).balance).toBe("0.00");
+    expect(await put({ balance: null })).toBeNull();
+    expect(await put({ accountName: "Main" })).toBeNull();
+    expect(await put({ balance: 0 })).toBe("0.00");
+  });
+
   it("changes a bank account to a card only while it has no finished reconciliation", async () => {
     const { t, call } = await setupOwner();
     await call("POST", "/api/resources/bankConnections", "resources.create", {

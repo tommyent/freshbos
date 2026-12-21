@@ -33,6 +33,7 @@ const NORMALIZED_ONLY = new Set(["clients", "invoices", "estimates", "payments",
 const LOCALLY_CREATED_TABLES: Record<string, string> = {
   clients: "clients",
   invoices: "invoices",
+  invoiceProfiles: "recurring_profiles",
   estimates: "estimates",
   payments: "payments",
   expenses: "expenses",
@@ -57,6 +58,8 @@ const LOCALLY_CREATED_TABLES: Record<string, string> = {
  *   it would overwrite the local record, so it is reported instead.
  * - locked: NOT imported because it would add or change a posting dated on or before the lock date
  *   (Settings → Accounting → Lock Date), like any other change to a closed period (#211).
+ * - issuedHere: a recurring template NOT imported because it has made invoices in Freshbos, which
+ *   owns its schedule and its count from then on, also while it is paused.
  * - failed: NOT imported because writing it failed; the message says why. The rest of the batch
  *   is still imported.
  */
@@ -65,6 +68,7 @@ export type BatchResult = {
   skipped: number;
   conflicts: string[];
   locked?: string[];
+  issuedHere?: string[];
   failed?: Array<{ id: string; message: string }>;
 };
 
@@ -179,6 +183,12 @@ export function importRecordBatch(
   const locallyCreated = localTable
     ? sqlite.prepare(`SELECT 1 FROM "${localTable}" WHERE source_id = ? LIMIT 1`)
     : null;
+  const issuedHere =
+    endpointId === "invoiceProfiles"
+      ? sqlite.prepare(
+          "SELECT 1 FROM recurring_runs WHERE profile_source_id = ? AND invoice_source_id IS NOT NULL LIMIT 1",
+        )
+      : null;
   const posting = TRANSACTION_POSTING[endpointId];
   const guarded = Boolean(posting) || endpointId === "journalEntryDetails";
   const lockDate = guarded ? importLockDate(sqlite) : null;
@@ -209,6 +219,10 @@ export function importRecordBatch(
     if (endpointId === "expenseCategories" && !wasImported) foldSeededExpenseCategory(ctx, raw);
     if (!wasImported && locallyCreated?.get(id)) {
       result.conflicts.push(id);
+      return;
+    }
+    if (issuedHere?.get(id)) {
+      (result.issuedHere ??= []).push(id);
       return;
     }
     if (posting && lockDate) {
@@ -302,6 +316,7 @@ function mergeBatchResult(into: BatchResult, from: BatchResult) {
   into.skipped += from.skipped;
   into.conflicts.push(...from.conflicts);
   if (from.locked?.length) (into.locked ??= []).push(...from.locked);
+  if (from.issuedHere?.length) (into.issuedHere ??= []).push(...from.issuedHere);
   if (from.failed?.length) (into.failed ??= []).push(...from.failed);
 }
 

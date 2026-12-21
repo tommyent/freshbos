@@ -218,3 +218,38 @@ test("keyboard refund retries a failed load and explains a blank amount", async 
   await expect(amount).not.toHaveAttribute("aria-invalid", "true");
   await expect(submit).toBeEnabled();
 });
+
+test("the refund form says when its amounts may be old, and why a refund was refused", async ({
+  page,
+  browser,
+}) => {
+  test.skip(!MOCK_STRIPE, NO_MOCK_STRIPE);
+  await enableStripe(page);
+  const client = await createClient(page);
+  const invoice = await createInvoice(page, client.sourceId, 125);
+  await payOnline(page, browser, invoice.sourceId, "$125.00");
+  await page.goto(`/invoices/${invoice.sourceId}`);
+  const inProgress = "A refund of this payment is already in progress. Refresh to see it.";
+  let warning: string | null = "Stripe: Stripe is unavailable";
+  await page.route("**/api/payments/*/refund", async (route) => {
+    if (route.request().method() === "POST")
+      return route.fulfill({
+        status: 409,
+        json: { ok: false, error: inProgress, code: "refund_in_progress", uncertain: true },
+      });
+    const response = await route.fetch();
+    return route.fulfill({ response, json: { ...(await response.json()), warning } });
+  });
+  await page.getByRole("button", { name: "Refund", exact: true }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Refund Payment" });
+  const notice = dialog.getByRole("alert");
+  await expect(notice).toContainText("These amounts may be out of date");
+  await expect(notice).toContainText("Stripe is unavailable");
+
+  // Refused: the server's own reason, and the amounts read again.
+  warning = null;
+  await dialog.getByRole("button", { name: "Refund", exact: true }).click();
+  await expect(page.locator(".toast-wrap")).toContainText(inProgress);
+  await expect(dialog.getByText("Full Refund ($125.00)")).toBeVisible();
+  await expect(notice).toBeHidden();
+});

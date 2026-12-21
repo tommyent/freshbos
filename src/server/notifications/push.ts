@@ -194,6 +194,12 @@ export function deleteUserSubscriptions(
   return subs.length;
 }
 
+/** Stops push notifications in this business: one browser's (`endpoint`), or all of the person's. */
+export function stopPush(db: DatabaseClient, userSourceId: string, endpoint: string | null): void {
+  if (endpoint === null) deleteUserSubscriptions(db, userSourceId);
+  else deleteSubscriptionByEndpoint(db, userSourceId, endpoint);
+}
+
 /** Cheap check before building messages: does any device subscribe at all? */
 export function hasPushSubscriptions(sqlite: SqliteDatabase): boolean {
   return Boolean(sqlite.prepare("SELECT 1 FROM push_subscriptions LIMIT 1").get());

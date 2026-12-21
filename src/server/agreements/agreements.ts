@@ -24,7 +24,7 @@
  * Signer emails carry the signing link, so they go straight through the transport; the copy kept
  * in the client's email history has the link left out.
  */
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, or } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import type { SqliteDatabase } from "../../db/d1-adapter";
 import {
@@ -40,6 +40,7 @@ import {
   recurringProfiles,
   sentEmails,
 } from "../../db/schema";
+import { inJsonArray } from "../../db/sql-lists";
 import { addressLines, clientAddress } from "../../shared/address";
 import { agreementTranslator } from "../../shared/agreement-i18n";
 import type { AgreementTranslate } from "../../shared/agreement-i18n";
@@ -76,6 +77,7 @@ import type { FileStorage } from "../file-storage";
 import { addDays, resumeTemplateSchedule, zonedTime } from "../recurring/recurring";
 import { businessToday, loadReportBusinessInfo } from "../repositories/business-info";
 import { syncInlineImageLinks } from "../repositories/files";
+import { assertTransactionUnlocked } from "../repositories/lock-date";
 import {
   executeResourceAction,
   inTransaction,
@@ -2017,6 +2019,7 @@ async function runOnSignedActions(deps: AgreementDeps, row: AgreementRow) {
     else if (!draft) out.invoice = { ok: false, error: "The invoice was already sent." };
     else {
       try {
+        assertTransactionUnlocked(deps.db, "invoices", inv.sourceId);
         await sendEmail(deps.db, {
           entityType: "invoice",
           entitySourceId: inv.sourceId,
@@ -2283,7 +2286,7 @@ export function agreementsPendingAt(
     .select()
     .from(agreementSigners)
     .where(
-      inArray(
+      inJsonArray(
         agreementSigners.agreementSourceId,
         open.map((r) => r.sourceId),
       ),

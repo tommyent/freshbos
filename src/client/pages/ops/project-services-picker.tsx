@@ -1,12 +1,17 @@
 // The services a project uses (New/Edit Project), and the default services new projects start
 // with (Settings → Time Tracking). FreshBooks: add or remove a project's services.
 import { useId, useState } from "react";
+import { LoadError, Loading } from "../../components/ui";
 import type { GenericRow } from "../../lib/api";
 
 export function ServicesChecklist({
   legend,
   hint,
   services,
+  noAccess,
+  loading,
+  loadError,
+  onRetry,
   value,
   onChange,
   emptyLabel = "None selected",
@@ -15,6 +20,12 @@ export function ServicesChecklist({
   legend: string;
   hint?: string;
   services: GenericRow[];
+  /** The member can't read services, so they never load. */
+  noAccess?: boolean;
+  /** The services aren't here yet, or failed to load: said in place of "No services yet". */
+  loading: boolean;
+  loadError: unknown;
+  onRetry: () => void;
   value: string[];
   onChange: (ids: string[]) => void;
 }) {
@@ -51,7 +62,15 @@ export function ServicesChecklist({
           {hint}
         </p>
       ) : null}
-      {services.length === 0 ? (
+      {noAccess ? (
+        <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+          You don&apos;t have access to services.
+        </p>
+      ) : loading ? (
+        <Loading />
+      ) : loadError ? (
+        <LoadError what="services" onRetry={onRetry} />
+      ) : services.length === 0 ? (
         <p className="muted" style={{ fontSize: 13, margin: 0 }}>
           No services yet. Add them under Items &amp; Services.
         </p>

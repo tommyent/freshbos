@@ -364,6 +364,9 @@ describe("client portal team: invoices and estimates only (#555)", () => {
       "See other.example.com",
       "Link: //other.example/pay",
       "Contact mailto:billing@example.org",
+      "Pay here: 198.51.100.10/pay",
+      "Click @other.example/pay to continue",
+      "Check billing at other.support",
     ]) {
       const res = await holder.call("POST", "/api/portal/team", {
         email: "pat@acme.example.com",
@@ -388,6 +391,36 @@ describe("client portal team: invoices and estimates only (#555)", () => {
     expect(inviteMessageHasLink("Thanks, Dr. Smith (v2.0, $1,234.50, e.g. Q1).")).toBe(false);
     expect(inviteMessageHasLink("Done.To confirm, check invoice.pdf.")).toBe(false);
     expect(inviteMessageHasLink("Reply to ap@acme.example.com if you have questions.")).toBe(false);
+  });
+
+  it("detects an IP address with a path, a domain after an @, and more endings", () => {
+    for (const link of [
+      "198.51.100.10/pay",
+      "Pay here: 198.51.100.10:8080/pay",
+      "@example.com/pay",
+      "See (@pay.example.com/login)",
+      "other.club",
+      "other.vip",
+      "other.icu",
+      "other.space",
+      "other.support",
+      "other.cfd",
+      "other.sbs",
+      "other.cyou",
+      "other.pw",
+      "other.ws",
+    ])
+      expect(inviteMessageHasLink(link), link).toBe(true);
+    for (const prose of [
+      "Our server is 198.51.100.10.",
+      "Version 1.2.3 is out, and 3/4 of the 10.5 hours are billed.",
+      "Ask @kim about the and/or clause.",
+      "Send them to ap@acme.example.com/kim@acme.example.com.",
+      "Everything is in march-invoices.zip.",
+      "We need support. The club has space for a VIP.",
+      "Done.To confirm, reply to ap@acme.example.com.",
+    ])
+      expect(inviteMessageHasLink(prose), prose).toBe(false);
   });
 
   it("omits payment rows when a limited member opens an invoice share link with their portal session", async () => {

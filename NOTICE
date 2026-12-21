@@ -26,6 +26,15 @@ Noto Emoji (Regular)
   Shipped as a static asset in public/pdf-fonts (not in the Worker bundle), cut
   down to single-code-point emoji. Built by scripts/build-pdf-emoji-font.py.
 
+Katagami Sans (Regular)
+  Copyright 2026 The Katagami Project Authors (https://github.com/Kevin-Liu-01/Katagami).
+  Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter).
+  Copyright 2022 The Noto Project Authors (https://github.com/notofonts).
+  License: public/pdf-fonts/OFL-Katagami.txt
+  Shipped as static assets in public/pdf-fonts (not in the Worker bundle), cut
+  down to Arabic, Hebrew, Devanagari and Thai, one file each. Built by
+  scripts/build-pdf-complex-fonts.py.
+
 Freshbos PDF Sans, Freshbos PDF Serif, Freshbos PDF Mono (Regular and Bold)
   Modified Versions of Liberation Sans, Liberation Serif and Liberation Mono 2.1.5
   (https://github.com/liberationfonts/liberation-fonts).

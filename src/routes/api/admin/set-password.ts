@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import type { z } from "zod";
 import type { AdminSetPasswordInput } from "../../../server/ops/auth";
-import { apiHandlers, callDb, readJson, requireAdminToken } from "../../../server/rpc";
+import { apiHandlers, callDb, readJson, refuseWrongAdminToken } from "../../../server/rpc";
 
 /**
  * POST /api/admin/set-password { identifier, password }: set a user's password when they are locked
@@ -15,7 +15,8 @@ export const Route = createFileRoute("/api/admin/set-password")({
   server: {
     handlers: apiHandlers({
       POST: async ({ request }) => {
-        requireAdminToken(request);
+        const refused = await refuseWrongAdminToken(request);
+        if (refused) return refused;
         return callDb(
           request,
           "auth.adminSetPassword",

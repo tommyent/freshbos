@@ -47,4 +47,12 @@ describe("estimateCopyEditorData", () => {
     } as EstimateRow;
     expect(estimateCopyEditorData(proposal, undefined).type).toBe("proposal");
   });
+
+  it("keeps a line's compound tax, for the total shown until the taxes load", () => {
+    const line = { name: "Site photos", taxName1: "HST", taxName2: "Levy" };
+    const lines = [{ ...line, compoundedTax: true }, { ...line, compounded_tax: true }, line];
+    const compound = { ...est, rawJson: { lines } } as unknown as EstimateRow;
+    const copied = estimateCopyEditorData(compound, undefined).lines;
+    expect(copied?.map((l) => l.compoundedTax)).toEqual([true, true, undefined]);
+  });
 });

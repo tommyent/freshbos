@@ -6,7 +6,7 @@
  * off its access tokens at once rather than when they expire.
  */
 import { requireMcpAuth } from "@better-auth/mcp";
-import { MCP_WRITE_SCOPE } from "./better-auth";
+import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from "./better-auth";
 import { authFor } from "./handler";
 import type { AuthStoreDeps } from "./handler";
 
@@ -77,6 +77,10 @@ export async function verifyMcpAccessToken(
   if (!consent) return null;
   const granted = new Set(parseScopes(verified.scope));
   const consented = new Set(parseScopes(consent.scopes));
+  // A token needs an MCP scope, granted and consented: one an app got only for sign-in
+  // (openid, profile, email, offline_access) can't read the books (#1111).
+  const hasMcpScope = (set: Set<string>) => set.has(MCP_READ_SCOPE) || set.has(MCP_WRITE_SCOPE);
+  if (!hasMcpScope(granted) || !hasMcpScope(consented)) return null;
   return {
     userSourceId,
     clientId,

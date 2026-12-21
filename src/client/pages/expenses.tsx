@@ -2768,7 +2768,7 @@ function ExpenseDetailReceiptDrawer({
         onClose={onClose}
         style={{
           width: "min(1140px, 95vw)",
-          height: "100vh",
+          height: "100dvh",
           background: "var(--surface)",
           display: "flex",
           flexDirection: "column",
@@ -2781,19 +2781,29 @@ function ExpenseDetailReceiptDrawer({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            flexWrap: "wrap",
+            rowGap: 12,
             padding: "16px 24px",
             borderBottom: "1px solid var(--border)",
             background: "var(--surface-subtle)",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ flex: "1 1 220px", display: "flex", alignItems: "center", gap: 12 }}>
             <CategoryIcon
               category={String(
                 detail?.category?.title ?? exp.category_name ?? "Uncategorized Expenses",
               )}
             />
             <div>
-              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "var(--text)" }}>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: 18,
+                  fontWeight: 700,
+                  color: "var(--text)",
+                  overflowWrap: "anywhere",
+                }}
+              >
                 {vendor || "Expense Details"}
               </h2>
               <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
@@ -2802,7 +2812,7 @@ function ExpenseDetailReceiptDrawer({
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
             <button
               type="button"
               className="btn"
@@ -2869,14 +2879,7 @@ function ExpenseDetailReceiptDrawer({
         </div>
 
         {/* Split Body: Left = Editable Expense Fields, Right = Live Receipt Binary Viewer */}
-        <div
-          style={{
-            flex: 1,
-            display: "grid",
-            gridTemplateColumns: "440px 1fr",
-            overflow: "hidden",
-          }}
-        >
+        <div className="expense-detail-body">
           {/* Left Pane: Editable Expense Metadata */}
           <div
             style={{
@@ -2898,7 +2901,7 @@ function ExpenseDetailReceiptDrawer({
               />
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <div className="expense-detail-pair">
               <div className="field">
                 <label htmlFor={idFor("date")}>Date</label>
                 <DatePicker id={idFor("date")} value={date} onChange={(v) => setDate(v)} />
@@ -3121,13 +3124,15 @@ function ExpenseDetailReceiptDrawer({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
+                flexWrap: "wrap",
+                rowGap: 8,
                 padding: "10px 16px",
                 background: "#0f172a",
                 color: "#f8fafc",
                 fontSize: 13,
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <div style={{ flex: 1, display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                 <Paperclip size={15} style={{ color: "#38bdf8" }} />
                 <span
                   style={{
@@ -3155,7 +3160,7 @@ function ExpenseDetailReceiptDrawer({
                 )}
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                 {!isPdf && previewUrl && (
                   <>
                     <button

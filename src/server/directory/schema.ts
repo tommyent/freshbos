@@ -380,6 +380,48 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
       `ALTER TABLE email_change_tokens ADD COLUMN sent_by TEXT`,
     ],
   },
+  {
+    id: 9,
+    name: "OIDC single sign-on (#1114)",
+    sql: [
+      `CREATE TABLE IF NOT EXISTS oidc_config (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL DEFAULT 0,
+        provider_name TEXT NOT NULL DEFAULT 'SSO',
+        issuer_url TEXT NOT NULL DEFAULT '',
+        client_id TEXT NOT NULL DEFAULT '',
+        client_secret TEXT NOT NULL DEFAULT '',
+        auto_provision INTEGER NOT NULL DEFAULT 0,
+        default_role TEXT NOT NULL DEFAULT 'employee',
+        default_business_id TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS oidc_links (
+        issuer TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES auth_user(id) ON DELETE CASCADE,
+        email TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (issuer, subject)
+      )`,
+      `CREATE INDEX IF NOT EXISTS oidc_links_user_idx ON oidc_links (user_id)`,
+      `CREATE TABLE IF NOT EXISTS oidc_states (
+        state_hash TEXT PRIMARY KEY,
+        nonce TEXT NOT NULL,
+        code_verifier TEXT NOT NULL,
+        binding_hash TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        user_id TEXT,
+        expires_at INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS oidc_finalize (
+        token_hash TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /**

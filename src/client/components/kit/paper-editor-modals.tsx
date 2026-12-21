@@ -115,7 +115,7 @@ export function EditClientModal({
         <TextField label="Country" value={v.country} onChange={set("country")} />
       </div>
       {error ? (
-        <p role="alert" className="error">
+        <p role="alert" className="field-error">
           {error}
         </p>
       ) : null}
@@ -226,7 +226,7 @@ export function CreateTaxModal({
         Compound tax (charged on top of the line's other tax)
       </label>
       {error ? (
-        <p role="alert" className="error">
+        <p role="alert" className="field-error">
           {error}
         </p>
       ) : null}

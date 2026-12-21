@@ -241,17 +241,42 @@ const BLOCKED_GENERIC_RESOURCES_LOWER = new Set(
 );
 
 /**
- * The path the rules below compare against. The router matches routes case-insensitively and
- * ignores a trailing slash (`/api/clients/x/MERGE/` reaches the merge route), so the rules must see
- * the same path the router does: lowercased, repeated slashes collapsed, no trailing slash. Every
- * literal path in this file is lowercase for that reason.
+ * Generic resources of no module, for owners and admins with Settings: files, webhook callbacks, and
+ * the FreshBooks records an import keeps under names the app has no table for.
  */
-export function normalizeApiPath(pathname: string): string {
-  const path = pathname
-    .split(/[?#]/, 1)[0]
-    .replaceAll(/\/{2,}/g, "/")
-    .toLowerCase();
-  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+const SETTINGS_RESOURCES =
+  /^(?:files|webhookcallbacks|expenseprofiles|teammembers|ledgeraccounts|report:[a-z_]+)$/;
+
+/**
+ * The path the rules below compare against. The router matches routes case-insensitively, decodes
+ * each segment, ignores a trailing slash or encoded space (`/api/clients/x/MERGE/` and
+ * `/api/clients/x/%6Derge%20` reach the merge route), and resolves `.` and `..` segments, so the
+ * rules must see the same path the router does: decoded once, lowercased, repeated slashes
+ * collapsed, nothing trailing, dot segments resolved. A slash inside a segment stays encoded, so an
+ * id never reads as two segments. Null when an escape is malformed. Every literal path in this file
+ * is lowercase for that reason.
+ */
+export function normalizeApiPath(pathname: string): string | null {
+  let path: string;
+  try {
+    path = pathname
+      .split(/[?#]/, 1)[0]
+      .split("/")
+      .map((segment) => decodeURIComponent(segment).replaceAll("/", "%2f"))
+      .join("/")
+      .replaceAll(/\/{2,}/g, "/")
+      .toLowerCase();
+  } catch {
+    return null;
+  }
+  if (path.length > 1) path = path.replace(/[\s/]+$/, "");
+  const resolved: string[] = [];
+  for (const segment of path.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") resolved.pop();
+    else resolved.push(segment);
+  }
+  return `/${resolved.join("/")}`;
 }
 
 /**
@@ -261,10 +286,11 @@ export function normalizeApiPath(pathname: string): string {
  */
 export function checkApiEndpointPermission(
   method: string,
-  pathname: string,
+  rawPathname: string,
   perms: EndpointPermissions,
 ): PermissionCheck {
-  pathname = normalizeApiPath(pathname);
+  const pathname = normalizeApiPath(rawPathname);
+  if (pathname === null) return { allowed: false, reason: "This address isn't valid" };
   method = method.toUpperCase();
   const isMutation =
     method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
@@ -293,6 +319,7 @@ export function checkApiEndpointPermission(
     pathname === "/api/auth/connected-apps" ||
     pathname === "/api/auth/access-review" ||
     pathname.startsWith("/api/auth/connected-apps/") ||
+    pathname === "/api/auth/oidc/link" ||
     pathname === "/api/oauth/authorize" ||
     pathname === "/api/mcp" ||
     // Another business's MCP endpoint (#290); the Worker only routes real business ids here.
@@ -320,6 +347,8 @@ export function checkApiEndpointPermission(
   if (
     pathname.startsWith("/api/admin/") ||
     pathname.startsWith("/api/backups") ||
+    pathname === "/api/settings/oidc" ||
+    pathname.startsWith("/api/settings/oidc/") ||
     pathname === "/api/system/error-tracking-test" ||
     pathname === "/api/system/run-alarm"
   ) {
@@ -649,11 +678,11 @@ export function checkApiEndpointPermission(
   }
 
   // Owner/admin areas under Settings: outbound webhooks (Settings → Webhooks), the update check,
-  // and generic resources no rule above names (webhook callbacks).
+  // and the generic resources of no module. Any other resource name is refused below.
   if (
     pathname.startsWith("/api/integrations/") ||
     pathname === "/api/system/update" ||
-    pathname.startsWith("/api/resources/")
+    (resourceMatch && SETTINGS_RESOURCES.test(resourceMatch[1]))
   )
     return adminWithModule(
       perms,

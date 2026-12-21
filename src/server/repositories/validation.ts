@@ -35,6 +35,10 @@ const isoDate = z
   .regex(/^\d{4}-\d{2}-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/, "must be a date (YYYY-MM-DD)")
   .refine(isRealIsoDay, { error: (iss) => invalidDateMessage(String(iss.input)) });
 
+/** A start a time entry can be saved with: a real YYYY-MM-DD day, alone or in an ISO timestamp. */
+export const isEntryStart = (v: string): boolean =>
+  isoDate.safeParse(v).success && !Number.isNaN(Date.parse(v));
+
 const currency = z
   .string()
   .trim()

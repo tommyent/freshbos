@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   createTypedResource,
   deleteTypedResource,
+  getResource,
   inTransaction,
   previewExpenseTotal,
   updateTypedResource,
@@ -20,7 +21,14 @@ import { fromThousandths, toThousandths } from "../../shared/money";
 import { auditSnapshot, recordAudit } from "../audit/record-changes";
 import { REVIEW_FLAG } from "../receipts/types";
 import { assertTransactionUnlocked } from "../repositories/lock-date";
-import { actorOf, asClientError, FlagField, isoDateField, PathId } from "./domain-shared";
+import {
+  actorOf,
+  asClientError,
+  FlagField,
+  isoDateField,
+  PathId,
+  requirePermission,
+} from "./domain-shared";
 import {
   assertClientRefsVisible,
   assertMayDelete,
@@ -434,6 +442,12 @@ export const update = defineOp({
   input: UpdateExpenseInput,
   run: async (ctx, { sourceId, body }) => {
     findExpense(ctx, sourceId);
+    // An update that sets the deleted state (1) is a delete: same permission and guards as DELETE.
+    if (body.visibilityState === 1) {
+      requirePermission(ctx, "DELETE", `/api/expenses/${encodeURIComponent(sourceId)}`);
+      removeExpense(ctx, sourceId);
+      return { ok: true as const, data: getResource(ctx.db, "expenses", sourceId) };
+    }
     assertClientRefsVisible(ctx, body);
     assertReceiptAllowed(ctx, body);
     assertTransactionUnlocked(ctx.db, "expenses", sourceId);
@@ -459,19 +473,21 @@ export const update = defineOp({
 export const remove = defineOp({
   access: "session",
   input: ExpenseRefInput,
-  run: (ctx, { sourceId }) => {
-    assertMayDelete(ctx, "expenses", findExpense(ctx, sourceId));
-    assertTransactionUnlocked(ctx.db, "expenses", sourceId);
-    const before = auditSnapshot(ctx.db, "expenses", sourceId);
-    deleteTypedResource(ctx.db, "expenses", sourceId);
-    ctx.services.recordEvent("expenses.delete", "domain-api", {
-      userSourceId: ctx.session?.userSourceId ?? null,
-      sourceId,
-      ...recordAudit(ctx.db, "expenses", sourceId, before, "delete"),
-    });
-    return { ok: true as const };
-  },
+  run: (ctx, { sourceId }) => removeExpense(ctx, sourceId),
 });
+
+function removeExpense(ctx: OpContext, sourceId: string) {
+  assertMayDelete(ctx, "expenses", findExpense(ctx, sourceId));
+  assertTransactionUnlocked(ctx.db, "expenses", sourceId);
+  const before = auditSnapshot(ctx.db, "expenses", sourceId);
+  deleteTypedResource(ctx.db, "expenses", sourceId);
+  ctx.services.recordEvent("expenses.delete", "domain-api", {
+    userSourceId: ctx.session?.userSourceId ?? null,
+    sourceId,
+    ...recordAudit(ctx.db, "expenses", sourceId, before, "delete"),
+  });
+  return { ok: true as const };
+}
 
 /** Most expenses changed by one bulk edit, like FreshBooks' 50 at a time. */
 export const MAX_BULK_EXPENSES = 50;

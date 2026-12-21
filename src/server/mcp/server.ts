@@ -135,6 +135,9 @@ const ERR_METHOD_NOT_FOUND = -32601;
 const ERR_INVALID_PARAMS = -32602;
 const ERR_INTERNAL = -32603;
 
+/** An argument as one segment of the path its permission is checked against. */
+const segment = (value: unknown) => encodeURIComponent(String(value ?? ""));
+
 function rpcOk(id: JsonRpcId, result: unknown): JsonRpcSuccess {
   return { jsonrpc: "2.0", id, result };
 }
@@ -476,7 +479,7 @@ const TOOLS: ToolDef[] = [
     // Listed for anyone who can run a report (a manager runs aging, not Profit and Loss); each
     // call is checked against its own report.
     staticPermission: { method: "GET", pathname: "/api/reports/accounts-aging" },
-    permission: (args) => ({ method: "GET", pathname: `/api/reports/${String(args.type ?? "")}` }),
+    permission: (args) => ({ method: "GET", pathname: `/api/reports/${segment(args.type)}` }),
     execute: (ctx, args) => runOp(ctx, reporting.report, args),
   },
 
@@ -502,7 +505,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "GET", pathname: "/api/resources/clients" },
     permission: (args) => ({
       method: "GET",
-      pathname: `/api/resources/clients/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/clients/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) =>
       runOp(ctx, resources.get, { resource: "clients", sourceId: requireString(args, "sourceId") }),
@@ -542,7 +545,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "PUT", pathname: "/api/resources/clients" },
     permission: (args) => ({
       method: "PUT",
-      pathname: `/api/resources/clients/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/clients/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) =>
       runOp(ctx, resources.update, {
@@ -588,7 +591,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "GET", pathname: "/api/resources/invoices" },
     permission: (args) => ({
       method: "GET",
-      pathname: `/api/resources/invoices/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/invoices/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) =>
       runOp(ctx, resources.get, {
@@ -631,7 +634,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "PUT", pathname: "/api/resources/invoices" },
     permission: (args) => ({
       method: "PUT",
-      pathname: `/api/resources/invoices/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/invoices/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) =>
       runOp(ctx, resources.update, {
@@ -661,7 +664,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "POST", pathname: "/api/resources/invoices" },
     permission: (args) => ({
       method: "POST",
-      pathname: `/api/resources/invoices/${String(args.sourceId ?? "")}/actions/${String(args.action ?? "")}`,
+      pathname: `/api/resources/invoices/${segment(args.sourceId)}/actions/${segment(args.action)}`,
     }),
     execute: (ctx, args) => {
       // Only the actions the tool lists, whatever the client sends.
@@ -708,7 +711,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "GET", pathname: "/api/resources/estimates" },
     permission: (args) => ({
       method: "GET",
-      pathname: `/api/resources/estimates/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/estimates/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) =>
       runOp(ctx, resources.get, {
@@ -750,7 +753,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "GET", pathname: "/api/agreements" },
     permission: (args) => ({
       method: "GET",
-      pathname: `/api/agreements/${String(args.sourceId ?? "")}`,
+      pathname: `/api/agreements/${segment(args.sourceId)}`,
     }),
     execute: async (ctx, args) => {
       const res = await runOp(ctx, agreementOps.get, { sourceId: requireString(args, "sourceId") });
@@ -805,7 +808,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "PUT", pathname: "/api/resources/estimates" },
     permission: (args) => ({
       method: "PUT",
-      pathname: `/api/resources/estimates/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/estimates/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) =>
       runOp(ctx, resources.update, {
@@ -863,7 +866,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "GET", pathname: "/api/expenses" },
     permission: (args) => ({
       method: "GET",
-      pathname: `/api/expenses/${String(args.sourceId ?? "")}`,
+      pathname: `/api/expenses/${segment(args.sourceId)}`,
     }),
     execute: async (ctx, args) =>
       camelCaseKeys(await runOp(ctx, expenses.get, { sourceId: requireString(args, "sourceId") })),
@@ -918,7 +921,7 @@ const TOOLS: ToolDef[] = [
     staticPermission: { method: "PUT", pathname: "/api/expenses" },
     permission: (args) => ({
       method: "PUT",
-      pathname: `/api/expenses/${String(args.sourceId ?? "")}`,
+      pathname: `/api/expenses/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) =>
       runOp(ctx, expenses.update, {
@@ -1135,7 +1138,7 @@ const TOOLS: ToolDef[] = [
     },
     permission: (args) => ({
       method: "GET",
-      pathname: `/api/resources/${String(args.resource ?? "")}`,
+      pathname: `/api/resources/${segment(args.resource)}`,
     }),
     execute: (ctx, args) => {
       const resource = requireString(args, "resource");
@@ -1158,7 +1161,7 @@ const TOOLS: ToolDef[] = [
     },
     permission: (args) => ({
       method: "GET",
-      pathname: `/api/resources/${String(args.resource ?? "")}/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/${segment(args.resource)}/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) => {
       const resource = requireString(args, "resource");
@@ -1186,7 +1189,7 @@ const TOOLS: ToolDef[] = [
     },
     permission: (args) => ({
       method: "POST",
-      pathname: `/api/resources/${String(args.resource ?? "")}`,
+      pathname: `/api/resources/${segment(args.resource)}`,
     }),
     execute: (ctx, args) => {
       const resource = requireString(args, "resource");
@@ -1214,7 +1217,7 @@ const TOOLS: ToolDef[] = [
     },
     permission: (args) => ({
       method: "PUT",
-      pathname: `/api/resources/${String(args.resource ?? "")}/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/${segment(args.resource)}/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) => {
       const resource = requireString(args, "resource");
@@ -1243,7 +1246,7 @@ const TOOLS: ToolDef[] = [
     },
     permission: (args) => ({
       method: "DELETE",
-      pathname: `/api/resources/${String(args.resource ?? "")}/${String(args.sourceId ?? "")}`,
+      pathname: `/api/resources/${segment(args.resource)}/${segment(args.sourceId)}`,
     }),
     execute: (ctx, args) => {
       const resource = requireString(args, "resource");

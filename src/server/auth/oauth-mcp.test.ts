@@ -115,7 +115,12 @@ function authorizeQuery(o: AuthorizeOptions): string {
 
 /** The authorization request, in the signed-in member's browser. */
 async function authorize(app: App, o: AuthorizeOptions) {
-  const res = await app.request("GET", `/api/auth/oauth2/authorize?${authorizeQuery(o)}`);
+  const res = await app.request(
+    "GET",
+    `/api/auth/oauth2/authorize?${authorizeQuery(o)}`,
+    undefined,
+    { "cf-connecting-ip": nextIp() },
+  );
   const location = res.headers.get("location");
   return {
     status: res.status,
@@ -126,11 +131,16 @@ async function authorize(app: App, o: AuthorizeOptions) {
 
 /** Consent on /oauth/consent: what the page posts. */
 async function consent(app: App, location: URL, accept: boolean, scope?: string) {
-  return app.request("POST", "/api/auth/oauth2/consent", {
-    accept,
-    ...(scope ? { scope } : {}),
-    oauth_query: location.search.slice(1),
-  });
+  return app.request(
+    "POST",
+    "/api/auth/oauth2/consent",
+    {
+      accept,
+      ...(scope ? { scope } : {}),
+      oauth_query: location.search.slice(1),
+    },
+    { "cf-connecting-ip": nextIp() },
+  );
 }
 
 /** Authorize + consent + code exchange. */
@@ -434,6 +444,96 @@ describe("OAuth authorization code flow", () => {
       redirectHost: "claude.ai",
       readOnly: false,
     });
+  });
+
+  it("allows OIDC scopes (openid, profile, email) for dynamically registered MCP clients like ChatGPT (#1111)", async () => {
+    const app = await setupOwner();
+    // Client registers via DCR without listing scopes, then requests OIDC + MCP scopes at authorize.
+    const registered = await register(app, {
+      client_name: "ChatGPT",
+      redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+    expect(registered.status, JSON.stringify(registered.json)).toBe(201);
+    const clientId = registered.json.client_id as string;
+
+    const { tokens } = await connect(app, clientId, {
+      redirectUri: "https://chatgpt.com/connector_platform_oauth_redirect",
+      scope: "openid email offline_access mcp:read",
+    });
+    expect(tokens).toMatchObject({ token_type: "Bearer" });
+    expect(tokens.scope.split(" ")).toEqual(
+      expect.arrayContaining(["openid", "email", "offline_access", "mcp:read"]),
+    );
+    expect(tokens.refresh_token).toBeTruthy();
+
+    const listed = await mcp(app, tokens.access_token, toolsList);
+    expect(listed.status).toBe(200);
+    expect(toolNames(listed)).not.toContain("create_client");
+
+    // Client explicitly listing OIDC scopes in DCR also succeeds.
+    const registeredWithOidc = await register(app, {
+      client_name: "ChatGPT Full",
+      redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+      scope: "openid profile email offline_access mcp:read mcp:write",
+    });
+    expect(registeredWithOidc.status, JSON.stringify(registeredWithOidc.json)).toBe(201);
+    const { tokens: fullTokens } = await connect(app, registeredWithOidc.json.client_id as string, {
+      redirectUri: "https://chatgpt.com/connector_platform_oauth_redirect",
+      scope: "openid profile email offline_access mcp:read mcp:write",
+    });
+    expect(fullTokens.scope.split(" ")).toEqual(
+      expect.arrayContaining([
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "mcp:read",
+        "mcp:write",
+      ]),
+    );
+
+    // Fresh client asking only for OIDC + offline_access (no mcp:* scope): consent keeps the requested
+    // scopes, and /api/mcp refuses the token because it has no MCP scope.
+    const registeredOidcOnly = await register(app, {
+      client_name: "ChatGPT Default",
+      redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+    expect(registeredOidcOnly.status, JSON.stringify(registeredOidcOnly.json)).toBe(201);
+    const oidcOnlyPkce = pkce();
+    const oidcAz = await authorize(app, {
+      clientId: registeredOidcOnly.json.client_id as string,
+      challenge: oidcOnlyPkce.challenge,
+      redirectUri: "https://chatgpt.com/connector_platform_oauth_redirect",
+      scope: "openid email offline_access",
+    });
+    expect(oidcAz.status, JSON.stringify(oidcAz.json)).toBe(302);
+    expect(oidcAz.location?.pathname, oidcAz.location?.toString()).toBe("/oauth/consent");
+    const oidcApproved = await consent(app, oidcAz.location!, true, "openid email offline_access");
+    expect(oidcApproved.status, JSON.stringify(oidcApproved.json)).toBe(200);
+    const oidcCode = new URL(oidcApproved.json.url).searchParams.get("code")!;
+    const oidcTokens = await tokenRequest(app, {
+      grant_type: "authorization_code",
+      code: oidcCode,
+      code_verifier: oidcOnlyPkce.verifier,
+      client_id: registeredOidcOnly.json.client_id as string,
+      redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
+      resource: RESOURCE,
+    });
+    expect(oidcTokens.status, JSON.stringify(oidcTokens.json)).toBe(200);
+    expect(oidcTokens.json.scope.split(" ")).toEqual(
+      expect.arrayContaining(["openid", "email", "offline_access"]),
+    );
+    const oidcMcp = await mcp(app, oidcTokens.json.access_token, toolsList);
+    expect(oidcMcp.status).toBe(401);
   });
 
   it("issues Bearer tokens even when a client offers DPoP, so /api/mcp accepts them (#510)", async () => {

@@ -91,7 +91,12 @@ import { expenseBilledAmount, isUnbilledBillableExpense } from "../../shared/pro
 import type { ProjectExpenseRow } from "../../shared/project-expenses";
 import { addMoney } from "../../shared/business";
 import { DatePicker } from "../components/date-input";
-import { projectServiceIds, servicesForProject, timeByService } from "./ops/project-services";
+import {
+  noServiceLabel,
+  projectServiceIds,
+  servicesForProject,
+  timeByService,
+} from "./ops/project-services";
 import { HoursLoggedChart } from "./ops/project-hours-chart";
 import { invoiceBadgeLabel } from "./invoices";
 import { ProjectReports } from "./ops/project-reports";
@@ -868,9 +873,7 @@ export function ProjectsPage() {
                   value={logServiceId}
                   onChange={(e) => setLogServiceId(e.target.value)}
                 >
-                  <option value="">
-                    {(services.data ?? []).length === 0 ? "No services yet" : "No service"}
-                  </option>
+                  <option value="">{noServiceLabel(services)}</option>
                   {servicesForProject(services.data ?? [], logTimeProject, logServiceId).map(
                     (s) => (
                       <option key={s.sourceId} value={s.sourceId}>

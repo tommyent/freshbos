@@ -92,6 +92,11 @@ test("dark theme follows system preference, persists manual overrides, keeps pap
     await expectDarkA11yClean(page, path, testInfo);
   }
 
+  await page.goto("/reports/profit-loss");
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  await expect(page.getByRole("dialog", { name: "Report Settings" })).toBeVisible();
+  await expectDarkA11yClean(page, "Report Settings panel", testInfo);
+
   await page.goto(`/invoices/${invoice.sourceId}`);
   const paperBg = await page
     .locator(".ui-paper-sheet")

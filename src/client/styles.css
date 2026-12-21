@@ -724,6 +724,10 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--sidebar-text-dim);
@@ -1217,8 +1221,6 @@ a {
   border-color: var(--ui-green);
   color: #ffffff;
   font-weight: 700;
-  padding: 9px 20px;
-  font-size: 15px;
   box-shadow: 0 1px 2px rgba(10, 31, 68, 0.12);
 }
 .btn.primary:hover,
@@ -1230,7 +1232,7 @@ a {
   color: var(--red);
   border-color: transparent;
   background: transparent;
-  padding: 6px 8px;
+  padding: 8px;
 }
 .btn.danger:hover {
   background: var(--red-soft);
@@ -1264,8 +1266,8 @@ a {
   background: var(--ui-green);
   color: #fff;
   border: 0;
-  padding: 9px 18px;
-  font-size: 15px;
+  padding: 9px 16px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
   display: inline-flex;
@@ -3172,6 +3174,19 @@ body:has(.ui-floating-timer:not(.ui-floating-timer-popout)) main.content {
   gap: 24px;
   align-items: start;
 }
+/* An open expense: the same two columns, each scrolling by itself. On narrow screens the details and
+   then the receipt scroll as one page under the title and buttons. */
+.expense-detail-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 440px 1fr;
+  overflow: hidden;
+}
+.expense-detail-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
 .expense-tax-row {
   display: grid;
   grid-template-columns: 1.2fr 0.8fr 1fr auto;
@@ -3180,6 +3195,19 @@ body:has(.ui-floating-timer:not(.ui-floating-timer-popout)) main.content {
 }
 @media (max-width: 860px) {
   .expense-form-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .expense-detail-body {
+    display: block;
+    overflow: hidden auto;
+  }
+  /* A PDF has no height of its own here; this one leaves some page beside it to scroll by. */
+  .expense-detail-body iframe {
+    height: 60vh !important;
+  }
+}
+@media (max-width: 640px) {
+  .expense-detail-pair {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -3308,6 +3336,98 @@ body:has(.ui-floating-timer:not(.ui-floating-timer-popout)) main.content {
   background: 0;
   cursor: pointer;
   color: var(--text-muted);
+}
+
+/* ---------- Feedback dialog ---------- */
+.feedback-intro {
+  margin: 0;
+  font-size: 13.5px;
+}
+.feedback-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.feedback-choice {
+  text-decoration: none;
+  padding: 11px 14px;
+  font-size: 14px;
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
+}
+.feedback-choice-ext {
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+.feedback-details-box {
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.feedback-details-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.feedback-details-list {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.feedback-details-list > div {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.feedback-details-list dt {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.feedback-details-list dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.feedback-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.feedback-footer {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.feedback-footer-status {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  min-height: 18px;
+}
+.feedback-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+@media (max-width: 520px) {
+  .feedback-choices {
+    grid-template-columns: 1fr;
+  }
+  .feedback-details-list > div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
 }
 
 /* ---------- Rich inputs ---------- */
@@ -3806,17 +3926,18 @@ table.report tr.indent td:first-child {
   .ui-paper-sheet .ui-paper-footer {
     margin-top: 20px;
   }
-  /* Keep totals, signature/acceptance, header blocks, and individual table rows from splitting mid-block across pages (#1088). */
+  /* Keep totals, signature/acceptance, header blocks, and payment schedule rows from splitting mid-block across pages (#1088). */
   .ui-paper-totals-wrap,
   .ui-paper-totals,
   .ui-paper-signature,
   .ui-paper-top,
   .ui-paper-meta-grid,
-  .ui-paper-lines-table tr,
   .ui-paper-table tr {
     break-inside: avoid;
     page-break-inside: avoid;
   }
+  /* A line item's name, description and taxes stay together, but a long description can run on to the next page: moved whole, the item would leave most of a page empty. */
+  .ui-paper-lines-table td > div:not(:last-child),
   .ui-paper-label,
   .ui-paper-proposal-heading {
     break-after: avoid;
@@ -3825,6 +3946,10 @@ table.report tr.indent td:first-child {
   /* An invoice's or estimate's page prints the document alone, as its PDF does: not the open More Actions menu, banners, attachments, conversation or payments. */
   .doc-view > :not(:has(.ui-paper-sheet)) {
     display: none !important;
+  }
+  /* The gap below the sheet on screen would print a blank last page when the sheet ends near the bottom of a page. */
+  .doc-view > :has(.ui-paper-sheet) {
+    margin-bottom: 0 !important;
   }
 }
 

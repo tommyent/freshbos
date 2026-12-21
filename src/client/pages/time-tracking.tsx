@@ -44,9 +44,15 @@ import type { TimeEntryListRow } from "../../shared/time-entry-list";
 import { LoadError, Loading, StatusBadge, useMenuDismiss } from "../components/ui";
 import { useToast } from "../components/toast";
 import { exportCsv } from "../lib/csv";
-import { defaultLocale, formatDate, formatDuration, formatHMM } from "../lib/format";
+import {
+  defaultLocale,
+  formatDate,
+  formatDayLabel,
+  formatDuration,
+  formatHMM,
+} from "../lib/format";
 import { useBusinessProfile, useToday } from "../lib/business";
-import { FEEDBACK_URL } from "../../shared/app-info";
+import { FeedbackModal } from "../components/feedback-modal";
 import { projectsForClient } from "./ops/projects";
 import { GenerateInvoiceModal } from "./ops/generate-invoice-modal";
 import { useCanRequest } from "../lib/can";
@@ -71,7 +77,7 @@ import {
   startEndToEntry,
 } from "../../shared/time-entry-times";
 import { isFlatRateProject } from "../../shared/time-rates";
-import { servicesForProject } from "./ops/project-services";
+import { noServiceLabel, servicesForProject } from "./ops/project-services";
 import { CalendarButton, DatePicker } from "../components/date-input";
 import { rangePresetOptions, TIME_RANGE_PRESETS } from "../../shared/report-presets";
 
@@ -250,15 +256,6 @@ function getWeekDays(
       dayName: names[i],
       dayNum: cur.getDate(),
     };
-  });
-}
-
-function formatDayLabel(iso: string): string {
-  const d = parseISODate(iso);
-  return d.toLocaleDateString(defaultLocale() || undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
   });
 }
 
@@ -557,6 +554,7 @@ export function TimeTrackingPage() {
   /** Entries picked in the All view: the modal bills exactly these. */
   const [genSelectedIds, setGenSelectedIds] = useState<string[] | null>(null);
   const [copyingWeek, setCopyingWeek] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   // The names of the clients on screen only (the pickers search clients on the server, #492).
   const cMap = useClientNames(
@@ -1128,9 +1126,7 @@ export function TimeTrackingPage() {
           value={newServiceId}
           onChange={(e) => setNewServiceId(e.target.value)}
         >
-          <option value="">
-            {(servicesQuery.data ?? []).length === 0 ? "No services yet" : "No service"}
-          </option>
+          <option value="">{noServiceLabel(servicesQuery)}</option>
           {servicesForProject(
             servicesQuery.data ?? [],
             projectById(newProjectId),
@@ -1612,6 +1608,26 @@ export function TimeTrackingPage() {
             </div>
             <div className="cell-sub tt-note">
               <strong>{resolveServiceName(e)}</strong>
+              {/* Here, not in the last column: the row's Edit and Delete buttons cover that one. */}
+              {e.invoiceSourceId && (
+                <>
+                  {" · "}
+                  <button
+                    type="button"
+                    className="ui-onboard-cta"
+                    style={{ whiteSpace: "nowrap" }}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      navigate({
+                        to: "/invoices/$invoiceId",
+                        params: (pp) => ({ ...pp, invoiceId: String(e.invoiceSourceId) }),
+                      });
+                    }}
+                  >
+                    #{entryCols(e).invoiceNumber ?? e.invoiceSourceId}
+                  </button>
+                </>
+              )}
               {note ? ` · ${note}` : ""}
             </div>
           </div>
@@ -1650,25 +1666,7 @@ export function TimeTrackingPage() {
             >
               {formatHMM(dur)}
             </span>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <StatusBadge status={statusText} />
-              {e.invoiceSourceId && (
-                <button
-                  type="button"
-                  className="ui-onboard-cta"
-                  style={{ fontSize: 11.5 }}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    navigate({
-                      to: "/invoices/$invoiceId",
-                      params: (pp) => ({ ...pp, invoiceId: String(e.invoiceSourceId) }),
-                    });
-                  }}
-                >
-                  #{entryCols(e).invoiceNumber ?? e.invoiceSourceId}
-                </button>
-              )}
-            </div>
+            <StatusBadge status={statusText} />
           </div>
         );
       },
@@ -2259,10 +2257,11 @@ export function TimeTrackingPage() {
 
           <div className="ui-share-feedback" style={{ marginTop: 40 }}>
             We’d like to hear your thoughts on how we can make Time Tracking better.{" "}
-            <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">
+            <button type="button" onClick={() => setFeedbackOpen(true)}>
               Share Feedback
-            </a>
+            </button>
           </div>
+          {feedbackOpen ? <FeedbackModal onClose={() => setFeedbackOpen(false)} /> : null}
         </section>
       )}
 

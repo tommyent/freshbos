@@ -24,11 +24,21 @@ test("All shows a billed entry's invoice number, and the link opens the invoice"
   ).data;
   expect(invoice.invoiceNumber).not.toBe(invoice.sourceId);
 
-  await page.goto("/time-tracking");
-  await page.getByRole("tab", { name: "All" }).click();
-  await page.getByPlaceholder("Search note, client, or project").fill(note);
   const row = page.getByRole("row").filter({ hasText: note });
-  // From the keyboard: under a pointer, the row's Edit and Delete buttons cover the last column.
-  await row.getByRole("button", { name: `#${invoice.invoiceNumber}`, exact: true }).press("Enter");
+  const link = row.getByRole("button", { name: `#${invoice.invoiceNumber}`, exact: true });
+  const showEntry = async () => {
+    await page.goto("/time-tracking");
+    await page.getByRole("tab", { name: "All" }).click();
+    await page.getByPlaceholder("Search note, client, or project").fill(note);
+  };
+
+  await showEntry();
+  await link.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/invoices/${invoice.sourceId}$`));
+
+  // With the pointer on the row, its Edit and Delete buttons show: they must not cover the link.
+  await showEntry();
+  await row.hover();
+  await link.click();
   await expect(page).toHaveURL(new RegExp(`/invoices/${invoice.sourceId}$`));
 });

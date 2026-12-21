@@ -179,7 +179,7 @@ export function AppsPage() {
     <>
       <PageHeader
         title="Integrations"
-        description={`Services ${APP_NAME} can work with. Each card shows whether it is set up on this install.`}
+        description={`Services ${APP_NAME} can work with, and its built-in tools. The payment, email and bank cards show whether they are set up on this install.`}
       />
 
       {settingsQuery.isError ? (
@@ -280,10 +280,22 @@ type DryRun = {
   toCategorize: number;
   /** Expenses the server says it would also add a tax line to. Must be 0: taxes are never applied from here. */
   taxesWouldChange: number;
-  /** Unmatched bank transactions the server would categorize (and may turn into expenses). */
+  /** Bank transactions the server would categorize. */
   bankTransactions: number;
+  /** Expenses it would create from them. */
+  createdExpenses: number;
   items: Array<{ vendor: string; categoryName: string; amount: string }>;
 };
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** "1 expense and 5 bank transactions"; a kind there are none of is left out. */
+const changeSummary = (expenses: number, bankTransactions: number) =>
+  [
+    expenses > 0 ? count(expenses, "expense") : "",
+    bankTransactions > 0 ? count(bankTransactions, "bank transaction") : "",
+  ]
+    .filter(Boolean)
+    .join(" and ");
 
 function ExpenseCategorizerModal({ onClose }: { onClose: () => void }) {
   const toast = useToast();
@@ -373,6 +385,7 @@ function ExpenseCategorizerModal({ onClose }: { onClose: () => void }) {
         toCategorize: num(d.categorizedCount),
         taxesWouldChange: num(d.taxBackfilledCount),
         bankTransactions: num(d.bankTransactionsCategorized),
+        createdExpenses: num(d.createdExpensesCount),
         items: items.slice(0, 50).map((i) => ({
           vendor: String(i.vendor ?? "—"),
           categoryName: String(i.categoryName ?? ""),
@@ -387,13 +400,16 @@ function ExpenseCategorizerModal({ onClose }: { onClose: () => void }) {
   };
 
   const handleApply = async () => {
-    if (!dryRun || dryRun.toCategorize === 0 || dryRun.taxesWouldChange > 0) return;
-    const bankNote = dryRun.bankTransactions
-      ? ` ${dryRun.bankTransactions} unmatched bank transaction(s) will also be categorized, and charges among them turned into expenses.`
+    if (!dryRun || !toApply || dryRun.taxesWouldChange > 0) return;
+    const newExpenses = dryRun.createdExpenses
+      ? ` ${count(dryRun.createdExpenses, "new expense")} will be created from the bank transactions.`
+      : "";
+    const unknown = dryRun.bankTransactions
+      ? " Bank transactions with no known category stay uncategorized."
       : "";
     if (
       !window.confirm(
-        `Set categories on ${dryRun.toCategorize} uncategorized expense(s)?${bankNote} This can't be undone automatically.`,
+        `Set categories on ${toApply}?${newExpenses}${unknown} This can't be undone automatically.`,
       )
     )
       return;
@@ -408,10 +424,21 @@ function ExpenseCategorizerModal({ onClose }: { onClose: () => void }) {
         unknown
       >;
       await Promise.all(
-        EXPENSE_CATEGORY_CHANGE_KEYS.map((queryKey) => qc.invalidateQueries({ queryKey })),
+        // Bank transactions too: they get categories and expenses.
+        [
+          ...EXPENSE_CATEGORY_CHANGE_KEYS,
+          ["resources", "bankTransactions"],
+          ["reconciliation"],
+        ].map((queryKey) => qc.invalidateQueries({ queryKey })),
       );
       setDryRun(null);
-      toast(`Categorized ${num(d.categorizedCount)} expense(s)`, "success");
+      const changed = changeSummary(num(d.categorizedCount), num(d.bankTransactionsCategorized));
+      const created = num(d.createdExpensesCount);
+      toast(
+        (changed ? `Applied to ${changed}.` : "Nothing was left to change.") +
+          (created ? ` Created ${count(created, "expense")} from the bank transactions.` : ""),
+        "success",
+      );
     } catch (err) {
       toast(`Categorizer failed: ${errMsg(err)}`, "error");
     } finally {
@@ -420,13 +447,16 @@ function ExpenseCategorizerModal({ onClose }: { onClose: () => void }) {
   };
 
   const notEnoughData = stats && stats.rulesCount === 0;
+  /** What Apply would change, in words; empty when there's nothing to do. */
+  const toApply = dryRun ? changeSummary(dryRun.toCategorize, dryRun.bankTransactions) : "";
 
   return (
     <Modal
       title="Expense Auto-Categorizer"
       onClose={onClose}
       footer={
-        <>
+        // Wraps on a phone, where Apply's label can be wider than the window.
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 10 }}>
           <button type="button" className="btn" onClick={onClose}>
             Close
           </button>
@@ -441,18 +471,13 @@ function ExpenseCategorizerModal({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             className="btn primary"
-            disabled={
-              busy !== null || !dryRun || dryRun.toCategorize === 0 || dryRun.taxesWouldChange > 0
-            }
+            style={{ whiteSpace: "normal" }}
+            disabled={busy !== null || !dryRun || !toApply || dryRun.taxesWouldChange > 0}
             onClick={handleApply}
           >
-            {busy === "apply"
-              ? "Applying…"
-              : dryRun
-                ? `Apply to ${dryRun.toCategorize} expense(s)`
-                : "Apply"}
+            {busy === "apply" ? "Applying…" : toApply ? `Apply to ${toApply}` : "Apply"}
           </button>
-        </>
+        </div>
       }
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -545,8 +570,12 @@ function ExpenseCategorizerModal({ onClose }: { onClose: () => void }) {
             category.
             {dryRun.bankTransactions > 0 ? (
               <div style={{ marginTop: 6 }}>
-                {dryRun.bankTransactions} unmatched bank transaction(s) would also be categorized,
-                and charges among them turned into expenses.
+                {count(dryRun.bankTransactions, "bank transaction")} would get a category where one
+                is known
+                {dryRun.createdExpenses > 0
+                  ? `, and ${count(dryRun.createdExpenses, "new expense")} created from them`
+                  : ""}
+                .
               </div>
             ) : null}
             {dryRun.taxesWouldChange > 0 ? (

@@ -36,10 +36,20 @@ import {
   isCjkChar,
   loadCjkFonts,
   loadEmojiFont,
+  loadShapedFonts,
   setDocumentCjkFonts,
+  shapedFonts,
   standardFont,
 } from "./pdf-font";
 import type { TrueTypeFont } from "./pdf-font";
+import {
+  hasShapedText,
+  keepParagraphDirection,
+  layOutLine,
+  needsLayout,
+  splitThaiWords,
+  spokenLine,
+} from "./pdf-shaper";
 import {
   discountLabel,
   documentTranslator,
@@ -116,6 +126,10 @@ type RenderState = {
   cjkWanted: Set<string>;
   /** Emoji the render had no font for. pdfWithFonts loads the emoji fallback font for them. */
   emojiWanted: Set<string>;
+  /** Arabic, Hebrew, Devanagari and Thai characters the render had no font for, likewise. */
+  shapedWanted: Set<string>;
+  /** Characters printed as "?", because no font has them. */
+  placeholders: Set<string>;
   /** The PDF's WinAnsi font family (see pdfFontFor). */
   font: PdfFontFamily;
   /** Brand colour, set by drawSenderHeader. */
@@ -133,6 +147,8 @@ function freshRenderState(): RenderState {
     needsUnicode: false,
     cjkWanted: new Set(),
     emojiWanted: new Set(),
+    shapedWanted: new Set(),
+    placeholders: new Set(),
     font: "helvetica",
     accent: [0.2, 0.255, 0.333], // #334155
   };
@@ -1653,8 +1669,13 @@ function canDraw(text: string): boolean {
   return R.unicode ? embeddedFontCanDraw(text) : isWinAnsiEncodable(text);
 }
 
+/** True for a line that is shaped and put in order (pdf-shaper.ts), not drawn a character at a time. */
+function isShapedLine(text: string): boolean {
+  return R.unicode && shapedFonts().size > 0 && needsLayout(text);
+}
+
 /**
- * The CJK fallback fonts pdfWithFonts loaded for the render it is about to run: set and cleared
+ * The fallback fonts pdfWithFonts loaded for the render it is about to run: set and cleared
  * synchronously around that one render, never across an await.
  */
 let NEXT_CJK_FONTS: TrueTypeFont[] = [];
@@ -1663,6 +1684,9 @@ let NEXT_CJK_FONTS: TrueTypeFont[] = [];
 function noteUnicode(text: string): void {
   if (isWinAnsiEncodable(text)) return;
   for (const ch of text) if (isCjkChar(ch) && !embeddedFontCanDraw(ch)) R.cjkWanted.add(ch);
+  if (hasShapedText(text))
+    for (const ch of text)
+      if (hasShapedText(ch) && !embeddedFontCanDraw(ch)) R.shapedWanted.add(ch);
   for (const [base] of text.matchAll(EMOJI_SEQUENCE_RE)) {
     const ch = String.fromCodePoint(base.codePointAt(0) ?? 0);
     if (!embeddedFontCanDraw(ch)) R.emojiWanted.add(ch);
@@ -1690,6 +1714,7 @@ function withPdfFonts<A extends unknown[]>(
       const standard = render(...args);
       if (!standard || !R.needsUnicode) return standard;
       R.unicode = true;
+      R.placeholders.clear();
       return render(...args);
     } finally {
       R.unicode = false;
@@ -1701,29 +1726,50 @@ function withPdfFonts<A extends unknown[]>(
 
 /**
  * Runs a PDF render (generateInvoicePdfBuffer and the others) and, when the document has Japanese,
- * Chinese or Korean text or emoji, loads the CJK or emoji fallback fonts (static assets, see
- * pdf-font.ts) and renders it again with them. Without those fonts (not deployed, or unreachable)
- * CJK characters print as "?" and emoji are left out, and a warning is logged.
+ * Chinese, Korean, Arabic, Hebrew, Devanagari or Thai text or emoji, loads the fallback fonts for it
+ * (static assets, see pdf-font.ts) and renders it again with them. Without those fonts (not deployed,
+ * or unreachable) that text prints as "?" and emoji are left out, and a warning is logged.
  */
 export async function pdfWithFonts<T>(render: () => T): Promise<T> {
   NEXT_CJK_FONTS = [];
   const first = render();
-  if ((R.cjkWanted.size === 0 && R.emojiWanted.size === 0) || !first) return first;
-  const emojiWanted = [...R.emojiWanted];
-  const fonts = R.cjkWanted.size ? await loadCjkFonts([...R.cjkWanted]) : [];
+  // Read before the first await: another document may be rendered while the fonts load.
+  const { cjkWanted, emojiWanted, shapedWanted, placeholders } = R;
+  if (!first) return first;
+  const fonts = cjkWanted.size ? await loadCjkFonts(cjkWanted) : [];
+  if (shapedWanted.size) fonts.push(...(await loadShapedFonts(shapedWanted)));
   const emoji = await loadEmojiFont(emojiWanted);
   if (emoji) fonts.push(emoji);
-  if (fonts.length === 0) return first;
+  if (fonts.length === 0) {
+    warnPlaceholders(placeholders);
+    return first;
+  }
   NEXT_CJK_FONTS = fonts;
   try {
-    return render();
+    const second = render();
+    warnPlaceholders(R.placeholders);
+    return second;
   } finally {
     NEXT_CJK_FONTS = [];
   }
 }
 
+/** One warning for a document that has "?" in place of characters no font has. */
+function warnPlaceholders(chars: ReadonlySet<string>): void {
+  if (chars.size === 0) return;
+  // By code point, not in the order of the text, which may be somebody's name.
+  const codes = Array.from(chars, (ch) => ch.codePointAt(0)!)
+    .sort((a, b) => a - b)
+    .map((cp) => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`);
+  const more = codes.length > 10 ? ` and ${codes.length - 10} more` : "";
+  console.warn(
+    `[Freshbos] The PDF fonts can't draw ${codes.slice(0, 10).join(", ")}${more}: printed as "?"`,
+  );
+}
+
+// A joiner after an Arabic or Devanagari letter or mark picks that letter's form: it isn't an emoji's.
 const EMOJI_RE =
-  /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|[\u{1F3FB}-\u{1F3FF}]|\u{200D}|\u{FE0E}|\u{FE0F}|\u{20E3}/gu;
+  /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|[\u{1F3FB}-\u{1F3FF}]|(?<![\p{Script=Arabic}\u0600-\u06FF\p{Script=Devanagari}])\u{200D}|\u{FE0E}|\u{FE0F}|\u{20E3}/gu;
 const PUNCTUATION_FALLBACK: Record<string, string> = {
   "\u2010": "-",
   "\u2011": "-",
@@ -1766,21 +1812,41 @@ function withoutEmoji(text: string, draw: (text: string) => boolean = canDraw): 
     .replaceAll(EMOJI_RE, (m) => (/^\p{Extended_Pictographic}$/u.test(m) && draw(m) ? m : ""));
 }
 
+/** `ch` without its accents, or `ch` itself when nothing is left. */
+function withoutAccents(ch: string): string {
+  return ch.normalize("NFD").replaceAll(/\p{M}+/gu, "") || ch;
+}
+
+/** True for a character the PDF prints as "?": no font has it, nor a stand-in, and it isn't invisible. */
+function printsAsPlaceholder(ch: string): boolean {
+  if (canDraw(ch)) return false;
+  if (isCjkChar(ch)) return true;
+  if (ch in PUNCTUATION_FALLBACK || withoutEmoji(ch) === "") return false;
+  if (/[\p{M}\p{Z}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(ch)) return false;
+  const base = withoutAccents(ch);
+  return base === ch || !canDraw(base);
+}
+
 /**
  * The text the PDF's fonts can draw (the standard fonts, or Noto Sans when the document embeds it).
  * Emoji print with the emoji fallback font when pdfWithFonts loaded it (a sequence as its base
  * emoji) and are otherwise left out, accented letters the fonts lack lose their accent ("ő" → "o"
- * in the standard fonts), a few symbols get an ASCII stand-in, and anything else is dropped, so
- * without the emoji font "Maple 🍁 Studio" prints as "Maple Studio" instead of "Maple ? Studio". Text in a script the fonts don't have at all (e.g. Japanese) keeps
- * "?" placeholders rather than vanishing.
+ * in the standard fonts), and a few symbols get an ASCII stand-in, so without the emoji font
+ * "Maple 🍁 Studio" prints as "Maple Studio" instead of "Maple ? Studio". Any other character the
+ * fonts don't have prints as "?" rather than vanishing; only invisible ones and accents are dropped.
  */
 export function pdfDisplayText(value: unknown): string {
   const text = String(value ?? "").normalize("NFC");
   if (canDraw(text)) return text;
+  const shaped = isShapedLine(text);
   let out = "";
-  let dropped = false;
   for (const ch of withoutEmoji(text)) {
     if (canDraw(ch) || ch === "\n" || ch === "\r" || ch === "\t") {
+      out += ch;
+      continue;
+    }
+    // Joiners and direction marks: never drawn, but the layout of the line follows them.
+    if (shaped && /\p{Default_Ignorable_Code_Point}/u.test(ch)) {
       out += ch;
       continue;
     }
@@ -1788,21 +1854,16 @@ export function pdfDisplayText(value: unknown): string {
       out += PUNCTUATION_FALLBACK[ch];
       continue;
     }
-    const base = ch.normalize("NFD").replaceAll(/\p{M}+/gu, "");
-    if (base && base !== ch && canDraw(base)) {
+    const base = withoutAccents(ch);
+    if (base !== ch && canDraw(base)) {
       out += base;
       continue;
     }
-    // Japanese, Chinese or Korean without the CJK fonts: a visible "?" rather than nothing.
-    if (isCjkChar(ch)) {
+    if (printsAsPlaceholder(ch)) {
+      R.placeholders.add(ch);
       out += "?";
-      continue;
     }
-    dropped = true;
   }
-  // Nothing readable left (a name written only in another script): fall back to placeholders.
-  if (dropped && !/[\p{L}\p{N}]/u.test(out))
-    return withoutEmoji(text).replaceAll(/[^\u0020-\u007e\u00a0-\u00ff]/g, "?");
   return out.replaceAll(/ {2,}/g, " ").replaceAll(/^ +| +$/g, (m) => (out.trim() ? "" : m));
 }
 
@@ -1917,8 +1978,8 @@ function glyphWidth(ch: string, bold: boolean): number {
   if (R.unicode) {
     const w = embeddedGlyphWidth(ch === "\t" ? " " : ch, bold);
     if (w !== null) return w;
-    // Match pdfDisplayText: without a CJK fallback font, CJK characters print as "?".
-    return isCjkChar(ch) ? (embeddedGlyphWidth("?", bold) ?? 556) : 0;
+    // Match pdfDisplayText: a character no font has prints as "?".
+    return printsAsPlaceholder(ch) ? (embeddedGlyphWidth("?", bold) ?? 556) : 0;
   }
   if (R.font === "courier") return 600;
   const table =
@@ -1942,9 +2003,16 @@ const MIN_PDF_FONT_SIZE = 6;
 
 /** Width in points of `text` in the current PDF font (Helvetica unless the brand font or the text says otherwise) at `fontSize`. */
 export function pdfTextWidth(text: string, fontSize: number, bold = false): number {
+  const line = String(text ?? "");
   let units = 0;
-  for (const ch of String(text ?? "")) units += glyphWidth(ch, bold);
+  if (isShapedLine(line)) units = layOutPdfLine(line, bold).width;
+  else for (const ch of line) units += glyphWidth(ch, bold);
   return (units / 1000) * fontSize;
+}
+
+/** A line with Arabic, Hebrew, Devanagari or Thai text, shaped and in the order it is drawn. */
+function layOutPdfLine(line: string, bold: boolean) {
+  return layOutLine(line, shapedFonts(), (ch) => glyphWidth(ch, bold));
 }
 
 /**
@@ -2016,18 +2084,22 @@ function wrapPdfWords(text: string, maxWidthPt: number, fontSize: number, bold: 
       result.push("");
       continue;
     }
-    const words = trimmed.split(/\s+/);
+    const lines: string[] = [];
     let current = "";
-    for (const word of words) {
-      const candidate = current ? `${current} ${word}` : word;
-      if (pdfTextWidth(candidate, fontSize, bold) <= maxWidthPt || !current) {
-        current = candidate;
-      } else {
-        result.push(current);
-        current = word;
+    for (const word of trimmed.split(/\s+/)) {
+      // Thai words follow each other without a space, and a line may end between any two.
+      for (const [i, piece] of splitThaiWords(word).entries()) {
+        const candidate = current ? `${current}${i === 0 ? " " : ""}${piece}` : piece;
+        if (pdfTextWidth(candidate, fontSize, bold) <= maxWidthPt || !current) {
+          current = candidate;
+        } else {
+          lines.push(current);
+          current = piece;
+        }
       }
     }
-    if (current) result.push(current);
+    if (current) lines.push(current);
+    result.push(...(shapedFonts().size > 0 ? keepParagraphDirection(lines) : lines));
   }
   return result.length > 0 ? result : [""];
 }
@@ -2047,6 +2119,8 @@ type StructElem = {
   alt?: string;
   /** Attribute dictionary (/A), e.g. a header cell's scope. */
   attrs?: string;
+  /** Its text in reading order (/ActualText) and language, when it is drawn in another order (Span). */
+  spoken?: ReturnType<typeof spokenLine>;
 };
 
 /** Structure types that hold other elements, never text of their own. */
@@ -2160,13 +2234,19 @@ class PdfDocumentBuilder {
   /**
    * `content` as marked content: an artifact, or tagged with an MCID in the current structure
    * element. Text drawn straight into a grouping element (a table row, the document) gets a P.
+   * Content that is read otherwise than it is drawn (`spoken`) gets a Span that says how.
    */
-  private mark(content: string): string {
+  private mark(content: string, spoken?: StructElem["spoken"]): string {
     if (this.artifactType) return `/Artifact <</Type /${this.artifactType}>> BDC ${content} EMC`;
     let el = this.current;
     if (GROUPING_TYPES.has(el.type)) {
       el = { type: "P", kids: [], parent: el };
       this.current.kids.push(el);
+    }
+    if (spoken) {
+      const span: StructElem = { type: "Span", kids: [], parent: el, spoken };
+      el.kids.push(span);
+      el = span;
     }
     const page = this.pages.length - 1;
     const mcid = this.mcids[page].push(el) - 1;
@@ -2289,12 +2369,28 @@ class PdfDocumentBuilder {
     }
     const fontRef = bold ? "/F2" : "/F1";
     if (opts?.tag) this.begin(opts.tag, opts.attrs ? { attrs: opts.attrs } : undefined);
+    const shaped = isShapedLine(clean);
+    const string = shaped ? this.encodeShapedLine(clean, bold) : this.encodeText(clean, bold);
     this.pushCmd(
       this.mark(
-        `BT ${fontRef} ${fontSize.toFixed(1)} Tf ${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)} rg ${drawX.toFixed(2)} ${y.toFixed(2)} Td ${this.encodeText(clean, bold)} Tj ET`,
+        `BT ${fontRef} ${fontSize.toFixed(1)} Tf ${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)} rg ${drawX.toFixed(2)} ${y.toFixed(2)} Td ${string} Tj ET`,
+        shaped ? spokenLine(clean) : null,
       ),
     );
     if (opts?.tag) this.end();
+  }
+
+  /**
+   * A line with shaped text as a PDF string, from left to right: PDF readers expect that of
+   * right-to-left text too, and put it back in reading order when they copy it.
+   */
+  private encodeShapedLine(line: string, bold: boolean): string {
+    const strings = layOutPdfLine(line, bold).pieces.map((piece) =>
+      typeof piece === "string"
+        ? this.encodeText(piece, bold)
+        : this.embedded[bold ? 1 : 0].encodeShaped(piece.font, piece.clusters),
+    );
+    return `<${strings.map((hex) => hex.slice(1, -1)).join("")}>`;
   }
 
   /**
@@ -2423,8 +2519,10 @@ class PdfDocumentBuilder {
         return [`<< /Type /MCR /Pg ${pageObjIds[kid.page]} 0 R /MCID ${kid.mcid} >>`];
       });
       const parentId = el.parent ? ids.get(el.parent) : structRootId;
+      const { text, lang } = el.spoken ?? {};
+      const spoken = `${lang ? ` /Lang (${lang})` : ""}${text ? ` /ActualText ${pdfTextString(text)}` : ""}`;
       elems[id - structRootId - 1] =
-        `<< /Type /StructElem /S /${el.type} /P ${parentId} 0 R${page === null ? "" : ` /Pg ${pageObjIds[page]} 0 R`} /K [${kids.join(" ")}]${el.alt ? ` /Alt ${pdfTextString(el.alt)}` : ""}${el.attrs ? ` /A ${el.attrs}` : ""} >>`;
+        `<< /Type /StructElem /S /${el.type}${spoken} /P ${parentId} 0 R${page === null ? "" : ` /Pg ${pageObjIds[page]} 0 R`} /K [${kids.join(" ")}]${el.alt ? ` /Alt ${pdfTextString(el.alt)}` : ""}${el.attrs ? ` /A ${el.attrs}` : ""} >>`;
     }
     const parentTree = this.mcids
       .map((list, i) => `${i} [${list.map((el) => `${ids.get(el)} 0 R`).join(" ")}]`)
@@ -2541,7 +2639,11 @@ function drawSenderHeader(pdf: PdfDocumentBuilder, sender: SenderInfo, docLabel:
   } else if (name && template === "modern") {
     // Modern: company initial monogram in the brand colour.
     pdf.drawRect(48, 718, 34, 34, R.accent);
-    const initial = pdfDisplayText(name).trim().charAt(0).toUpperCase();
+    // The first grapheme that shows: a direction mark doesn't, and a letter keeps its vowel signs.
+    const visible = /[^\s\p{Default_Ignorable_Code_Point}]/u;
+    const graphemes = new Intl.Segmenter().segment(pdfDisplayText(name));
+    const first = Array.from(graphemes, (g) => g.segment).find((g) => visible.test(g));
+    const initial = (first ?? "").toUpperCase();
     // The monogram repeats the name next to it: decoration, not content.
     pdf.artifact(
       () =>
@@ -3782,7 +3884,9 @@ function renderClientStatementPdfBuffer(
           maxWidth: col.date[1],
           tag: "TD",
         });
-        pdf.drawText(label.slice(0, 40), col.document[0], pdf.y, {
+        // By grapheme, so a letter keeps its vowel signs and an emoji isn't cut in half.
+        const shown = Array.from(new Intl.Segmenter().segment(label), (g) => g.segment);
+        pdf.drawText(shown.slice(0, 40).join(""), col.document[0], pdf.y, {
           fontSize: 9.5,
           bold: true,
           color: INK_RGB,
@@ -3972,14 +4076,19 @@ export type ReportPdfInput = ReportTable & {
 /** `text` cut to fit `width` at `fontSize`, with an ellipsis when it was cut. */
 function fitPdfText(text: string, width: number, fontSize: number, bold = false): string {
   if (pdfTextWidth(text, fontSize, bold) <= width) return text;
+  // Shaped text is cut between graphemes, so a letter keeps its vowel signs.
+  const units = hasShapedText(text)
+    ? Array.from(new Intl.Segmenter().segment(text), (g) => g.segment)
+    : text.split("");
+  const cut = (n: number) => `${units.slice(0, n).join("")}…`;
   let lo = 0;
-  let hi = text.length;
+  let hi = units.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (pdfTextWidth(`${text.slice(0, mid)}…`, fontSize, bold) <= width) lo = mid;
+    if (pdfTextWidth(cut(mid), fontSize, bold) <= width) lo = mid;
     else hi = mid - 1;
   }
-  return `${text.slice(0, lo)}…`;
+  return cut(lo);
 }
 
 function renderReportPdfBuffer(db: DatabaseClient, report: ReportPdfInput): Buffer | null {

@@ -26,7 +26,7 @@ import { APP_NAME } from "../../shared/app-info";
 import { MCP_EXAMPLE_PROMPTS, TOKEN_PLACEHOLDER, mcpClientGuides } from "../../shared/mcp-connect";
 import type { McpClientGuide } from "../../shared/mcp-connect";
 import { apiGet, apiSend, errorMessage } from "../lib/api";
-import { Loading, onTabListKeyDown } from "../components/ui";
+import { LoadError, Loading, onTabListKeyDown } from "../components/ui";
 import { useToast } from "../components/toast";
 import { useSession } from "../lib/session";
 import { DecimalInput } from "../components/decimal-input";
@@ -161,13 +161,12 @@ export function McpSettingsPage() {
   const handleDisconnect = async (app: ConnectedApp) => {
     if (!window.confirm(`Disconnect "${app.clientName}"? It loses access right away.`)) return;
     setRevokingId(app.id);
-    setError(null);
     try {
       await apiSend(`/api/auth/connected-apps/${encodeURIComponent(app.id)}`, "DELETE");
       await qc.invalidateQueries({ queryKey: APPS_KEY });
       toast(`Disconnected "${app.clientName}"`, "success");
     } catch (err) {
-      setError(errorMessage(err));
+      toast(errorMessage(err), "error");
     } finally {
       setRevokingId(null);
     }
@@ -237,19 +236,19 @@ export function McpSettingsPage() {
     )
       return;
     setRevokingId(token.id);
-    setError(null);
     try {
       await apiSend(`/api/auth/tokens/${encodeURIComponent(token.id)}`, "DELETE");
       await qc.invalidateQueries({ queryKey: TOKENS_KEY });
       toast(`Revoked "${token.name}"`, "success");
     } catch (err) {
-      setError(errorMessage(err));
+      toast(errorMessage(err), "error");
     } finally {
       setRevokingId(null);
     }
   };
 
-  if (tokensQuery.isLoading) return <Loading />;
+  // Only the first time: Retry in the token list keeps the page on screen.
+  if (tokensQuery.isPending && !tokensQuery.errorUpdateCount) return <Loading />;
 
   const tokens = tokensQuery.data?.data ?? [];
   const apps = appsQuery.data?.data ?? [];
@@ -283,12 +282,6 @@ export function McpSettingsPage() {
         </div>
       </div>
 
-      {error ? (
-        <div className="notice warn" role="alert">
-          {error}
-        </div>
-      ) : null}
-
       <section
         className="card"
         style={{ padding: 20, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12 }}
@@ -313,7 +306,11 @@ export function McpSettingsPage() {
           Assistants that sign in to {APP_NAME} (Claude, ChatGPT, Codex, Cursor and others) are
           listed here. Disconnect one to stop its access right away.
         </p>
-        {apps.length === 0 ? (
+        {appsQuery.isPending ? (
+          <Loading />
+        ) : !appsQuery.data ? (
+          <LoadError what="connected apps" onRetry={() => void appsQuery.refetch()} />
+        ) : apps.length === 0 ? (
           <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
             No connected apps.
           </p>
@@ -494,6 +491,11 @@ export function McpSettingsPage() {
                   : "A token with no expiry stays active until you revoke it here."}
             </div>
           ) : null}
+          {error ? (
+            <div className="notice warn" role="alert">
+              {error}
+            </div>
+          ) : null}
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <button
               type="submit"
@@ -511,7 +513,11 @@ export function McpSettingsPage() {
           </div>
         </form>
 
-        {tokens.length === 0 ? (
+        {tokensQuery.isPending ? (
+          <Loading />
+        ) : !tokensQuery.data ? (
+          <LoadError what="tokens" onRetry={() => void tokensQuery.refetch()} />
+        ) : tokens.length === 0 ? (
           <p className="muted" style={{ margin: "4px 0 0", fontSize: 13.5 }}>
             No active tokens yet. Create one for clients that can't sign in, then send it as an{" "}
             <code>Authorization: Bearer</code> header.

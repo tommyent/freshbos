@@ -41,6 +41,7 @@ logs (`pnpm exec cf observability tail --worker freshbos`).
 | `UPDATE_CHECK`                                                    | var    | `off` stops the check for newer releases and the security release emails ([updating.md](updating.md))                                                                                                                                                                                       |
 | `STRIPE_API_BASE_URL`                                             | var    | Development only (`ENVIRONMENT=development`): sends Stripe API calls to a mock server (see [Stripe](#stripe)). Anywhere else, any value but `https://api.stripe.com` is refused with an error                                                                                               |
 | `FRESHBOOKS_API_BASE_URL`                                         | var    | Development only (`ENVIRONMENT=development`): sends every FreshBooks request (sign-in, API, files) to a [mock server](importing-from-freshbooks.md#trying-the-import-without-a-freshbooks-account-development). Ignored anywhere else                                                       |
+| `OIDC_ALLOW_LOCALHOST`                                            | var    | Development only (`ENVIRONMENT=development`): allows `http://localhost` / `127.0.0.1` OIDC issuers and endpoints for local testing ([oidc.md](oidc.md)). Refused in production                                                                                                              |
 
 ## Audit trail retention
 
@@ -54,6 +55,13 @@ the longest of the CRA's six years and the IRS's seven years for business record
 `APP_EVENTS_RETENTION_DAYS` keeps them longer, and `0` keeps them forever. Routine activity
 (sign-ins, emails sent, automatic bank syncs) still follows `APP_EVENTS_RETENTION_DAYS` and the
 100,000-row cap. Backups include the whole log.
+
+## Single Sign-On (OIDC)
+
+Freshbos supports optional OpenID Connect sign-in (Pocket ID or any standard OIDC provider) with
+PKCE (`S256`), account linking in My Account, and opt-in automatic non-owner user provisioning.
+Configure it in **Settings → Single Sign-On (OIDC)** as the account owner. Local email and password
+sign-in always stays available as a break-glass fallback. See [docs/oidc.md](oidc.md).
 
 ## Email
 
@@ -110,7 +118,14 @@ up email. See [multiple-businesses.md](multiple-businesses.md).
 
 A single-business install works as before with the business's own email.
 
-### Email templates
+### Single Sign-On (OIDC)
+
+Freshbos supports optional OpenID Connect sign-in (Pocket ID or any standard OIDC provider) with
+PKCE (`S256`), account linking in My Account, and opt-in automatic non-owner user provisioning.
+Configure it in **Settings → Single Sign-On (OIDC)** as the account owner. Local email and password
+sign-in always stays available as a break-glass fallback. See [docs/oidc.md](oidc.md).
+
+## Email templates
 
 Settings → Email → Email templates has a template for every email sent to
 clients: invoices, estimates and proposals, statements, payment reminders,

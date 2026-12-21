@@ -152,6 +152,12 @@ test("open dialogs and menus have no serious accessibility violations", async ({
   const createTax = page.getByRole("dialog", { name: "Create Tax" });
   await expect(createTax).toBeVisible();
   await expectNoSeriousViolations(page, "Create Tax dialog", testInfo);
+
+  // A report's Settings panel: its Apply button only shows there.
+  await visit(page, "/reports/profit-loss");
+  await page.getByRole("button", { name: "Report Settings" }).click();
+  await expect(page.getByRole("dialog", { name: "Report Settings" })).toBeVisible();
+  await expectNoSeriousViolations(page, "Report Settings panel", testInfo);
 });
 
 test("a dialog opens with Enter, keeps Tab inside, and Escape returns focus", async ({ page }) => {

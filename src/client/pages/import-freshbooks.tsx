@@ -42,7 +42,7 @@ type ResourceProgress = {
   failed?: number;
   /** Deleted in FreshBooks since an earlier import, and marked deleted here. */
   deleted?: { count: number; ids: string[] };
-  /** Deleted in FreshBooks, but kept here because something made in Freshbos uses it. */
+  /** Kept here as it is: deleted in FreshBooks but used in Freshbos, or a template that issued here. */
   inUse?: number;
   notImported?: Array<{
     reason: "conflict" | "locked" | "failed" | "in_use";

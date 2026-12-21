@@ -369,7 +369,7 @@ test("logging a resumed entry saves the client, project, service and Billable se
   };
   const log = async () => {
     await timer.getByRole("button", { name: "Log Time" }).click();
-    await expect(page.getByText("Updated the entry to")).toBeVisible();
+    await expect(page.getByText("Updated the entry on")).toBeVisible();
     // The open panel can sit over the row.
     await timer.getByTitle("Minimize").click();
   };
@@ -465,7 +465,7 @@ test("a resumed entry keeps its retainer setting, and the timer can change it", 
     await expect(apply).not.toBeChecked();
     if (on) await apply.check();
     await timer.getByRole("button", { name: "Log Time" }).click();
-    await expect(page.getByText("Updated the entry to")).toBeVisible();
+    await expect(page.getByText("Updated the entry on")).toBeVisible();
     expect(await onRetainer()).toBe(on);
     // The open panel can sit over the row.
     await timer.getByTitle("Minimize").click();
@@ -548,6 +548,53 @@ test("a resumed entry deleted meanwhile: the timer says so and logs its time as 
   });
   await expect(timer).toContainText("00:00:00");
   await expect(timer).not.toContainText("is gone");
+});
+
+// The timer logs to the day its time started, or to the resumed entry's day, not the day the
+// calendar shows: the message says which.
+test("the timer says which day it logged to when the calendar shows another day", async ({
+  page,
+}) => {
+  const dayLabel = (iso: string) =>
+    new Date(iso).toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
+  const past = today(-3);
+  const note = uniq("Which day");
+  await create(page, "timeEntries", {
+    duration: 3600,
+    billable: false,
+    isLogged: true,
+    note,
+    startedAt: `${past}T12:00:00`,
+  });
+  const timer = page.getByRole("complementary", { name: "Time Tracking Timer" });
+  const logTime = timer.getByRole("button", { name: "Log Time" });
+  await page.goto("/time-tracking");
+
+  await page.getByRole("button", { name: "Next period" }).click();
+  await expect(page.getByText(dayLabel(today(1)), { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Start Timer" }).click();
+  await logTime.click();
+  await expect(
+    page.getByText(`Logged 00:01:00 on ${dayLabel(today())}`, { exact: true }),
+  ).toBeVisible();
+
+  for (let i = 0; i < 4; i++) await page.getByRole("button", { name: "Previous period" }).click();
+  await page
+    .getByRole("row")
+    .filter({ hasText: note })
+    .getByRole("button", { name: "Start or resume a timer for this entry" })
+    .click();
+  await page.getByRole("button", { name: `Resume Timer on ${dayLabel(past)}` }).click();
+  await page.getByRole("button", { name: "Today", exact: true }).click();
+  await logTime.click();
+  await expect(
+    page.getByText(`Updated the entry on ${dayLabel(past)} to 01:00:00`, { exact: true }),
+  ).toBeVisible();
 });
 
 // Time logged from the timer in one tab shows in the other open tabs without a reload.

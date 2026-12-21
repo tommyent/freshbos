@@ -16,12 +16,7 @@ export function canRequest(
   path: string,
 ): boolean {
   if (!perms?.role) return true;
-  let pathname = path.split("?")[0] ?? path;
-  try {
-    pathname = decodeURIComponent(pathname);
-  } catch {
-    // keep the raw path
-  }
+  const pathname = path.split("?")[0] ?? path;
   const resolved = {
     role: perms.role,
     level: perms.level ?? 0,

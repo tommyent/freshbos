@@ -48,6 +48,7 @@ export const betterAuthSchema = {
 export const MCP_READ_SCOPE = "mcp:read";
 export const MCP_WRITE_SCOPE = "mcp:write";
 export const MCP_SCOPES = [MCP_READ_SCOPE, MCP_WRITE_SCOPE];
+const OAUTH_SCOPES = ["openid", "profile", "email", "offline_access", ...MCP_SCOPES];
 
 /** Where Better Auth sends the browser to sign in and to approve an app (one page does both). */
 export const CONSENT_PAGE = "/oauth/consent";
@@ -206,13 +207,16 @@ export function createFreshbosAuth(deps: AuthDeps) {
         // member approves (and is a member of) the business it is for. Without this, an app
         // registered before a business existed couldn't connect to it.
         enforcePerClientResources: false,
-        scopes: ["openid", "profile", "email", "offline_access", ...MCP_SCOPES],
+        scopes: OAUTH_SCOPES,
         // Connected apps act for the member who approved them; no client_credentials (#510).
         grantTypes: ["authorization_code", "refresh_token"],
-        // Claude registers itself (DCR) when it can't use its metadata document.
+        // Claude and ChatGPT register themselves (DCR) when they don't use a metadata document.
         allowDynamicClientRegistration: true,
         allowUnauthenticatedClientRegistration: true,
         clientRegistrationDefaultScopes: [...MCP_SCOPES, "offline_access"],
+        // Allow dynamically registered and CIMD clients to request any scope the server advertises,
+        // including OIDC scopes (openid, profile, email) that clients like ChatGPT ask for (#1111).
+        clientRegistrationAllowedScopes: OAUTH_SCOPES,
         clientRegistrationDefaultApplicationType: "infer",
       }),
       cimd({

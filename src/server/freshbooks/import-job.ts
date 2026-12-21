@@ -130,7 +130,7 @@ export type ResourceProgress = {
   failed?: number;
   /** Deleted in FreshBooks since an earlier import, and marked deleted here (#389). */
   deleted?: { count: number; ids: string[] };
-  /** Deleted in FreshBooks, but kept here because something made in Freshbos uses it. */
+  /** Kept here as it is: deleted in FreshBooks but used in Freshbos, or a template that issued here. */
   inUse?: number;
   /** Why records were not imported, with a few of their FreshBooks ids (for the summary). */
   notImported?: NotImported[];
@@ -1007,6 +1007,14 @@ function addBatch(state: StepState, resource: ResourceProgress, result: BatchRes
       result.locked,
       "Dated on or before the lock date (Settings → Accounting), so the closed period was left unchanged.",
       "Not imported, because they would change the books on or before the lock date",
+    );
+  }
+  if (result.issuedHere?.length) {
+    resource.inUse = (resource.inUse ?? 0) + result.issuedHere.length;
+    note(
+      "in_use",
+      result.issuedHere,
+      "Already made invoices in Freshbos, so the template, its schedule and its count were left as they are here.",
     );
   }
   for (const failure of result.failed ?? []) {

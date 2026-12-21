@@ -7,7 +7,9 @@ import { DurableObject } from "cloudflare:workers";
 import { exports } from "cloudflare:workers";
 import { createWorkerSqliteDatabase } from "../../db/d1-adapter";
 import { APP_NAME } from "../../shared/app-info";
+import { loadRuntimeConfig } from "../runtime/env";
 import type { WorkerEnv } from "../runtime/env";
+import { configureSecretKey } from "../security/secret-box";
 import { DIRECTORY_DO_NAME } from "./identity";
 import { migrateDirectory } from "./schema";
 import { directoryClient, DirectoryService, invokeDirectory } from "./service";
@@ -21,6 +23,7 @@ export class FreshbosDirectoryDO extends DurableObject<WorkerEnv> {
 
   constructor(ctx: DurableObjectState, env: WorkerEnv) {
     super(ctx, env);
+    configureSecretKey(loadRuntimeConfig(env).settingsEncryptionKey);
     void ctx.blockConcurrencyWhile(async () => {
       const database = createWorkerSqliteDatabase(this.ctx.storage);
       migrateDirectory(database.sqlite);

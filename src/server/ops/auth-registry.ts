@@ -4,6 +4,7 @@
  */
 import * as auth from "./auth";
 import * as business from "./business";
+import * as oidc from "./oidc";
 import * as push from "./push";
 import * as settings from "./settings";
 import * as team from "./team";
@@ -12,6 +13,15 @@ export const authOps = {
   "auth.session": auth.session,
   "auth.login": auth.login,
   "auth.logout": auth.logout,
+  "auth.oidc.status": oidc.publicStatus,
+  "auth.oidc.start": oidc.start,
+  "auth.oidc.finalize": oidc.finalize,
+  "auth.oidc.recordLinked": oidc.recordLinked,
+  "auth.oidc.linkStatus": oidc.linkStatus,
+  "auth.oidc.unlink": oidc.unlink,
+  "settings.oidc.get": oidc.getConfig,
+  "settings.oidc.save": oidc.saveConfig,
+  "settings.oidc.test": oidc.testConnection,
   "auth.forgotPassword": auth.forgotPassword,
   "auth.checkResetToken": auth.checkResetToken,
   "auth.resetPassword": auth.resetPassword,

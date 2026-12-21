@@ -187,6 +187,34 @@ describe("retainer periods", () => {
     expect(invoices().map((i) => i.status)).toEqual(["draft", "draft", "sent"]);
   });
 
+  it("emails one invoice when more periods were missed than one run makes", async () => {
+    const { deps, retainer, row, invoices, sends } = setup({ email: true });
+    const r = retainer({ sendEmail: true });
+    // 30 months, 24 a run.
+    await runRetainer(deps, row(r.sourceId), { today: "2029-06-15" });
+    expect([invoices().length, sends.length]).toEqual([24, 0]);
+    await runRetainer(deps, row(r.sourceId), { today: "2029-06-15" });
+    expect([invoices().length, sends.length]).toEqual([30, 1]);
+    expect(invoices().find((i) => i.status !== "draft")?.createDate).toBe("2029-06-01");
+  });
+
+  it("stays inactive when it was stopped while its invoice was being emailed", async () => {
+    const { t, deps, retainer, row } = setup({ email: true });
+    const r = retainer({ sendEmail: true });
+    configureEmailBinding({
+      send: async () => {
+        updateTypedResource(t.db, "retainers", r.sourceId, { status: "inactive" });
+        return { messageId: "<m@example.com>" };
+      },
+    });
+    await runRetainer(deps, row(r.sourceId), { today: "2027-01-05" });
+    expect(row(r.sourceId)).toMatchObject({
+      status: "inactive",
+      nextIssueDate: "2027-02-01",
+      rawJson: { occurrences: 1 },
+    });
+  });
+
   it("skips missed periods in locked books instead of back-dating into them", async () => {
     const { t, deps, retainer, row, invoices } = setup();
     writeSettingsSection(t.db, "accounting", { financialLockDate: "2027-01-31" });

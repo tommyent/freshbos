@@ -438,7 +438,7 @@ describe("comment notifications", () => {
     expect(mail.body).toContain("Merci, c'est noté.");
     // The share link is put in when the email is sent, never stored (see resolveShareLinks).
     expect(mail.body).not.toContain(s.tokens.a1);
-    expect(resolveShareLinks(s.t.db, mail.body).sent).toContain(
+    expect(resolveShareLinks(s.t.db, mail.body, mail).sent).toContain(
       `Voir la conversation et répondre : https://books.example.com/view/invoice/${s.tokens.a1}`,
     );
   });

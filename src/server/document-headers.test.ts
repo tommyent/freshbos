@@ -71,7 +71,7 @@ describe("document headers", () => {
   });
 
   it("keep client portal and signing pages out of the browser's caches", () => {
-    for (const path of ["/portal", "/portal/agreements/abc", "/sign/tok"]) {
+    for (const path of ["/portal", "/portal/agreements/abc", "/sign/tok", "/%70ortal", "/Sign/t"]) {
       const res = withDocumentHeaders(html(), new Request(`https://books.example.com${path}`));
       expect(res.headers.get("cache-control"), path).toBe("private, no-store");
     }

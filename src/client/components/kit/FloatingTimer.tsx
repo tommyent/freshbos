@@ -23,6 +23,7 @@ import {
 import type { GenericRow } from "../../lib/api";
 import { useClientNames } from "../../lib/client-picker";
 import { useBusinessProfile } from "../../lib/business";
+import { formatDayLabel } from "../../lib/format";
 import { useSession } from "../../lib/session";
 import { readStorage, writeStorage } from "../../lib/storage";
 import { tabBusiness } from "../../lib/tab-business";
@@ -30,6 +31,7 @@ import { isFlatRateProject } from "../../../shared/time-rates";
 import { timerMinuteSeconds } from "../../../shared/time-entry-times";
 import type { ServerTimerState, TimerPreset, TimerResponse } from "../../../shared/timer";
 import { ClientPicker } from "../client-picker";
+import { noServiceLabel } from "../../pages/ops/project-services";
 import { NoteField } from "../form-bits";
 import { useToast } from "../toast";
 
@@ -464,14 +466,16 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
   const { data: projects } = useResourceList<GenericRow>("projects", undefined, {
     enabled: listsEnabled,
   });
-  const { data: services } = useResourceList<GenericRow>("services", undefined, {
+  const servicesQuery = useResourceList<GenericRow>("services", undefined, {
     enabled: listsEnabled,
   });
+  const services = servicesQuery.data;
   const { data: retainers } = useResourceList<GenericRow>("retainers", undefined, {
     enabled: listsEnabled,
   });
   const createTimeEntry = useCreateResource("timeEntries");
-  const updateTimeEntry = useUpdateResource("timeEntries");
+  const updateTimeEntry =
+    useUpdateResource<Record<"localStartedAt" | "startedAt", string | null>>("timeEntries");
   const createClient = useCreateResource<{ sourceId: string }>("clients");
   const createProject = useCreateResource<{ sourceId: string }>("projects");
   const createService = useCreateResource<{ sourceId: string }>("services");
@@ -779,11 +783,14 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
       // A project belongs to one client: a new client never keeps a project set elsewhere meanwhile.
       if ("clientSourceId" in changed) changed.projectSourceId = state.projectSourceId;
       try {
-        await updateTimeEntry.mutateAsync({
+        const { data } = await updateTimeEntry.mutateAsync({
           sourceId: state.resumeEntryId,
           body: { duration, ...changed },
         });
-        toast(`Updated the entry to ${formatHMS(duration)}`, "success");
+        // The saved entry's day: it may have been moved since the timer started.
+        const started = data.localStartedAt || data.startedAt;
+        const day = started ? formatDayLabel(started) : state.resumeLabel;
+        toast(`Updated the entry on ${day} to ${formatHMS(duration)}`, "success");
         done();
       } catch (err) {
         // The entry itself is gone (a missing client or project has its own message): keep the time
@@ -824,7 +831,7 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
           is_logged: true,
         },
       });
-      toast(`Logged ${formatHMS(duration)} to Time Tracking`, "success");
+      toast(`Logged ${formatHMS(duration)} on ${formatDayLabel(startedAt)}`, "success");
       done();
     } catch (err) {
       toast(`Failed to log time: ${(err as Error).message}`, "error");
@@ -1172,7 +1179,7 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
                 updateLocal((prev) => ({ ...prev, serviceSourceId: sid }));
               }}
             >
-              <option value="">{(services ?? []).length ? "No service" : "No services yet"}</option>
+              <option value="">{noServiceLabel(servicesQuery)}</option>
               {(services ?? []).map((s) => (
                 <option key={s.sourceId} value={s.sourceId}>
                   {s.title ?? s.sourceId}

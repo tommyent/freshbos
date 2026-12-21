@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { DatabaseClient } from "../../db/client";
 import { migrateDatabase } from "../../db/migrations";
 import * as schema from "../../db/schema";
+import { listResources } from "../repositories/resources";
 import {
   configureBankingEnv,
   connectSimpleFin,
@@ -113,6 +114,57 @@ describe("SimpleFIN details", () => {
     );
     await expect(connectSimpleFin(db, { setupToken: token })).rejects.toThrow(/already used/);
     errorSpy.mockRestore();
+  });
+});
+
+describe("feed balances", () => {
+  const balances = () =>
+    listResources(db, "bankConnections").map((c) => [
+      c.sourceId,
+      (c as { balance?: unknown }).balance,
+    ]);
+
+  it("keeps a SimpleFIN account's zero, and shows none when the feed sends none", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          accounts: [
+            { id: "zero", name: "Checking", currency: "USD", balance: "0.00" },
+            { id: "none", name: "Savings", currency: "USD" },
+          ],
+        }),
+      ),
+    );
+    await connectSimpleFin(db, { accessUrl: "https://u:p@bridge.simplefin.org/simplefin" });
+    expect(balances().map(([, balance]) => balance)).toEqual(["0.00", null]);
+  });
+
+  it("keeps a Plaid account's zero, and shows none when the bank gives none", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const path = new URL(url).pathname;
+        if (path === "/item/public_token/exchange")
+          return Response.json({ access_token: "access-1", item_id: "item1" });
+        if (path === "/item/get") return Response.json({ item: { institution_id: "ins_1" } });
+        if (path === "/institutions/get_by_id")
+          return Response.json({ institution: { name: "Example Bank" } });
+        if (path === "/accounts/get")
+          return Response.json({
+            accounts: [
+              { account_id: "zero", name: "Checking", balances: { current: 0 } },
+              { account_id: "none", name: "Savings", balances: { current: null } },
+            ],
+          });
+        return Response.json({ added: [], removed: [], next_cursor: "c1", has_more: false });
+      }),
+    );
+    await exchangePlaidPublicToken(db, { publicToken: "public-1" });
+    expect(balances()).toEqual([
+      ["plaid-zero", "0.00"],
+      ["plaid-none", null],
+    ]);
   });
 });
 

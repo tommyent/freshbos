@@ -230,12 +230,18 @@ function routeTable(): RouteEntry[] {
  * (`/api/Clients/x/MERGE/` reaches the merge route), so tests see what production serves.
  */
 function matchRoute(pathname: string): { file: string; params: Record<string, string> } | null {
-  if (!pathname.toLowerCase().startsWith("/api/")) return null;
-  const parts = pathname
-    .slice("/api/".length)
-    .replace(/(.)\/+$/, "$1")
-    .split("/")
-    .map((p) => decodeURIComponent(p));
+  let decodedParts: string[];
+  try {
+    decodedParts = pathname
+      .replace(/^\/+/, "")
+      .replace(/\/+$/, "")
+      .split("/")
+      .map((p) => decodeURIComponent(p));
+  } catch {
+    return null;
+  }
+  if (decodedParts[0]?.toLowerCase() !== "api" || decodedParts.length < 2) return null;
+  const parts = decodedParts.slice(1);
   for (const route of routeTable()) {
     const params: Record<string, string> = {};
     let ok = true;

@@ -17,6 +17,7 @@ import { ApiError, apiGet, apiSend, errorMessage } from "../lib/api";
 import { DecimalInput } from "../components/decimal-input";
 import { Modal } from "../components/form-bits";
 import { useToast } from "../components/toast";
+import { LoadError, Loading } from "../components/ui";
 
 export const OFFSITE_KEY = ["backups-offsite"] as const;
 const OFFSITE_LIST_KEY = ["backups-offsite-list"] as const;
@@ -145,7 +146,7 @@ function size(bytes: number | null): string {
 export function OffsiteBackupsSection({ twoFactorRequired }: { twoFactorRequired: boolean }) {
   const toast = useToast();
   const queryClient = useQueryClient();
-  const { data, error } = useQuery({
+  const { data, error, refetch } = useQuery({
     queryKey: OFFSITE_KEY,
     queryFn: () => apiGet<OffsiteStatus>("/api/backups/offsite"),
     // While a backup or file restore runs, check on it.
@@ -211,7 +212,9 @@ export function OffsiteBackupsSection({ twoFactorRequired }: { twoFactorRequired
     setForm({
       ...EMPTY,
       provider: c.provider,
-      enabled: c.enabled,
+      // Connecting Drive saves it as off until there's a passphrase: the first save turns it on.
+      enabled:
+        c.enabled || (c.provider === "google_drive" && c.googleConnected && !c.passphraseSet),
       endpoint: c.endpoint,
       region: c.region,
       bucket: c.bucket,
@@ -327,7 +330,7 @@ export function OffsiteBackupsSection({ twoFactorRequired }: { twoFactorRequired
           How to set it up and restore
         </a>
       </p>
-      {error ? (
+      {error && data ? (
         <div className="notice warn" role="alert">
           {errorMessage(error, "Couldn't load off-site backups.")}
         </div>
@@ -360,7 +363,13 @@ export function OffsiteBackupsSection({ twoFactorRequired }: { twoFactorRequired
         </div>
       ) : null}
 
-      {data && c ? (
+      {!data ? (
+        error ? (
+          <LoadError what="off-site backups" onRetry={() => void refetch()} />
+        ) : (
+          <Loading />
+        )
+      ) : c ? (
         <div
           style={{
             display: "grid",
@@ -436,10 +445,15 @@ export function OffsiteBackupsSection({ twoFactorRequired }: { twoFactorRequired
             </div>
           ) : null}
         </div>
-      ) : null}
+      ) : (
+        <div className="notice">
+          Off-site backups aren't set up. Nothing is copied off-site yet.
+        </div>
+      )}
 
+      {/* Hidden until the settings load: empty, it would say S3, or that Drive isn't connected. */}
       <div
-        style={{ display: "flex", flexWrap: "wrap", gap: 8 }}
+        style={{ display: data ? "flex" : "none", flexWrap: "wrap", gap: 8 }}
         role="radiogroup"
         aria-label="Backup destination"
       >
@@ -468,7 +482,7 @@ export function OffsiteBackupsSection({ twoFactorRequired }: { twoFactorRequired
           e.preventDefault();
           if (canSave) setConfirming(true);
         }}
-        style={{ display: "grid", gap: 10, fontSize: 13.5 }}
+        style={{ display: data ? "grid" : "none", gap: 10, fontSize: 13.5 }}
       >
         {isGoogle ? (
           <div style={{ display: "grid", gap: 10 }}>

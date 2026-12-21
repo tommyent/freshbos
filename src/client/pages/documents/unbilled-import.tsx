@@ -182,13 +182,13 @@ function UnbilledImportModal({
         idPrefix="unbilled"
       />
       {reviewProblem ? (
-        <p className="error" role="alert">
+        <p className="field-error" role="alert">
           {reviewProblem}
         </p>
       ) : query.isLoading ? (
         <p className="muted">Looking for unbilled time and expenses…</p>
       ) : error ? (
-        <p className="error" role="alert">
+        <p className="field-error" role="alert">
           {error}
         </p>
       ) : candidates.length === 0 ? (

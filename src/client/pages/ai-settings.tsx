@@ -16,7 +16,7 @@ import { ArrowLeft, Check, FlaskConical, Play, Sparkles, X } from "lucide-react"
 import { APP_NAME } from "../../shared/app-info";
 import { apiGet, apiSend, errorMessage, useResourceList } from "../lib/api";
 import type { GenericRow } from "../lib/api";
-import { Loading } from "../components/ui";
+import { LoadError, Loading } from "../components/ui";
 import { FreeTextCombobox } from "../components/inputs";
 import type { Option } from "../components/inputs";
 import { EXPENSE_CATEGORY_CHANGE_KEYS } from "../lib/expense-query-keys";
@@ -813,7 +813,11 @@ export function AiSettingsPage() {
                 </button>
               ) : null}
             </div>
-            {suggestions.length === 0 ? (
+            {suggestionsQuery.isPending ? (
+              <Loading />
+            ) : !suggestionsQuery.data ? (
+              <LoadError what="suggestions" onRetry={() => void suggestionsQuery.refetch()} />
+            ) : suggestions.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
                 Nothing to review. Suggestions the model was less than {Math.round(threshold)}% sure
                 about show up here.

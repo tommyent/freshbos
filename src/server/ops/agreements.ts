@@ -455,6 +455,9 @@ export const countersignOp = defineOp({
   access: "session",
   input: CountersignInput,
   run: async (ctx, { sourceId, ...body }) => {
+    const { role } = sessionOf(ctx).member;
+    if (role !== "owner" && role !== "admin")
+      throw new OpError(403, "Only owners and admins can countersign agreements");
     visible(ctx, sourceId);
     const row = await run(() => countersign(deps(ctx), sourceId, actor(ctx), body, req(ctx)));
     return { ok: true as const, data: await detail(ctx, row) };

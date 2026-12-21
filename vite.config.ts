@@ -78,6 +78,29 @@ function sentrySourceMaps(command: string, mode: string) {
   ];
 }
 
+/**
+ * Root (`src/routes/__root.tsx`) sets `ssr: false`: the Worker only renders the HTML shell and
+ * never executes the browser-only page components under `src/client/pages/`. Replacing those
+ * `component` imports in `src/routes/app/*.tsx` during the SSR build keeps client UI code out of
+ * the Cloudflare Worker upload without changing the browser bundle or route metadata.
+ */
+function omitClientPagesFromSsr() {
+  return {
+    name: "freshbos-omit-client-pages-from-ssr",
+    enforce: "pre" as const,
+    transform(this: { environment?: { name?: string } }, code: string, id: string) {
+      if (this.environment?.name !== "ssr") return null;
+      const cleanId = id.split("?", 1)[0]!.replaceAll("\\", "/");
+      if (!/\/src\/routes\/app\/[^/]+\.tsx$/.test(cleanId)) return null;
+      const next = code.replaceAll(
+        /^import\s+\{\s*([A-Za-z0-9_]+)\s*\}\s+from\s+["']\.\.\/\.\.\/client\/pages\/[^"']+["'];?/gm,
+        "const $1 = () => null;",
+      );
+      return next === code ? null : { code: next, map: null };
+    },
+  };
+}
+
 export default defineConfig(({ mode, command }) => ({
   define: {
     // The dev server without remote bindings has an AI binding whose every call fails: Settings → AI
@@ -233,6 +256,7 @@ export default defineConfig(({ mode, command }) => ({
             },
           }),
           react(),
+          ...(command === "build" ? [omitClientPagesFromSsr()] : []),
           // Last, as Sentry's docs ask. Nothing unless the SENTRY_* build variables are set.
           ...sentrySourceMaps(command, mode),
         ],

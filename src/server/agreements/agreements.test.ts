@@ -445,6 +445,27 @@ describe("agreements", () => {
     ).toBe(409);
   });
 
+  it("knows when the next reminder is due with more than 100 agreements waiting", async () => {
+    const a = await draft({ reminderDays: 2 });
+    await as(owner).request("POST", `/api/agreements/${a.sourceId}/send`, {});
+    const due = agreementsPendingAt(t.db);
+    expect(due).not.toBeNull();
+    const sent = t.db.select().from(schema.agreements).get()!;
+    const signer = t.db.select().from(schema.agreementSigners).get()!;
+    for (let i = 0; i < 100; i++) {
+      const copy = { id: undefined, sourceId: `copy-${i}` };
+      t.db
+        .insert(schema.agreements)
+        .values({ ...sent, ...copy, agreementNumber: `COPY-${i}` })
+        .run();
+      t.db
+        .insert(schema.agreementSigners)
+        .values({ ...signer, ...copy, agreementSourceId: copy.sourceId })
+        .run();
+    }
+    expect(agreementsPendingAt(t.db)).toBe(due);
+  });
+
   it("when signed, sends the linked draft invoice and activates the linked recurring template", async () => {
     const invoice = any(
       createTypedResource(t.db, "invoices", {

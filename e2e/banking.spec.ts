@@ -215,3 +215,113 @@ test("one deposit matched to several payments posts them to the bank account's o
   await page.goto(`/reports/trial-balance?asOf=${today()}`);
   await expect(rowNamed(page, accountName)).toContainText("$425.50");
 });
+
+/** Opens a reconciliation in progress for a new bank account. */
+async function openReconciliation(page: Page, accountName: string) {
+  const bank = await create(page, "bankConnections", {
+    institutionName: "Example Bank",
+    accountName,
+  });
+  const { reconciliation } = await api(page, "POST", "/api/banking/reconciliations", {
+    bankConnectionSourceId: bank.sourceId,
+    statementEndDate: today(),
+    openingBalance: "0",
+    endingBalance: "10.00",
+  });
+  await page.goto(`/banking/reconcile/${reconciliation.sourceId}`);
+}
+
+test("leaving while a reconciliation is being deleted doesn't bring you back", async ({ page }) => {
+  await openReconciliation(page, uniq("Slow Checking"));
+  let finishDelete = () => {};
+  const held = new Promise<void>((resolve) => (finishDelete = resolve));
+  await page.route("**/api/banking/reconciliations/*", async (route) => {
+    if (route.request().method() === "DELETE") await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("link", { name: "Clients", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Clients", exact: true })).toBeVisible();
+
+  const deleted = page.waitForResponse((r) => r.request().method() === "DELETE");
+  finishDelete();
+  expect((await deleted).ok()).toBe(true);
+  // Long enough for the page to have moved.
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL(/\/clients$/);
+});
+
+test("deleting a reconciliation in progress goes back to the list without fetching it again", async ({
+  page,
+}) => {
+  const accountName = uniq("Statement Checking");
+  await openReconciliation(page, accountName);
+  const refused: string[] = [];
+  page.on("response", (r) => {
+    if (r.status() >= 400) refused.push(`${r.request().method()} ${r.url()}`);
+  });
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+
+  await expect(
+    page.getByRole("heading", { name: "Bank Reconciliation", exact: true }),
+  ).toBeVisible();
+  // The account can start a new one: the list was refreshed.
+  await expect(
+    page
+      .getByRole("row", { name: new RegExp(accountName) })
+      .getByRole("button", { name: "Reconcile" }),
+  ).toBeVisible();
+  await expect(page.getByText("Reconciliation not found")).toHaveCount(0);
+  expect(refused).toEqual([]);
+});
+
+test("a bank account shows its balance only when one was given", async ({ page }) => {
+  const unknown = uniq("No Balance");
+  const zero = uniq("Zero Balance");
+  await create(page, "bankConnections", { institutionName: "Example Bank", accountName: unknown });
+  await create(page, "bankConnections", {
+    institutionName: "Example Bank",
+    accountName: zero,
+    balance: 0,
+  });
+  await page.goto("/banking");
+  const card = (name: string) => page.locator("section.card").filter({ hasText: name });
+  await expect(card(zero)).toContainText("Balance $0.00");
+  await expect(card(unknown)).toContainText("0 transactions");
+  await expect(card(unknown)).not.toContainText("Balance $");
+  // Accounting → Your Bank Accounts shows it the same way.
+  await page.goto("/accounting");
+  await expect(page.getByRole("row", { name: new RegExp(zero) })).toContainText("$0.00");
+  await expect(page.getByRole("row", { name: new RegExp(unknown) })).not.toContainText("$0.00");
+});
+
+test("the transaction list signs money out as well as money in", async ({ page }) => {
+  const accountName = uniq("Signs Checking");
+  const bank = await create(page, "bankConnections", {
+    institutionName: "Example Bank",
+    accountName,
+  });
+  for (const [merchant, amount] of [
+    ["Paper Store", 25],
+    ["Deposit Acme", -100],
+    ["Waived Fee", 0],
+  ] as const)
+    await create(page, "bankTransactions", {
+      bankConnectionSourceId: bank.sourceId,
+      date: today(),
+      merchant,
+      amount,
+    });
+  await page.goto("/banking");
+  const card = page.locator("section.card").filter({ hasText: accountName });
+  await card.getByRole("button", { name: "Show transactions" }).click();
+  const amountOf = (merchant: string) =>
+    card
+      .getByRole("row", { name: new RegExp(merchant) })
+      .getByRole("cell")
+      .nth(3);
+  // As in the import preview.
+  await expect(amountOf("Paper Store")).toHaveText("−$25.00");
+  await expect(amountOf("Deposit Acme")).toHaveText("+$100.00");
+  await expect(amountOf("Waived Fee")).toHaveText("$0.00");
+});

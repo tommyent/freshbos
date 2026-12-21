@@ -168,7 +168,9 @@ every record is matched on its FreshBooks ID.
 - By default, records that were already imported are **left as they are**, so
   edits you made to them in Freshbos are kept. Only new records are added.
 - Tick **Overwrite records imported earlier with FreshBooks' current copy** to
-  replace previously imported records with what is in FreshBooks now.
+  replace previously imported records with what is in FreshBooks now. A recurring
+  template that has already made an invoice in Freshbos is left as it is, also
+  while it's paused, and the import summary says how many were.
 
 In both modes, records you created in Freshbos are never changed or deleted.
 

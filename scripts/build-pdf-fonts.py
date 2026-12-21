@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Builds the fonts the binary PDF embeds (src/server/services/pdf-font.ts), as base64:
+Builds the fonts the binary PDF embeds (src/server/services/pdf-font.ts), gzipped and as base64:
 
 - pdf-fonts/noto-sans.ts: Noto Sans Regular and Bold, cut down to the characters invoices need
   (Latin with Latin Extended, Greek, Cyrillic, punctuation, currency signs), for documents the
@@ -22,6 +22,7 @@ Needs Python 3 with fontTools (`pip install fonttools`). Run from the repo root:
 """
 
 import base64
+import gzip
 import hashlib
 import io
 import pathlib
@@ -77,7 +78,8 @@ def cut(font: TTFont, unicodes: str) -> TTFont:
 def encode(font: TTFont) -> str:
     out = io.BytesIO()
     font.save(out)
-    return base64.b64encode(out.getvalue()).decode("ascii")
+    # Gzipped first: the Worker upload compresses base64 text less well than the font itself.
+    return base64.b64encode(gzip.compress(out.getvalue(), 9, mtime=0)).decode("ascii")
 
 
 def build_noto(weight: str) -> str:

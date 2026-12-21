@@ -221,6 +221,68 @@ describe("a member limited by Client Access", () => {
     }
   });
 
+  it("a re-invited deleted member gets the team default as it stands when they accept", async () => {
+    // Ada's first invite is capped at her own clients; the owner's re-invite isn't.
+    const first = await invite(ada, { email: "dana-reinvite@example.com", role: "manager" });
+    expect(first.status).toBe(201);
+    const memberPath = `/api/team-members/${first.json.data.sourceId}`;
+    expect((await call(owner, "DELETE", memberPath)).status).toBe(200);
+    const setDefault = (mode: string, clientIds: string[]) =>
+      call(owner, "PUT", "/api/settings/team", { defaultClientAccess: { mode, clientIds } });
+    try {
+      await setDefault("specific", [c1]);
+      const revived = await invite(owner, { email: "dana-reinvite@example.com", role: "manager" });
+      expect(revived.status).toBe(201);
+      await setDefault("specific", [c2]);
+      const { status, cookie } = await accept(revived.json.inviteUrl);
+      expect(status).toBe(200);
+      expect(await clientsSeenBy(cookie)).toEqual([c2]);
+
+      // Once they've joined, a new default is for new invites only.
+      await setDefault("specific", [c1]);
+      expect(await clientsSeenBy(cookie)).toEqual([c2]);
+
+      // Clients chosen on a re-invite stay as chosen.
+      expect((await call(owner, "DELETE", memberPath)).status).toBe(200);
+      const chosen = await invite(owner, {
+        email: "dana-reinvite@example.com",
+        role: "manager",
+        clientAccess: { mode: "specific", clientIds: [c2] },
+      });
+      expect(chosen.status).toBe(201);
+      expect(await clientsSeenBy((await accept(chosen.json.inviteUrl)).cookie)).toEqual([c2]);
+    } finally {
+      await setDefault("all", []);
+    }
+  });
+
+  it("a deleted former owner can be invited again in a lower role with chosen clients", async () => {
+    const former = await invite(owner, { email: "former-owner@example.com", role: "owner" });
+    expect(former.status).toBe(201);
+    expect((await accept(former.json.inviteUrl)).status).toBe(200);
+    const memberPath = `/api/team-members/${former.json.data.sourceId}`;
+    expect((await call(owner, "DELETE", memberPath)).status).toBe(200);
+
+    const chosen = { mode: "specific", clientIds: [c1] };
+    const asOwner = await invite(owner, {
+      email: "former-owner@example.com",
+      role: "owner",
+      clientAccess: chosen,
+    });
+    expect(asOwner.status).toBe(403);
+    expect(asOwner.json.error).toBe("Owners always see every client");
+
+    const asManager = await invite(owner, {
+      email: "former-owner@example.com",
+      role: "manager",
+      clientAccess: chosen,
+    });
+    expect(asManager.status, JSON.stringify(asManager.json)).toBe(201);
+    const { status, cookie } = await accept(asManager.json.inviteUrl);
+    expect(status).toBe(200);
+    expect(await clientsSeenBy(cookie)).toEqual([c1]);
+  });
+
   it("refuses re-inviting a deleted member whose prior role was higher than the inviter's", async () => {
     const senior = await invite(owner, { email: "senior-deleted@example.com", role: "admin" });
     expect(senior.status).toBe(201);

@@ -1148,7 +1148,10 @@ export interface PaperDocumentEditorProps {
    */
   onSearchClients?: (q: string) => Promise<PaperClientInfo[]>;
   catalogItems?: CatalogItemOption[];
+  /** The business's taxes; undefined until they have loaded. */
   availableTaxes?: TaxOption[];
+  /** Shown above the lines: items, services or taxes that couldn't be loaded. */
+  linesNotice?: ReactNode;
   saving?: boolean;
   /** True while clients, items or taxes are still loading: Save and Send stay disabled. */
   loading?: boolean;
@@ -1223,7 +1226,8 @@ export function PaperDocumentEditor({
   clients = [],
   onSearchClients,
   catalogItems = [],
-  availableTaxes = [],
+  availableTaxes: loadedTaxes,
+  linesNotice,
   saving = false,
   loading = false,
   onCancel,
@@ -1555,12 +1559,14 @@ export function PaperDocumentEditor({
       .slice(0, 15);
   }, [clients, clientSearch, onSearchClients, remoteClients.data]);
 
+  const availableTaxes = useMemo(() => loadedTaxes ?? [], [loadedTaxes]);
   const taxNumbers = useMemo(() => {
     const out: Record<string, string | undefined> = {};
     for (const t of availableTaxes) if (t.number) out[t.name] = t.number;
     return out;
   }, [availableTaxes]);
-  const isCompound = useMemo(() => compoundTaxLookup(availableTaxes), [availableTaxes]);
+  // Until the taxes are in, a saved line compounds as it was stored.
+  const isCompound = useMemo(() => loadedTaxes && compoundTaxLookup(loadedTaxes), [loadedTaxes]);
 
   // Discount is applied before tax; amounts are computed in minor units (see pages/documents/totals.ts).
   const totals = useMemo(
@@ -2391,7 +2397,9 @@ export function PaperDocumentEditor({
             >
               {linesLockedReason}
             </div>
-          ) : null}
+          ) : (
+            linesNotice
+          )}
           <fieldset
             className="ui-paper-lines-fieldset"
             disabled={Boolean(linesLockedReason)}
@@ -2685,7 +2693,7 @@ export function PaperDocumentEditor({
                             >
                               <option value="">
                                 {slot === 1
-                                  ? availableTaxes.length
+                                  ? availableTaxes.length || !loadedTaxes
                                     ? "No Tax"
                                     : "No taxes set up"
                                   : "No 2nd Tax"}

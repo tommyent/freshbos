@@ -11,6 +11,10 @@
  * refund's metadata; PayPal's PayPal-Request-Id and the refund's custom_id), and a POST whose id is
  * already on a refund returns that refund. A request whose response was lost (a 502, a dropped
  * connection) can be sent again without refunding twice.
+ *
+ * One refund at a time per charge: another one is refused while the first waits for the gateway, so
+ * two people (or two devices) can't send the same payment back twice from a charge that paid several
+ * invoices. When what the gateway refunded so far can't be read or recorded, nothing is refunded.
  * See src/server/payments/refunds.ts for how a refund changes the payment and the invoice.
  */
 import { eq } from "drizzle-orm";
@@ -240,12 +244,19 @@ export const get = defineOp({
 });
 
 /**
- * Refund requests still waiting for the gateway, by database (perDatabase), payment and request id.
- * The ops run in the business's one Durable Object, so a double click's second request arrives while the first awaits Stripe: it waits
- * for the first and answers with the same refund (replayed) instead of asking the gateway again
- * and failing on the idempotency key in use.
+ * The refund still waiting for the gateway, by database (perDatabase) and charge. The ops run in the
+ * business's one Durable Object, so another request arrives while the first awaits Stripe: the same
+ * one (a double click) waits and answers with the same refund (replayed), any other is refused.
  */
-const refundsInFlightOf = perDatabase(() => new Map<string, Promise<unknown>>());
+const refundsInFlightOf = perDatabase(
+  () => new Map<string, { request: string | null; attempt: Promise<unknown> }>(),
+);
+
+const refundInProgress = () =>
+  new OpError(409, "A refund of this payment is already in progress. Refresh to see it.", {
+    uncertain: true,
+    code: "refund_in_progress",
+  });
 
 export const create = defineOp({
   access: "session",
@@ -253,22 +264,23 @@ export const create = defineOp({
   run: async (ctx, input) => {
     requireAdmin(ctx);
     const { sourceId, requestId } = input;
-    if (!requestId) return createRefund(ctx, input);
+    const request = requestId ? `${sourceId}:${requestId}` : null;
     const refundsInFlight = refundsInFlightOf(ctx.db);
-    const key = `${sourceId}:${requestId}`;
-    const running = refundsInFlight.get(key);
-    if (running) {
-      await running.catch(() => undefined);
-      const { payment, order } = loadRefundable(ctx, sourceId);
-      const replay = replayOf(refundState(payment, order), requestId);
+    for (;;) {
+      const { payment, order, gateway } = loadRefundable(ctx, sourceId);
+      // A retry of a request that already refunded (its response was lost): answer with that refund.
+      const replay = requestId ? replayOf(refundState(payment, order), requestId) : null;
       if (replay) return replay;
-    }
-    const attempt = createRefund(ctx, input);
-    refundsInFlight.set(key, attempt);
-    try {
-      return await attempt;
-    } finally {
-      if (refundsInFlight.get(key) === attempt) refundsInFlight.delete(key);
+      const running = refundsInFlight.get(gateway.chargeRef);
+      if (!running) {
+        const attempt = createRefund(ctx, input).finally(() =>
+          refundsInFlight.delete(gateway.chargeRef),
+        );
+        refundsInFlight.set(gateway.chargeRef, { request, attempt });
+        return attempt;
+      }
+      if (!request || running.request !== request) throw refundInProgress();
+      await running.attempt.catch(() => undefined);
     }
   },
 });
@@ -277,19 +289,21 @@ async function createRefund(
   ctx: OpContext,
   { sourceId, amount, reason, requestId }: z.infer<typeof RefundInput>,
 ) {
-  // A retry of a request that already refunded (its response was lost): answer with that refund.
-  if (requestId) {
-    const { payment, order } = loadRefundable(ctx, sourceId);
-    const replay = replayOf(refundState(payment, order), requestId);
-    if (replay) return replay;
-  }
   // A payment in a finished bank reconciliation is locked: refuse before asking Stripe.
   if (isRecordReconciled(ctx.db, "payments", sourceId))
     throw new OpError(409, PAYMENT_RECONCILED_MESSAGE);
   // Locked books (Settings → Accounting): the refund posts today, on its own date (#712), so a
   // payment dated in locked books can be refunded while today is open.
   assertDateUnlocked(ctx.db, todayISO(loadReportBusinessInfo(ctx.db).timezone), "refund");
-  const { state, payment, order, gateway, shared } = await syncFromGateway(ctx, sourceId);
+  const { state, warning, payment, order, gateway, shared } = await syncFromGateway(ctx, sourceId);
+  // What is left isn't known, so nothing is refunded. `uncertain`: an earlier try of this request
+  // may have refunded, so the form keeps its request id.
+  if (warning)
+    throw new OpError(
+      502,
+      `Nothing was refunded: Freshbos couldn't bring this payment's refunds up to date with ${gateway.name} first. ${warning}`,
+      { uncertain: true, code: "refunds_unchecked" },
+    );
   // The gateway may have made it even though Freshbos never recorded it: the sync just did.
   if (requestId) {
     const replay = replayOf(state, requestId);
@@ -379,12 +393,7 @@ async function createRefund(
     const status = (err as { status?: unknown }).status;
     // The same refund already being made (Stripe's 409 idempotency_key_in_use, a second click or
     // tab): it may go through, so it's said plainly and the request id kept (#766).
-    if (status === 409 || status === 429)
-      throw new OpError(
-        409,
-        "A refund of this payment is already in progress. Refresh to see it.",
-        { uncertain: true, code: "refund_in_progress" },
-      );
+    if (status === 409 || status === 429) throw refundInProgress();
     const declined = typeof status === "number" && status >= 400 && status < 500;
     throw new OpError(
       502,

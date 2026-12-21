@@ -9,7 +9,7 @@ import {
   refundAmountProblem,
 } from "../../shared/gateway-amounts";
 import { currencyMinor, formatMinor, moneyAmountProblem, storedMoney } from "../../shared/money";
-import { apiGet, apiSend } from "../lib/api";
+import { ApiError, apiGet, apiSend } from "../lib/api";
 import type { GenericRow } from "../lib/api";
 import { useCanRequest } from "../lib/can";
 import { formatDate, money } from "../lib/format";
@@ -116,6 +116,8 @@ export function RefundPaymentModal({
   const toast = useToast();
   const [info, setInfo] = useState<RefundInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** Why the refunds made in Stripe or PayPal couldn't be read or recorded: the amounts may be old. */
+  const [warning, setWarning] = useState<string | null>(null);
   const [mode, setMode] = useState<"full" | "other">("full");
   const modeName = useId();
   const [amount, setAmount] = useState("");
@@ -140,6 +142,7 @@ export function RefundPaymentModal({
         const gw = res.gateway === "PayPal" ? "PayPal" : "Stripe";
         setGateway(gw);
         setInfo(res.data);
+        setWarning(res.warning);
         setAmount(stepAmountText(res.data.refundable, res.data.currencyCode, gw));
         // The earlier attempt did refund: say so, and make a new id for the next refund.
         const pending = pendingRefundRequest(payment.sourceId);
@@ -227,8 +230,11 @@ export function RefundPaymentModal({
     } catch (err) {
       if (refundOutcomeUnknown(err)) {
         // Keep the id: sending this refund again returns the first one if it was made.
+        const code = err instanceof ApiError ? (err.body as { code?: unknown } | null)?.code : null;
         toast(
-          `Freshbos couldn't confirm the refund with ${gateway}. Check the refunds below before trying again: trying again here won't refund twice.`,
+          err instanceof ApiError && (code === "refund_in_progress" || code === "refunds_unchecked")
+            ? err.message
+            : `Freshbos couldn't confirm the refund with ${gateway}. Check the refunds below before trying again: trying again here won't refund twice.`,
           "error",
         );
         setInfo(null);
@@ -285,6 +291,12 @@ export function RefundPaymentModal({
         </p>
       ) : (
         <>
+          {warning ? (
+            <div className="notice warn" role="alert" style={{ marginBottom: 12 }}>
+              These amounts may be out of date: Freshbos couldn&apos;t bring this payment&apos;s
+              refunds up to date with {gateway}. {warning}
+            </div>
+          ) : null}
           <p className="muted" style={{ marginTop: 0 }}>
             {gateway === "PayPal"
               ? "The money goes back to the client's PayPal account. PayPal may keep its fee."

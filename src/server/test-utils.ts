@@ -11,6 +11,7 @@ import { businessRuntimeEnv, createServices, prepareDatabase } from "./app-conte
 import type { AppDeps, RuntimeEnv } from "./app-context";
 import type { FileStorage } from "./file-storage";
 import { configureSecretKey } from "./security/secret-box";
+import { stopPush } from "./notifications/push";
 import { configureEmailRuntime } from "./services/email-service";
 import { createSqliteFileStorage } from "./storage/sqlite-file-storage";
 import { startFetch } from "./start-test-harness";
@@ -128,6 +129,8 @@ export function createTestApp(
     defer: options.defer,
     directory: directory.client,
     businessDoName: doName,
+    stopPushIn: async (name, userSourceId, endpoint) =>
+      stopPush(world.backends.get(name)!.services.db, userSourceId, endpoint),
   };
   configureEmailRuntime({ runtime: env.runtime, env: env.vars });
   // Process-wide, like the Durable Object's startup: an app without the key really has no encryption.
@@ -139,7 +142,7 @@ export function createTestApp(
   const vars: Record<string, string> = env.production ? {} : { ENVIRONMENT: "development" };
   if (env.appUrl) vars.APP_URL = env.appUrl;
   if (env.allowedOrigins.length) vars.ALLOWED_ORIGINS = env.allowedOrigins.join(",");
-  // The Worker reads the same secret (requireAdminToken) as the Durable Object.
+  // The Worker reads the same secret (refuseWrongAdminToken) as the Durable Object.
   if (options.adminToken) vars.ADMIN_SEED_TOKEN = options.adminToken;
   const backend: StartBackend = {
     services,

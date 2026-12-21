@@ -51,7 +51,7 @@ export function CreateFromRecentModal({
       {recent.isLoading ? (
         <Loading />
       ) : recent.error ? (
-        <p className="error">
+        <p className="field-error" role="alert">
           {w("Couldn't load your recent estimates")}: {errorMessage(recent.error)}
         </p>
       ) : rows.length === 0 ? (

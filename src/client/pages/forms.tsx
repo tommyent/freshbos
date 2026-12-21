@@ -93,6 +93,7 @@ import { creditRemainingThousandths, thousandthsToAmount } from "./ops/clients";
 import { fileContentUrl, safeReceiptUrl, uploadReceipt } from "./documents/receipt";
 import {
   copiedDocumentFields,
+  copyLine,
   copyLines,
   documentStyle,
   lineTaxPercent,
@@ -447,8 +448,12 @@ function usePaperEditorResources(clientIds: Array<string | null | undefined> = [
       .filter((c): c is PaperClientInfo => Boolean(c));
   }, [clientsQuery.data]);
 
+  // An item picked before the taxes are in would go on the document without its tax, so none are
+  // offered until then.
+  const awaitingTaxes = taxesQuery.isEnabled && !taxesQuery.data;
   const catalogItems = useMemo<CatalogItemOption[]>(() => {
     const list: CatalogItemOption[] = [];
+    if (awaitingTaxes) return list;
     for (const item of itemsQuery.data ?? []) {
       const raw = (item.rawJson ?? {}) as Raw;
       const name = String(raw.name ?? item.title ?? "").trim();
@@ -481,10 +486,11 @@ function usePaperEditorResources(clientIds: Array<string | null | undefined> = [
       });
     }
     return list;
-  }, [itemsQuery.data, servicesQuery.data, taxRowsForCatalog]);
+  }, [itemsQuery.data, servicesQuery.data, taxRowsForCatalog, awaitingTaxes]);
 
-  const availableTaxes = useMemo<TaxOption[]>(() => {
-    const rows = taxesQuery.data ?? [];
+  const availableTaxes = useMemo<TaxOption[] | undefined>(() => {
+    const rows = taxesQuery.data;
+    if (!rows) return undefined;
     // No built-in defaults: taxes come only from the user's configured tax records.
     const seen = new Set<string>();
     const out: TaxOption[] = [];
@@ -512,10 +518,49 @@ function usePaperEditorResources(clientIds: Array<string | null | undefined> = [
     servicesQuery.isLoading ||
     taxesQuery.isLoading;
 
+  // What the lines are missing, said above them. A refresh that fails keeps what was loaded.
+  const failed = [itemsQuery, servicesQuery, taxesQuery].filter((q) => q.isLoadingError);
+  const paused = [itemsQuery, servicesQuery, taxesQuery].filter(
+    (q) => q.isPaused && q.data === undefined,
+  );
+  let missing = "";
+  if (taxesQuery.isLoadingError)
+    missing = "Couldn't load taxes, so items and services can't be picked yet.";
+  else if (failed.length > 0)
+    missing = `Couldn't load ${failed.map((q) => (q === itemsQuery ? "items" : "services")).join(" and ")}.`;
+  else if (awaitingTaxes && taxesQuery.isPaused)
+    missing = "You're offline, so taxes haven't loaded and items and services can't be picked yet.";
+  else if (paused.length > 0)
+    missing = `You're offline, so ${paused.map((q) => (q === itemsQuery ? "items" : "services")).join(" and ")} haven't loaded yet.`;
+  else if (!taxesQuery.isEnabled)
+    missing = "You don't have access to taxes, so services are added without their tax.";
+  const linesNotice = missing ? (
+    <div
+      className="notice warn"
+      role={failed.length > 0 ? "alert" : "note"}
+      style={{ marginBottom: 12 }}
+    >
+      {missing}{" "}
+      {failed.length > 0 ? (
+        <button
+          type="button"
+          className="btn sm"
+          onClick={() => failed.forEach((q) => void q.refetch())}
+        >
+          Retry
+        </button>
+      ) : null}
+    </div>
+  ) : null;
+
   // Edit Client and Create Tax from the editor (#519, #998).
   const updateClient = useUpdateResource<ClientRow>("clients");
   const { canCreateTax, createTax } = useInlineCreateTax();
-  const editorActions: Pick<PaperDocumentEditorProps, "onUpdateClient" | "onCreateTax"> = {
+  const editorActions: Pick<
+    PaperDocumentEditorProps,
+    "linesNotice" | "onUpdateClient" | "onCreateTax"
+  > = {
+    linesNotice,
     onUpdateClient: async (c) => {
       if (!c.id) throw new Error("This client hasn't been saved yet.");
       const res = await updateClient.mutateAsync({
@@ -1503,7 +1548,13 @@ export function estimateCopyEditorData(
 ): Partial<PaperDocumentData> {
   const raw = (est.rawJson ?? {}) as Raw;
   const copied = copiedDocumentFields(est, raw);
-  const lines = mapRawLinesToPaperLines({ lines: copyLines(raw.lines) });
+  // The editor's total needs the compound flag until the taxes load (it's not sent to the server).
+  const lines = mapRawLinesToPaperLines({
+    lines: copyLines(raw.lines, (l) => ({
+      ...copyLine(l),
+      compoundedTax: l.compoundedTax ?? l.compounded_tax,
+    })),
+  });
   const proposal =
     raw.documentType === "proposal" ||
     Boolean(raw.rich_proposal) ||
@@ -4411,7 +4462,8 @@ export function ProjectFormPage() {
   const canInviteClient = useCanRequest()("POST", "/api/clients/client/portal-invite");
   const currentUserId = useCurrentUser().id;
   // The project's services: Settings → Time Tracking's defaults until picked here.
-  const serviceOptions = useResourceList<GenericRow>("services").data ?? [];
+  const servicesQuery = useResourceList<GenericRow>("services");
+  const serviceOptions = servicesQuery.data ?? [];
   const defaultServiceIds = (useBusinessProfile().defaultProjectServiceIds ?? []).filter((id) =>
     serviceOptions.some((o) => String(o.sourceId) === id),
   );
@@ -4548,6 +4600,9 @@ export function ProjectFormPage() {
           legend="Services"
           hint="The services time on this project is logged to. With none selected, every service is offered."
           services={serviceOptions}
+          loading={servicesQuery.isPending}
+          loadError={servicesQuery.data ? undefined : servicesQuery.error}
+          onRetry={() => void servicesQuery.refetch()}
           value={serviceIds ?? defaultServiceIds}
           onChange={setServiceIds}
         />
@@ -4781,7 +4836,8 @@ export function ProjectEditPage() {
   const [clientAccess, setClientAccess] = useState(false);
   const [sendInvite, setSendInvite] = useState(true);
   const clientRetainer = useClientRetainer(f.client_id);
-  const serviceOptions = useResourceList<GenericRow>("services").data ?? [];
+  const servicesQuery = useResourceList<GenericRow>("services");
+  const serviceOptions = servicesQuery.data ?? [];
   // The project's services as loaded; sent only when changed.
   const [serviceIds, setServiceIds] = useState<string[]>([]);
   const [loadedServiceIds, setLoadedServiceIds] = useState<string[]>([]);
@@ -5061,6 +5117,9 @@ export function ProjectEditPage() {
           legend="Services"
           hint="The services time on this project is logged to. With none selected, every service is offered."
           services={serviceOptions}
+          loading={servicesQuery.isPending}
+          loadError={servicesQuery.data ? undefined : servicesQuery.error}
+          onRetry={() => void servicesQuery.refetch()}
           value={serviceIds}
           onChange={setServiceIds}
         />

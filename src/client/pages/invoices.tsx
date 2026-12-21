@@ -975,11 +975,7 @@ export function InvoicesPage() {
               <Calendar size={15} /> Retainers
             </button>
           </Dropdown>
-          <Link
-            to="/invoices/new"
-            className="btn primary"
-            style={{ fontWeight: 600, padding: "9px 18px" }}
-          >
+          <Link to="/invoices/new" className="btn primary">
             New Invoice
           </Link>
         </div>

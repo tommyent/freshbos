@@ -31,6 +31,7 @@ import {
   getRawSourceRecord,
   getResource,
   inTransaction,
+  isDraftInvoice,
   isTypedResource,
   listPageFromSql,
   listResources,
@@ -139,10 +140,25 @@ const READ_ONLY_ERROR = "This resource cannot be changed through the generic API
  */
 const KNOWN_GENERIC_RESOURCES = new Set(["auditLogs"]);
 
-function readableResource(db: DatabaseClient, resource: string): ResourceName {
+/**
+ * The address was checked before the op ran. This checks the record type the op is about to use, so
+ * no way of writing the address opens one the member's role doesn't cover.
+ */
+function assertResourceAllowed(
+  ctx: OpContext,
+  method: string,
+  resource: string,
+  sourceId?: string,
+): void {
+  const id = sourceId === undefined ? "" : `/${encodeURIComponent(sourceId)}`;
+  requirePermission(ctx, method, `/api/resources/${encodeURIComponent(resource)}${id}`);
+}
+
+function readableResource(ctx: OpContext, resource: string): ResourceName {
   if (BLOCKED_GENERIC_RESOURCES.has(resource)) throw new OpError(404, "Not available");
+  assertResourceAllowed(ctx, "GET", resource);
   if (!isTypedResource(resource) && !KNOWN_GENERIC_RESOURCES.has(resource)) {
-    const stored = db
+    const stored = ctx.db
       .select({ id: businessResources.id })
       .from(businessResources)
       .where(eq(businessResources.endpointId, resource))
@@ -168,9 +184,14 @@ function assertNotBusinessWide(ctx: OpContext, resource: string): void {
     throw new OpError(403, "These records cover every client, and your client access is limited");
 }
 
-function writableResource(resource: string): ResourceName {
+function writableResource(
+  ctx: OpContext,
+  method: "POST" | "PUT" | "DELETE",
+  { resource, sourceId }: { resource: string; sourceId?: string },
+): ResourceName {
   if (BLOCKED_GENERIC_RESOURCES.has(resource) || resource === "businesses")
     throw new OpError(405, READ_ONLY_ERROR);
+  assertResourceAllowed(ctx, method, resource, sourceId);
   return resource as ResourceName;
 }
 
@@ -217,7 +238,7 @@ export const list = defineOp({
   access: "session",
   input: ListResourcesInput,
   run: (ctx, { resource, q, ...opts }) => {
-    const name = readableResource(ctx.db, resource);
+    const name = readableResource(ctx, resource);
     assertNotBusinessWide(ctx, name);
     const { limit, offset, ...filters } = opts;
     // A page of the big lists is read in SQL (fast in large books). For a member who doesn't see
@@ -305,7 +326,7 @@ export const get = defineOp({
   input: ResourceRefInput,
   run: (ctx, { resource, sourceId }) => {
     const { db } = ctx;
-    const name = readableResource(db, resource);
+    const name = readableResource(ctx, resource);
     assertNotBusinessWide(ctx, name);
     const data = getResource(db, name, sourceId);
     if (!data) throw new OpError(404, "Not found");
@@ -334,7 +355,7 @@ export const history = defineOp({
   access: "session",
   input: ResourceRefInput,
   run: (ctx, { resource, sourceId }) => {
-    const name = readableResource(ctx.db, resource);
+    const name = readableResource(ctx, resource);
     assertNotBusinessWide(ctx, name);
     if (!isAuditedResource(name)) throw new OpError(404, "This record type has no change history");
     const existing = getResource(ctx.db, name, sourceId);
@@ -360,6 +381,18 @@ function manualAccountStatus(value: unknown, fallback: string): string {
   return status;
 }
 
+/**
+ * A bank account's balance from a request: null when none is given, which isn't a balance of zero.
+ * In the account's currency's decimals: a KWD balance keeps its fils (#460).
+ */
+function givenBalance(value: unknown, currencyCode: string | null): string | null {
+  const text = stringOrNull(value)?.trim();
+  if (!text) return null;
+  const balance = Number(text);
+  if (!Number.isFinite(balance)) throw new OpError(400, "balance must be a number");
+  return storedMoney(balance, currencyCode);
+}
+
 function createBankConnection(
   ctx: OpContext,
   body: Record<string, unknown>,
@@ -375,11 +408,7 @@ function createBankConnection(
   const currencyCode = (
     stringOrNull(body.currencyCode ?? body.currency_code) ?? defaultCurrency
   ).toUpperCase();
-  // In the account's currency's decimals: a KWD balance keeps its fils (#460).
-  const balance = storedMoney(
-    body.balance !== undefined ? Number(body.balance) || 0 : 0,
-    currencyCode,
-  );
+  const balance = givenBalance(body.balance, currencyCode);
   const status = manualAccountStatus(body.status, "manual");
   const ledgerAccount = body.accountSourceId ?? body.account_source_id;
   if (ledgerAccount) requirePermission(ctx, "POST", "/api/resources/journalEntryAccounts");
@@ -388,6 +417,7 @@ function createBankConnection(
     ledgerAccount,
     isCreditAccount(accountType),
   );
+  // No balance here: a zero in raw_json marks an account from before it could be unknown (bankConnectionRow).
   const rawJson = {
     source_id: sourceId,
     institution_name: institutionName,
@@ -395,7 +425,6 @@ function createBankConnection(
     account_mask: accountMask,
     account_type: accountType,
     currency_code: currencyCode,
-    balance,
     status,
   };
   const isNew = !ctx.db
@@ -548,7 +577,7 @@ export const create = defineOp({
     // is still saving, gets the first one's answer. Request ids live in the database object's memory
     // for 15 minutes, which covers double clicks and retries.
     const { [CLIENT_REQUEST_ID_KEY]: requestId, ...body } = input.body;
-    const resource = writableResource(input.resource);
+    const resource = writableResource(ctx, "POST", input);
     if (typeof requestId !== "string" || !requestId.trim())
       return createResource(ctx, { ...input, body });
     const recentCreates = recentCreatesOf(ctx.db);
@@ -715,7 +744,7 @@ function recordNewItems(ctx: OpContext, sourceIds: string[]) {
 }
 
 async function createResource(ctx: OpContext, input: z.infer<typeof CreateResourceInput>) {
-  const resource = writableResource(input.resource);
+  const resource = writableResource(ctx, "POST", input);
   const body = scopeWriteBody(ctx, resource, stripProtectedKeys(input.body));
   if (resource === "expenses") assertReceiptAllowed(ctx, body);
   const sendClientInvite = resource === "projects" && takeSendClientInvite(body, ctx);
@@ -832,7 +861,7 @@ export const update = defineOp({
     // Optimistic concurrency (src/shared/record-version.ts): an edit form sends the version it
     // loaded; a record that changed since is not overwritten.
     const { [EXPECTED_VERSION_KEY]: expected, ...body } = input.body;
-    const resource = writableResource(input.resource);
+    const resource = writableResource(ctx, "PUT", input);
     if (typeof expected === "string" && expected) {
       const current = getResource(ctx.db, resource, input.sourceId);
       if (current) {
@@ -855,7 +884,7 @@ function assertExpenseUnmatched(db: DatabaseClient, expenseSourceId: string, txS
 
 async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResourceInput>) {
   const { db } = ctx;
-  const resource = writableResource(input.resource);
+  const resource = writableResource(ctx, "PUT", input);
   const { sourceId } = input;
   const existing = getResource(db, resource, sourceId);
   if (!existing) throw new OpError(404, "Not found");
@@ -970,7 +999,7 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
         currencyCode,
         balance:
           body.balance !== undefined
-            ? storedMoney(Number(body.balance) || 0, currencyCode)
+            ? givenBalance(body.balance, currencyCode)
             : stringOrNull(existingRecord.balance),
         status,
         accountSourceId,
@@ -1211,7 +1240,7 @@ function setsDeleted(body: Record<string, unknown>): boolean {
 export const remove = defineOp({
   access: "session",
   input: ResourceRefInput,
-  run: (ctx, input) => removeResource(ctx, writableResource(input.resource), input.sourceId),
+  run: (ctx, input) => removeResource(ctx, writableResource(ctx, "DELETE", input), input.sourceId),
 });
 
 async function removeResource(
@@ -1369,6 +1398,8 @@ const RESTORE_ACTIONS = new Set(["restore", "undelete"]);
  * of a November credit can still be recorded or deleted once November is locked.
  */
 const LOCKED_PERIOD_ACTIONS = new Set(["mark_sent", "undelete", "restore"]);
+/** Actions that mark a draft invoice sent, which posts it; one sent already isn't changed by them. */
+const DRAFT_POSTING_ACTIONS = new Set(["send_by_email", "share_link"]);
 
 /** Actions that also write invoices, so they need the invoice permission as well as the URL's. */
 const ACTION_ALSO_NEEDS: Record<string, [method: string, path: string]> = {
@@ -1385,7 +1416,7 @@ export const action = defineOp({
   access: "session",
   input: ResourceActionInput,
   run: async (ctx, input) => {
-    const resource = writableResource(input.resource);
+    const resource = writableResource(ctx, "POST", input);
     if (!KNOWN_ACTIONS.has(input.action))
       throw new OpError(400, `Unknown action '${input.action}'`);
     if (!actionRunsOn(input.action, resource)) {
@@ -1563,7 +1594,12 @@ export const action = defineOp({
     }
     // Lock Date: actions that change a transaction in the locked period (sending a draft into the
     // books, bringing a deleted one back) are refused like an edit.
-    if (LOCKED_PERIOD_ACTIONS.has(input.action))
+    if (
+      LOCKED_PERIOD_ACTIONS.has(input.action) ||
+      (DRAFT_POSTING_ACTIONS.has(input.action) &&
+        resource === "invoices" &&
+        isDraftInvoice(existing as Parameters<typeof isDraftInvoice>[0]))
+    )
       assertTransactionUnlocked(ctx.db, resource, input.sourceId);
     // The document's attachments go with the email, like FreshBooks includes them with the PDF.
     // On by default whenever the PDF is attached; `includeAttachments: false` leaves them out.

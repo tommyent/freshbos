@@ -24,7 +24,7 @@ import { directoryClient } from "./directory/service";
 import type { DirectoryClient, DirectoryMethod } from "./directory/service";
 
 /** The directory, from the Worker. */
-function directory(): DirectoryClient {
+export function workerDirectory(): DirectoryClient {
   const namespace = (exports as unknown as { FreshbosDirectoryDO: DurableObjectNamespace })
     .FreshbosDirectoryDO;
   const stub = namespace.get(namespace.idFromName(DIRECTORY_DO_NAME)) as unknown as {
@@ -32,6 +32,7 @@ function directory(): DirectoryClient {
   };
   return directoryClient((method, args) => stub.invoke(method, args));
 }
+const directory = workerDirectory;
 
 /**
  * A business the signed-in person (browser session) belongs to, other than `exclude`: the one they

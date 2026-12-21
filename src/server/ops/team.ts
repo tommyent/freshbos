@@ -23,6 +23,7 @@ import {
   listTeamMembers,
   normalizeRoleName,
   parseRoleName,
+  resolveNextTeamMemberStatus,
   updateTeamMemberRecord,
 } from "../services/auth-service";
 import type { ResolvedPermissions, TeamMemberRecord } from "../services/auth-service";
@@ -46,6 +47,7 @@ import { pauseRecurringExpensesOf, stopRecurringExpensesOf } from "../recurring/
 import { deleteUserSubscriptions } from "../notifications/push";
 import { getBusinessProfile, readSettings } from "../settings-store";
 import { businessLinkParam } from "../business-context";
+import { requirePermission } from "./domain-shared";
 import { emailLinkBase, INACTIVE_STATUSES } from "./session";
 import {
   applyProfileRatesToProjects,
@@ -430,7 +432,8 @@ export const create = defineOp({
     }
     // Re-inviting a deleted member resets Client Access to the new invite's access (explicit value
     // or the team's current Default Client Access, capped at the inviter's scope) rather than
-    // carrying forward the deleted record's previous Client Access.
+    // carrying forward the deleted record's previous Client Access. The default is read again when
+    // they accept (pendingClientAccess), as on a new invite.
     const revivedClientAccess = deleted
       ? body.clientAccess !== undefined
         ? normalizeClientAccess(body.clientAccess)
@@ -457,7 +460,12 @@ export const create = defineOp({
               customPermissions: fields.customPermissions ?? fields.permissions ?? null,
               clientAccess: revivedClientAccess,
             },
-            { ceiling: ceilingFor(auth) },
+            {
+              ceiling: ceilingFor(auth),
+              ...(body.clientAccess === undefined
+                ? { pendingClientAccess: { cap: clientLimit } }
+                : {}),
+            },
           ),
         )
       : asBadRequest(() =>
@@ -617,6 +625,13 @@ export const update = defineOp({
     );
     assertValidRole(body.role);
     const member = findMember(ctx, sourceId);
+    // An update that sets the deleted state is a delete: same permission, guards and result as DELETE.
+    const next = asBadRequest(() => resolveNextTeamMemberStatus(member, body));
+    if (next.status === "Deleted" && member.status !== "Deleted") {
+      requirePermission(ctx, "DELETE", `/api/team-members/${encodeURIComponent(sourceId)}`);
+      const deleted = visibleMember(ctx, await deleteMember(ctx, sourceId));
+      return { ok: true as const, data: deleted, member: deleted };
+    }
     const denied = authorizeTeamMemberChange(ctx.db, auth.member, member, body);
     if (denied) throw new OpError(403, denied);
     // A login's sign-in email is the person's own: they change it in My Account (#729).
@@ -648,10 +663,9 @@ export const update = defineOp({
       await ctx.services.identity.cutAccess(updated.userSourceId);
       deleteUserSubscriptions(ctx.db, updated.userSourceId);
     }
-    // Deleted means gone from the team: their recurring expenses are deleted, like FreshBooks.
-    // Archiving can be undone, so it only pauses them (#315). A suspension keeps their schedule.
-    if (updated.status === "Deleted") stopMemberRecurringExpenses(ctx, updated);
-    else if (updated.status === "Archived" && member.status !== "Archived") {
+    // Archiving can be undone, so it only pauses their recurring expenses (#315); deleting removes
+    // them (deleteMember). A suspension keeps their schedule.
+    if (updated.status === "Archived" && member.status !== "Archived") {
       const paused = pauseRecurringExpensesOf(ctx, [updated.userSourceId]);
       if (paused.length) {
         ctx.services.recordEvent("recurring_expenses.member_archived", "team-api", {
@@ -765,25 +779,30 @@ export const remove = defineOp({
   access: "session",
   input: MemberIdInput,
   run: async (ctx, { sourceId }) => {
-    const auth = requireCapability(
-      ctx,
-      "canDeleteTeamMembers",
-      "You do not have permission to delete team members",
-    );
-    const member = findMember(ctx, sourceId);
-    const denied = authorizeTeamMemberChange(ctx.db, auth.member, member, {}, "delete");
-    if (denied) throw new OpError(403, denied);
-    const deleted = asBadRequest(() => deleteTeamMemberRecord(ctx.db, member.userSourceId));
-    await ctx.services.identity.removeMember(deleted.userSourceId);
-    deleteUserSubscriptions(ctx.db, deleted.userSourceId);
-    stopMemberRecurringExpenses(ctx, deleted);
-    ctx.services.recordEvent("team_members.delete", "team-api", {
-      userSourceId: auth.userSourceId,
-      memberSourceId: deleted.sourceId,
-      member: deleted.fullName || deleted.email,
-      email: deleted.email,
-      role: deleted.role,
-    });
+    await deleteMember(ctx, sourceId);
     return { ok: true as const };
   },
 });
+
+async function deleteMember(ctx: OpContext, sourceId: string): Promise<TeamMemberRecord> {
+  const auth = requireCapability(
+    ctx,
+    "canDeleteTeamMembers",
+    "You do not have permission to delete team members",
+  );
+  const member = findMember(ctx, sourceId);
+  const denied = authorizeTeamMemberChange(ctx.db, auth.member, member, {}, "delete");
+  if (denied) throw new OpError(403, denied);
+  const deleted = asBadRequest(() => deleteTeamMemberRecord(ctx.db, member.userSourceId));
+  await ctx.services.identity.removeMember(deleted.userSourceId);
+  deleteUserSubscriptions(ctx.db, deleted.userSourceId);
+  stopMemberRecurringExpenses(ctx, deleted);
+  ctx.services.recordEvent("team_members.delete", "team-api", {
+    userSourceId: auth.userSourceId,
+    memberSourceId: deleted.sourceId,
+    member: deleted.fullName || deleted.email,
+    email: deleted.email,
+    role: deleted.role,
+  });
+  return deleted;
+}

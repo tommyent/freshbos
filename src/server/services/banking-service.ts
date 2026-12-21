@@ -910,6 +910,7 @@ export function runExpenseCategorizer(
       .map((c) => [c.sourceId, c]),
   );
   let bankTransactionsCategorized = 0;
+  let createdExpensesCount = 0;
   // Transactions matched to a payment or marked as a transfer, owner's equity or loan never become expenses.
   const otherwiseMatched = nonExpenseMatchedTransactionIds(db);
   for (const tx of db.select().from(bankTransactions).all()) {
@@ -926,38 +927,33 @@ export function runExpenseCategorizer(
       amount: tx.amount,
       currencyCode: tx.currencyCode,
     });
-    bankTransactionsCategorized++;
-    if (dryRun) continue;
-
-    let matchedExpId = tx.matchedExpenseSourceId;
-    let hold: Record<string, unknown> | null = null;
-    // A transfer or card payment held back for review stays unmatched.
     const conn = tx.bankConnectionSourceId
       ? connectionsById.get(tx.bankConnectionSourceId)
       : undefined;
-    if (
-      !matchedExpId &&
+    // A transfer or card payment held back for review stays unmatched.
+    const canBecomeExpense =
+      !tx.matchedExpenseSourceId &&
       Number(tx.amount) > 0 &&
       !reviewReasonOf(tx.rawJson) &&
       !recordWasDeleted(tx.rawJson) &&
-      canAutoCreateExpense(db, tx.date)
-    ) {
-      // An expense entered by hand for the same spending: held with a Match suggestion (#301).
-      hold = duplicateHold(db, {
-        date: tx.date,
-        amount: Math.abs(Number(tx.amount)),
-        currencyCode: tx.currencyCode || conn?.currencyCode || defaults.baseCurrency,
-        merchant: tx.merchant || cleanMerchantDisplayName(tx.description),
-      });
-    }
-    if (
-      !hold &&
-      !matchedExpId &&
-      Number(tx.amount) > 0 &&
-      !reviewReasonOf(tx.rawJson) &&
-      !recordWasDeleted(tx.rawJson) &&
-      canAutoCreateExpense(db, tx.date)
-    ) {
+      canAutoCreateExpense(db, tx.date);
+    // An expense entered by hand for the same spending: held with a Match suggestion (#301).
+    const hold = canBecomeExpense
+      ? duplicateHold(db, {
+          date: tx.date,
+          amount: Math.abs(Number(tx.amount)),
+          currencyCode: tx.currencyCode || conn?.currencyCode || defaults.baseCurrency,
+          merchant: tx.merchant || cleanMerchantDisplayName(tx.description),
+        })
+      : null;
+    // One that stays held only counts when its category changes, or it would be counted on every run.
+    if (!predicted || canBecomeExpense || rawObj.predictedCategoryName !== pred.categoryName)
+      bankTransactionsCategorized++;
+    if (canBecomeExpense && !hold) createdExpensesCount++;
+    if (dryRun) continue;
+
+    let matchedExpId = tx.matchedExpenseSourceId;
+    if (canBecomeExpense && !hold) {
       matchedExpId = createExpenseFromBankTx(db, {
         txSourceId: tx.sourceId,
         date: tx.date || todayISO(defaults.timezone),
@@ -998,6 +994,8 @@ export function runExpenseCategorizer(
     categorizedCount,
     taxBackfilledCount,
     bankTransactionsCategorized,
+    /** Expenses made from those bank transactions (or that would be, in a dry run). */
+    createdExpensesCount,
     rulesCount: model.totalRules,
     sampleRules: model.sampleRules.slice(0, 15),
     categorizedItems: categorizedItems.slice(0, 50),
@@ -1688,7 +1686,11 @@ export function parseAndImportBankStatement(
       .set({
         lastSyncedAt: nowIso,
         ...(parsed.ledgerBalance !== null
-          ? { balance: storedMoney(parsed.ledgerBalance, parsed.currencyCode) }
+          ? {
+              balance: storedMoney(parsed.ledgerBalance, parsed.currencyCode),
+              // The one the account was added with is out of date (see bankConnectionRow).
+              rawJson: { ...(isRecord(conn.rawJson) ? conn.rawJson : {}), balance: undefined },
+            }
           : {}),
       })
       .where(eq(bankConnections.sourceId, connectionSourceId))
@@ -2343,7 +2345,7 @@ async function fetchAndImportSimpleFinAccounts(
     const currency = (
       acct.currency && /^[A-Za-z]{3}$/.test(acct.currency) ? acct.currency : defaults.baseCurrency
     ).toUpperCase();
-    const balance = storedMoney(acct.balance ?? 0, currency);
+    const balance = acct.balance == null ? null : storedMoney(acct.balance, currency);
     // SimpleFIN doesn't give the account's last digits (its id is not an account number).
     const mask = null;
     // Nor its type: it is guessed from the name once, and then kept, so that a type changed in
@@ -2989,7 +2991,8 @@ export async function exchangePlaidPublicToken(
     taken.add(connId);
     const acctName = plaidAccountName(acct);
     const currency = (acct.balances?.iso_currency_code || defaults.baseCurrency).toUpperCase();
-    const balance = storedMoney(acct.balances?.current ?? 0, currency);
+    const current = acct.balances?.current;
+    const balance = current == null ? null : storedMoney(current, currency);
     const prevRaw = isRecord(existing?.rawJson) ? existing.rawJson : {};
     const relinked = Boolean(existing && prevRaw.itemId && prevRaw.itemId !== itemId);
 

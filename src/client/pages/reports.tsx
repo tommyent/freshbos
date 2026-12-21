@@ -2363,19 +2363,9 @@ function ReportDetailView() {
               </button>
               <button
                 type="button"
+                className="btn primary"
                 onClick={handleApplySettings}
                 disabled={Boolean(draftError)}
-                style={{
-                  opacity: draftError ? 0.5 : 1,
-                  background: "var(--green)",
-                  color: "#ffffff",
-                  border: "1px solid #2e8f02",
-                  borderRadius: 5,
-                  padding: "8px 22px",
-                  fontSize: 14,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                }}
               >
                 Apply
               </button>

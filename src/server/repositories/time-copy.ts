@@ -16,6 +16,7 @@ import { timeEntries } from "../../db/schema";
 import { loadReportBusinessInfo } from "./business-info";
 import { createTypedResource, inTransaction } from "./resources";
 import type { ResourceActor } from "./resources";
+import { isEntryStart } from "./validation";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -88,7 +89,8 @@ export function copyPreviousWeek(db: DatabaseClient, opts: CopyWeekOptions): Cop
       }
       const raw = (te.rawJson ?? {}) as Record<string, unknown>;
       // Same local time of day, 7 days later (a UTC start moved 7 days can land on another day).
-      const started = localOf(te) || `${localDate(te)}T12:00:00`;
+      // An older entry's time of day may be one that can't be saved now: its copy starts at noon.
+      const started = isEntryStart(localOf(te)) ? localOf(te) : `${localDate(te)}T12:00:00`;
       created.push(
         createTypedResource(
           db,

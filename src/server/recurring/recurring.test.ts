@@ -7,6 +7,7 @@ import { configureEmailBinding } from "../services/email-service";
 import type { EmailBinding } from "../services/email-service";
 import { createTestApp } from "../test-utils";
 import {
+  addDays,
   addMonths,
   dueProfiles,
   fillDatePlaceholders,
@@ -439,4 +440,119 @@ describe("issuing recurring invoices", () => {
     expect(any(getResource(t.db, "creditNotes", cn.sourceId)).remainingAmount).toBe("0.00");
     expect(invoices()).toHaveLength(2);
   });
+});
+
+describe("more missed dates than one run makes", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const missed30 = addDays(today, -29 * 7);
+
+  it("emails one invoice, the most recent, once the schedule has caught up", async () => {
+    const { deps, template, invoices, sends } = setup({ email: true });
+    template({ frequency: "w", nextDate: missed30 });
+    const step = () => runRecurringStep({ ...deps, recordEvent: () => {} });
+    await step();
+    expect([invoices().length, sends.length]).toEqual([24, 0]);
+    await step();
+    expect([invoices().length, sends.length]).toEqual([30, 1]);
+    expect(invoices().find((i) => i.status !== "draft")?.createDate).toBe(today);
+  });
+
+  it("emails the last invoice of a template that ends with that run", async () => {
+    const { deps, template, invoices, sends } = setup({ email: true });
+    template({ frequency: "w", nextDate: missed30, totalOccurrences: 24 });
+    await runRecurringStep({ ...deps, recordEvent: () => {} });
+    expect([invoices().length, sends.length]).toEqual([24, 1]);
+  });
+});
+
+describe("a template changed while the schedule is emailing", () => {
+  const today = new Date().toISOString().slice(0, 10);
+
+  /** Holds the first email until `release()`; `begun` resolves when it is being sent. */
+  function holdFirstEmail() {
+    let release = () => {};
+    let begin = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const begun = new Promise<void>((r) => (begin = r));
+    let n = 0;
+    configureEmailBinding({
+      send: async () => {
+        if (++n === 1) {
+          begin();
+          await held;
+        }
+        return { messageId: `<m${n}@example.com>` };
+      },
+    });
+    return { begun, release: () => release() };
+  }
+
+  it("stays paused and keeps the edit", async () => {
+    const { t, deps, template, profile } = setup({ email: true });
+    const tpl = template({ nextDate: today });
+    const email = holdFirstEmail();
+    const run = runRecurringStep({ ...deps, recordEvent: () => {} });
+    await email.begun;
+    updateTypedResource(t.db, "recurringProfiles", tpl.sourceId, {
+      status: "paused",
+      unbilled: { time: true },
+    });
+    email.release();
+    await run;
+    expect(profile(tpl.sourceId)).toMatchObject({
+      status: "paused",
+      occurrences: 1,
+      nextDate: addMonths(today, 1),
+      rawJson: { unbilled: { time: true }, anchor_day: Number(today.slice(8)) },
+    });
+  });
+
+  it("keeps a next issue date set meanwhile", async () => {
+    const { t, deps, template, profile } = setup({ email: true });
+    const tpl = template({ nextDate: today });
+    const email = holdFirstEmail();
+    const run = runRecurringStep({ ...deps, recordEvent: () => {} });
+    await email.begun;
+    updateTypedResource(t.db, "recurringProfiles", tpl.sourceId, { nextDate: "2999-03-05" });
+    email.release();
+    await run;
+    expect(profile(tpl.sourceId)).toMatchObject({ occurrences: 1, nextDate: "2999-03-05" });
+    // It bills on the 5th from then on.
+    expect(any(profile(tpl.sourceId).rawJson).anchor_day).toBeUndefined();
+  });
+
+  it("isn't billed when it was paused before its turn", async () => {
+    const { t, deps, template, invoices, profile } = setup({ email: true });
+    template({ nextDate: today });
+    const waiting = template({ nextDate: today });
+    const email = holdFirstEmail();
+    const run = runRecurringStep({ ...deps, recordEvent: () => {} });
+    await email.begun;
+    updateTypedResource(t.db, "recurringProfiles", waiting.sourceId, { status: "paused" });
+    email.release();
+    await run;
+    expect(invoices()).toHaveLength(1);
+    expect(profile(waiting.sourceId)).toMatchObject({ status: "paused", nextDate: today });
+  });
+
+  it.each(["the schedule", "Generate Now"])(
+    "counts both invoices when %s is still emailing and the other one runs",
+    async (first) => {
+      const { deps, template, invoices, profile } = setup({ email: true });
+      const tpl = template({ nextDate: addDays(today, -1), totalOccurrences: 12 });
+      const schedule = () => runRecurringStep({ ...deps, recordEvent: () => {} });
+      const byHand = () => generateNow(deps, tpl.sourceId);
+      const email = holdFirstEmail();
+      const running = first === "the schedule" ? schedule() : byHand();
+      await email.begun;
+      await (first === "the schedule" ? byHand() : schedule());
+      email.release();
+      await running;
+      expect(invoices()).toHaveLength(2);
+      expect(profile(tpl.sourceId)).toMatchObject({
+        occurrences: 2,
+        nextDate: addMonths(addDays(today, -1), 1),
+      });
+    },
+  );
 });

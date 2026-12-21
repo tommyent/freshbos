@@ -690,7 +690,7 @@ export function WebhooksSettingsPage() {
           </p>
         ) : null}
         {secret ? <SecretBox secret={secret} onDone={() => setSecret(null)} /> : null}
-        {hooks.length === 0 && !adding ? (
+        {data && hooks.length === 0 && !adding ? (
           <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
             No webhooks yet.
           </p>

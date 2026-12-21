@@ -103,6 +103,8 @@ export type AppDeps = {
   directory: DirectoryClient;
   /** This business's Durable Object name, as the directory knows it (default "primary"). */
   businessDoName?: string;
+  /** stopPush (./notifications/push.ts) in another business, by its Durable Object's name. */
+  stopPushIn?: (doName: string, userSourceId: string, endpoint: string | null) => Promise<void>;
 };
 
 export type AppServices = AppDeps & {

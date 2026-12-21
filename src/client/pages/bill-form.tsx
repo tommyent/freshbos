@@ -313,6 +313,12 @@ export function useBillForm({
   // In the bill currency's minor units: fils for KWD and the other three-decimal currencies (#601).
   const scale = moneyScale(cur);
   const totals = billTotalsMinor(lines, taxes, cur);
+  // Until the taxes load, a named tax has no known rate: its amount is only known if typed.
+  const unknownTax = (name: string, typed: string) =>
+    !taxesQuery.data && Boolean(name) && !typed.trim();
+  const hasUnknownTax = lines.some(
+    (l) => unknownTax(l.taxName, l.taxAmount) || unknownTax(l.taxName2, l.taxAmount2),
+  );
   const major = (minor: number) => fromMinor(minor, scale);
   const zeroText = formatCurrencyMinor(0, cur);
 
@@ -330,8 +336,8 @@ export function useBillForm({
     () =>
       editing
         ? { taxName: "", taxName2: "" }
-        : vendorDefaultTaxes(selectedVendor, taxesQuery.isLoading ? undefined : taxes),
-    [editing, selectedVendor, taxes, taxesQuery.isLoading],
+        : vendorDefaultTaxes(selectedVendor, taxesQuery.data ? taxes : undefined),
+    [editing, selectedVendor, taxes, taxesQuery.data],
   );
 
   function pickVendor(name: string) {
@@ -346,7 +352,7 @@ export function useBillForm({
     );
     const vCur = rawOf(v).currency_code;
     if (typeof vCur === "string" && vCur) setCurrency(vCur);
-    const nextDefaults = vendorDefaultTaxes(v, taxesQuery.isLoading ? undefined : taxes);
+    const nextDefaults = vendorDefaultTaxes(v, taxesQuery.data ? taxes : undefined);
     const prevDefaults = lastVendorTaxesRef.current;
     if (
       nextDefaults.taxName !== prevDefaults.taxName ||
@@ -761,7 +767,13 @@ export function useBillForm({
                   className="input num"
                   aria-label={`Tax amount${n}`}
                   currency={cur}
-                  placeholder={autoTax[0] ? formatCurrencyMinor(autoTax[0], cur) : zeroText}
+                  placeholder={
+                    unknownTax(l.taxName, l.taxAmount)
+                      ? "—"
+                      : autoTax[0]
+                        ? formatCurrencyMinor(autoTax[0], cur)
+                        : zeroText
+                  }
                   value={l.taxAmount}
                   onValueChange={(_, text) => updateLine(l.key, { taxAmount: text })}
                 />
@@ -770,7 +782,13 @@ export function useBillForm({
                     className="input num"
                     aria-label={`Second tax amount${n}`}
                     currency={cur}
-                    placeholder={autoTax[1] ? formatCurrencyMinor(autoTax[1], cur) : zeroText}
+                    placeholder={
+                      unknownTax(l.taxName2, l.taxAmount2)
+                        ? "—"
+                        : autoTax[1]
+                          ? formatCurrencyMinor(autoTax[1], cur)
+                          : zeroText
+                    }
                     value={l.taxAmount2}
                     onValueChange={(_, text) => updateLine(l.key, { taxAmount2: text })}
                   />
@@ -801,9 +819,9 @@ export function useBillForm({
           <span>Subtotal</span>
           <strong>{money(major(totals.subtotal), cur)}</strong>
           <span>Tax</span>
-          <strong>{money(major(totals.tax), cur)}</strong>
+          <strong>{hasUnknownTax ? "—" : money(major(totals.tax), cur)}</strong>
           <span>Total</span>
-          <strong className="grand">{money(major(totals.total), cur)}</strong>
+          <strong className="grand">{hasUnknownTax ? "—" : money(major(totals.total), cur)}</strong>
           {paidCents > 0 ? (
             <>
               <span>Paid</span>
@@ -811,6 +829,13 @@ export function useBillForm({
             </>
           ) : null}
         </div>
+        {hasUnknownTax ? (
+          <div className="muted" role="status" style={{ fontSize: 12.5, textAlign: "right" }}>
+            {taxesQuery.isLoading
+              ? "Loading tax rates…"
+              : "Couldn't load the tax rates. Enter the tax amount, or save to calculate it."}
+          </div>
+        ) : null}
         {paidCents > 0 && totals.total < paidCents ? (
           <div className="notice" role="alert">
             The total can't be less than the {money(major(paidCents), cur)} already paid. Delete a

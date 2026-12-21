@@ -66,6 +66,8 @@ const ALWAYS_REACHABLE = new Set<string>([
   "auth.session",
   "auth.logout",
   "auth.login",
+  "auth.oidc.status",
+  "auth.oidc.start",
   "business.list",
 ]);
 
@@ -377,12 +379,17 @@ export async function readJson<T = unknown>(
   return parsed.data;
 }
 
-/** Checks `Authorization: Bearer <ADMIN_SEED_TOKEN>` in the route (for admin routes that don't need the DO). */
-export function requireAdminToken(request: Request): void {
+/**
+ * Checks `Authorization: Bearer <ADMIN_SEED_TOKEN>` in the route, before it reads the body. Null when
+ * it's right. A wrong token gets an admin op's own answer, which counts it: 401, or 429 after too
+ * many from one address (src/server/ops/execute.ts).
+ */
+export async function refuseWrongAdminToken(request: Request): Promise<Response | null> {
   const token = loadRuntimeConfig(env).adminSeedToken;
   if (!token) throw new ApiError(404, "Not found");
-  if (!safeEqual(request.headers.get("authorization") ?? "", `Bearer ${token}`))
-    throw new ApiError(401, "Unauthorized");
+  if (safeEqual(request.headers.get("authorization") ?? "", `Bearer ${token}`)) return null;
+  const result = await callOp(request, "admin.status");
+  return result.ok ? errorResponse(401, "Unauthorized") : opResponse(result);
 }
 
 // ---------------------------------------------------------------------------

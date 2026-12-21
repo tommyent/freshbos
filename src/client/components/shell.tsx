@@ -37,7 +37,7 @@ import {
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { APP_NAME, FEEDBACK_URL, REPO_URL } from "../../shared/app-info";
+import { APP_NAME, REPO_URL } from "../../shared/app-info";
 import { APP_COMMIT, APP_VERSION } from "../../shared/version";
 import { AccessReviewBanner } from "./AccessReviewBanner";
 import { UpdateBanner } from "./UpdateBanner";
@@ -63,8 +63,10 @@ import type { NotificationItem, NotificationsResponse } from "../lib/notificatio
 import { timezoneOptions } from "../lib/locale-options";
 import { MIN_PASSWORD_LENGTH, passwordProblem, useSession } from "../lib/session";
 import type { SessionHandle, SessionPermissions, SessionUser } from "../lib/session";
+import { isPublicPath } from "../lib/public-path";
 import { LoginScreen } from "../pages/login";
 import { OnboardingWizard } from "../pages/onboarding";
+import { FeedbackModal } from "./feedback-modal";
 import { DialogBox, ModalBackdrop } from "./form-bits";
 
 export type { SessionUser } from "../lib/session";
@@ -168,19 +170,6 @@ function canUse(permissions: SessionPermissions, moduleKey: string | undefined):
 function firstAllowedPath(permissions: SessionPermissions): string | null {
   const entry = PRIMARY_NAV.find((item) => canUse(permissions, item.moduleKey));
   return entry ? entry.to : null;
-}
-
-function isPublicPath(pathname: string): boolean {
-  return (
-    pathname === "/portal" ||
-    pathname.startsWith("/portal/") ||
-    pathname === "/recovery" ||
-    pathname.startsWith("/checkout/") ||
-    pathname.startsWith("/c/") ||
-    pathname.startsWith("/view/invoice/") ||
-    pathname.startsWith("/view/estimate/") ||
-    pathname.startsWith("/sign/")
-  );
 }
 
 /** Matches of each kind the search box asks the server for. */
@@ -313,6 +302,19 @@ function AuthenticatedShell({ session, user }: { session: SessionHandle; user: S
 
 function AuthenticatedApp({ session, user }: { session: SessionHandle; user: SessionUser }) {
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const feedbackReturnFocusRef = useRef<HTMLElement | null>(null);
+  const openFeedback = (returnFocusTo?: HTMLElement | null) => {
+    feedbackReturnFocusRef.current = returnFocusTo ?? null;
+    setFeedbackModalOpen(true);
+  };
+  useEffect(() => {
+    if (feedbackModalOpen) return;
+    const target = feedbackReturnFocusRef.current;
+    if (!target) return;
+    feedbackReturnFocusRef.current = null;
+    if (target.isConnected) target.focus();
+  }, [feedbackModalOpen]);
   // Route guard: every in-app route declares its permission module (route-tree staticData.module).
   // The server enforces access on the API too; this keeps users out of pages they can't use.
   const requiredModule = useMatches({
@@ -412,7 +414,12 @@ function AuthenticatedApp({ session, user }: { session: SessionHandle; user: Ses
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
-      <Sidebar session={session} permissions={permissions} inert={offCanvasNav && !navOpen} />
+      <Sidebar
+        session={session}
+        permissions={permissions}
+        inert={offCanvasNav && !navOpen}
+        onOpenFeedback={() => openFeedback()}
+      />
       {navOpen ? (
         <div className="sidebar-scrim" aria-hidden="true" onClick={() => setNavOpen(false)} />
       ) : null}
@@ -423,6 +430,7 @@ function AuthenticatedApp({ session, user }: { session: SessionHandle; user: Ses
           user={user}
           permissions={permissions}
           onOpenShortcuts={() => setShortcutsModalOpen(true)}
+          onOpenFeedback={(returnFocusTo) => openFeedback(returnFocusTo)}
           onOpenAccountProfile={() => setAccountProfileModalOpen(true)}
           onLogout={handleLogout}
         />
@@ -448,6 +456,8 @@ function AuthenticatedApp({ session, user }: { session: SessionHandle; user: Ses
       {shortcutsModalOpen ? (
         <ShortcutsModal permissions={permissions} onClose={() => setShortcutsModalOpen(false)} />
       ) : null}
+
+      {feedbackModalOpen ? <FeedbackModal onClose={() => setFeedbackModalOpen(false)} /> : null}
     </div>
   );
 }
@@ -512,10 +522,12 @@ function Sidebar({
   session,
   permissions,
   inert = false,
+  onOpenFeedback,
 }: {
   session: SessionHandle;
   permissions: SessionPermissions;
   inert?: boolean;
+  onOpenFeedback: () => void;
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const profile = useBusinessProfile();
@@ -548,14 +560,9 @@ function Sidebar({
       </nav>
 
       <div className="sidebar-footer">
-        <a
-          href={FEEDBACK_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="sidebar-feedback"
-        >
-          <MessageSquare size={14} /> Feedback
-        </a>
+        <button type="button" className="sidebar-feedback" onClick={onOpenFeedback}>
+          <MessageSquare size={14} aria-hidden="true" /> Feedback
+        </button>
         <span className="sidebar-brand" aria-label={`${APP_NAME} ${APP_VERSION}`}>
           <LogoMark size={22} />
           <span>{APP_NAME}</span>
@@ -958,6 +965,7 @@ function TopBar({
   user,
   permissions,
   onOpenShortcuts,
+  onOpenFeedback,
   onOpenAccountProfile,
   onLogout,
 }: {
@@ -966,12 +974,14 @@ function TopBar({
   user: SessionUser;
   permissions: SessionPermissions;
   onOpenShortcuts: () => void;
+  onOpenFeedback: (returnFocusTo: HTMLElement | null) => void;
   onOpenAccountProfile: () => void;
   onLogout: () => Promise<void>;
 }) {
   const [open, setOpen] = useState<"search" | "notifications" | "help" | "account" | null>(null);
   const [search, setSearch] = useState("");
   const searchButton = useRef<HTMLButtonElement>(null);
+  const helpButton = useRef<HTMLButtonElement>(null);
   const ref = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const toast = useToast();
@@ -1526,6 +1536,7 @@ function TopBar({
         <button
           type="button"
           className="icon-btn"
+          ref={helpButton}
           title="Help"
           aria-label="Help"
           aria-expanded={open === "help"}
@@ -1538,9 +1549,9 @@ function TopBar({
             <a href={DOCS_URL} target="_blank" rel="noopener noreferrer">
               <BookOpen size={16} /> Documentation
             </a>
-            <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">
-              <MessageSquare size={16} /> Send feedback / report a bug
-            </a>
+            <button type="button" onClick={() => onOpenFeedback(helpButton.current)}>
+              <MessageSquare size={16} aria-hidden="true" /> Send feedback / report a bug
+            </button>
             {canUse(permissions, "timeTracking") ? (
               <button type="button" onClick={() => openFloatingTimer()}>
                 <Timer size={16} /> Open timer
