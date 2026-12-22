@@ -110,8 +110,8 @@ test("Tab skips the links of a closed sidebar section", async ({ page }) => {
 
   await page.goto("/invoices");
   await sectionArrow(page, "Invoices").focus();
+  // At once, while the links are still sliding shut.
   await page.keyboard.press("Enter");
-  await expect(sidebarLink(page, "Retainers")).toBeHidden();
   await page.keyboard.press("Tab");
   await expect(sidebarLink(page, "Payments")).toBeFocused();
 });

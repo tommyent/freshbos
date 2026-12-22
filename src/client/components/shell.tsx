@@ -898,7 +898,8 @@ function NavGroup({
         ) : null}
       </div>
       {entry.children && hasChildren && (
-        <div className="nav-sub-slide">
+        // inert from the first moment: visibility only hides the links once they have slid shut.
+        <div className="nav-sub-slide" inert={!isExpanded}>
           <div className="nav-sub">
             {entry.children.map((c) => {
               const isChildCurrent = pathname === c.to || pathname.startsWith(`${c.to}/`);
