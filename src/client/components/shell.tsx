@@ -15,6 +15,7 @@ import {
   Bell,
   BookOpen,
   CheckCheck,
+  ChevronDown,
   ChevronRight,
   Clock,
   CreditCard,
@@ -859,10 +860,14 @@ function NavGroup({
   const selfActive =
     (pathname === entry.to || (entry.to !== "/" && pathname.startsWith(`${entry.to}/`))) &&
     !entry.notActiveUnder?.some((p) => pathname === p || pathname.startsWith(`${p}/`));
-  const [manualOpen, setManualOpen] = useState(false);
+  const inSection = selfActive || childActive;
+  // What the arrow last chose. Without a choice, a section is open while you are in it.
+  const [arrowOpen, setArrowOpen] = useState<boolean>();
+  // Only "open" outlasts coming in or leaving: going to a closed section's page opens it.
+  useEffect(() => setArrowOpen((open) => open || undefined), [inSection]);
 
   const hasChildren = Boolean(entry.children && entry.children.length > 0);
-  const isExpanded = hasChildren && (selfActive || childActive || manualOpen);
+  const isExpanded = hasChildren && (arrowOpen ?? inSection);
   const Icon = entry.icon;
 
   return (
@@ -874,7 +879,7 @@ function NavGroup({
           to={entry.to}
           activeOptions={{ exact: true }}
           aria-current={selfActive ? "page" : undefined}
-          className={`nav-item ${isUtility ? "nav-item--utility" : ""} ${selfActive || childActive ? "active" : ""}`}
+          className={`nav-item ${isUtility ? "nav-item--utility" : ""} ${inSection ? "active" : ""}`}
         >
           {Icon ? <Icon size={18} /> : null}
           <span>{label}</span>
@@ -886,28 +891,30 @@ function NavGroup({
             className="nav-chev-btn"
             aria-label={`${isExpanded ? "Collapse" : "Expand"} ${label}`}
             aria-expanded={isExpanded}
-            onClick={() => setManualOpen((v) => !v)}
+            onClick={() => setArrowOpen(!isExpanded)}
           >
-            <ChevronRight className={`chev ${isExpanded ? "open" : ""}`} size={15} />
+            <ChevronDown className={`chev ${isExpanded ? "open" : ""}`} size={15} />
           </button>
         ) : null}
       </div>
-      {entry.children && isExpanded && (
-        <div className="nav-sub">
-          {entry.children.map((c) => {
-            const isChildCurrent = pathname === c.to || pathname.startsWith(`${c.to}/`);
-            return (
-              <Link
-                key={c.to}
-                to={c.to}
-                activeOptions={{ exact: true }}
-                aria-current={isChildCurrent ? "page" : undefined}
-                className={`nav-item ${isChildCurrent ? "active" : ""}`}
-              >
-                {c.label}
-              </Link>
-            );
-          })}
+      {entry.children && hasChildren && (
+        <div className="nav-sub-slide">
+          <div className="nav-sub">
+            {entry.children.map((c) => {
+              const isChildCurrent = pathname === c.to || pathname.startsWith(`${c.to}/`);
+              return (
+                <Link
+                  key={c.to}
+                  to={c.to}
+                  activeOptions={{ exact: true }}
+                  aria-current={isChildCurrent ? "page" : undefined}
+                  className={`nav-item ${isChildCurrent ? "active" : ""}`}
+                >
+                  {c.label}
+                </Link>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

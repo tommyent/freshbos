@@ -9,8 +9,6 @@
   --sidebar-bg-2-dark: #07386b;
   --sidebar-hover-light: rgba(0, 44, 106, 0.38);
   --sidebar-hover-dark: rgba(5, 38, 74, 0.45);
-  --sidebar-open-light: rgba(0, 44, 106, 0.55);
-  --sidebar-open-dark: rgba(5, 38, 74, 0.6);
   --sidebar-active-light: #002c6a;
   --sidebar-active-dark: #05264a;
   --sidebar-border-light: transparent;
@@ -160,7 +158,6 @@
   --sidebar-bg: var(--sidebar-bg-light);
   --sidebar-bg-2: var(--sidebar-bg-2-light);
   --sidebar-hover: var(--sidebar-hover-light);
-  --sidebar-open: var(--sidebar-open-light);
   --sidebar-active: var(--sidebar-active-light);
   --sidebar-border: var(--sidebar-border-light);
 
@@ -261,7 +258,6 @@
     --sidebar-bg: var(--sidebar-bg-dark);
     --sidebar-bg-2: var(--sidebar-bg-2-dark);
     --sidebar-hover: var(--sidebar-hover-dark);
-    --sidebar-open: var(--sidebar-open-dark);
     --sidebar-active: var(--sidebar-active-dark);
     --sidebar-border: var(--sidebar-border-dark);
     --accent: var(--accent-dark);
@@ -354,7 +350,6 @@
     --sidebar-bg: light-dark(var(--sidebar-bg-light), var(--sidebar-bg-dark));
     --sidebar-bg-2: light-dark(var(--sidebar-bg-2-light), var(--sidebar-bg-2-dark));
     --sidebar-hover: light-dark(var(--sidebar-hover-light), var(--sidebar-hover-dark));
-    --sidebar-open: light-dark(var(--sidebar-open-light), var(--sidebar-open-dark));
     --sidebar-active: light-dark(var(--sidebar-active-light), var(--sidebar-active-dark));
     --sidebar-border: light-dark(var(--sidebar-border-light), var(--sidebar-border-dark));
     --accent: light-dark(var(--accent-light), var(--accent-dark));
@@ -665,17 +660,6 @@ a {
   flex: 1;
 }
 
-.nav-group {
-  border-radius: 6px;
-  transition: background 0.12s;
-}
-.nav-group.group-open {
-  background: var(--sidebar-open);
-}
-.nav-group.group-active {
-  background: var(--sidebar-active);
-}
-
 .nav-item {
   display: flex;
   align-items: center;
@@ -702,10 +686,6 @@ a {
   color: #fff;
   font-weight: 700;
 }
-.nav-group.group-active > .nav-item {
-  background: transparent;
-  font-weight: 700;
-}
 .nav-item svg {
   width: 18px;
   height: 18px;
@@ -715,21 +695,41 @@ a {
 }
 .nav-item .chev {
   margin-left: auto;
-  transition: transform 0.15s;
   opacity: 0.85;
   width: 15px;
   height: 15px;
 }
-.nav-item .chev.open {
-  transform: rotate(180deg);
-}
 
-/* Submenu inside expanded parent */
+/* A section's links slide open and shut. Shut, they can't be focused or read out. */
+.nav-sub-slide {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 0.2s ease,
+    visibility 0.2s;
+}
+.nav-group.group-open > .nav-sub-slide {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
 .nav-sub {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 2px 0 8px;
+  min-height: 0;
+  overflow-y: clip;
+}
+/* Margins, not padding on .nav-sub: padding would keep a shut section 10px tall. */
+.nav-sub .nav-item:first-child {
+  margin-top: 2px;
+}
+.nav-sub .nav-item:last-child {
+  margin-bottom: 8px;
+}
+/* Closer than elsewhere, or .nav-sub cuts off the top of the first link's ring. */
+.nav-sub .nav-item:focus-visible {
+  outline-offset: 0;
 }
 .nav-sub .nav-item {
   padding: 6px 12px 6px 34px;
@@ -928,7 +928,7 @@ a {
   width: 15px;
   height: 15px;
   opacity: 0.85;
-  transition: transform 0.15s;
+  transition: transform 0.2s ease;
 }
 .nav-chev-btn .chev.open {
   transform: rotate(180deg);
