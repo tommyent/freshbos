@@ -117,6 +117,23 @@ describe("sending credits", () => {
     expect((await act(id, "mark_sent")).status).toBe(409);
   });
 
+  it.each(["mark_sent", "send_by_email"])(
+    "keeps an imported draft out of locked books: %s",
+    async (action) => {
+      const id = await credit();
+      // Imports can carry a display_status of "created" alongside a v3_status of "draft".
+      t.db.update(creditNotes).set({ v3Status: "draft" }).where(eq(creditNotes.sourceId, id)).run();
+      await lockJanuary();
+      const before = income();
+      const res = await act(id, action);
+      expect({ status: res.status, mailed: mails.length, unchanged: income() === before }).toEqual({
+        status: 409,
+        mailed: 0,
+        unchanged: true,
+      });
+    },
+  );
+
   it("in a locked period, a credit in the books can be sent and a draft can't", async () => {
     const booked = await credit();
     const draft = await credit();

@@ -2115,11 +2115,12 @@ export const action = defineOp({
         (input.action === "resolve_duplicate" &&
           Boolean(body.archive ?? body.resolution === "archive"))) &&
       Number((existing as Record<string, unknown> | undefined)?.visibilityState ?? 0) === 1;
-    // A credit is in the books as soon as it's made, unless it's a draft: sending any other one
-    // changes nothing there.
+    // Imported credits can have a display status different from the ledger's v3Status.
+    const doc = existing as Parameters<typeof isDraftInvoice>[0];
     const postsDraft =
-      (resource === "invoices" || resource === "creditNotes") &&
-      isDraftInvoice(existing as Parameters<typeof isDraftInvoice>[0]);
+      (resource === "invoices" && isDraftInvoice(doc)) ||
+      (resource === "creditNotes" &&
+        (doc.v3Status?.toLowerCase() === "draft" || doc.status?.toLowerCase() === "draft"));
     const creditSent = resource === "creditNotes" && input.action === "mark_sent";
     if (
       (LOCKED_PERIOD_ACTIONS.has(input.action) && !(creditSent && !postsDraft)) ||
