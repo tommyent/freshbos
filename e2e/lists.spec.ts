@@ -30,6 +30,13 @@ test("changing a filter clears Select all, and unticking one row keeps the other
   await expect(page.locator(".pagination")).toContainText("of 20");
 
   await page.getByRole("checkbox", { name: "Select all rows on page" }).check();
+  // Select all matching sits before the menu and can push it past the right edge.
+  await page.setViewportSize({ width: 450, height: 800 });
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  const menu = page.getByRole("menu", { name: "Bulk Actions" });
+  await expect(menu).toBeVisible();
+  expect(await menu.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThanOrEqual(450);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Select all 20 matching" }).click();
   await expect(bulkCount(page)).toContainText("Selected: 20");
 

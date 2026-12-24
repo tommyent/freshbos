@@ -21,7 +21,14 @@ import {
   X,
 } from "lucide-react";
 import { DatePicker } from "../date-input";
-import { EmptyState, LoadError, Loading, StatusBadge, useMenuDismiss } from "../ui";
+import {
+  EmptyState,
+  keepMenuOnScreen,
+  LoadError,
+  Loading,
+  StatusBadge,
+  useMenuDismiss,
+} from "../ui";
 import { defaultCurrency, money } from "../../lib/format";
 import { useToast } from "../toast";
 import { useDebouncedValue } from "../../lib/use-debounced-value";
@@ -1641,6 +1648,12 @@ export function pinRestore<A extends { label: string }>(items: A[]): A[] {
   ];
 }
 
+// The count and Select all matching can push the trigger right up to the edge of the screen.
+function fitBulkMenu(menu: HTMLDivElement | null) {
+  if (menu && menu.getBoundingClientRect().right > document.documentElement.clientWidth)
+    keepMenuOnScreen(menu);
+}
+
 /**
  * A "More Actions" menu (WAI-ARIA menu button), on a row's hover pill or the bulk bar: the trigger
  * says whether it's open (aria-expanded), focus goes to the first item, arrow keys and Home / End
@@ -1685,6 +1698,7 @@ function MoreMenu({
           className="menu"
           role="menu"
           aria-label={label}
+          ref={menuStyle ? fitBulkMenu : undefined}
           style={{ right: 0, top: "calc(100% + 4px)", minWidth: 180, ...menuStyle }}
           onClick={onClose}
         >
