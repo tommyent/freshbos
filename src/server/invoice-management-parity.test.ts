@@ -88,7 +88,43 @@ describe("View Audit Log", () => {
     expect(all).toContain(`Invoice ${a.invoiceNumber}`);
     expect(all).toContain(`Invoice ${b.invoiceNumber}`);
     const onlyA = entities(`invoices:${a.sourceId}`);
+    // The page opens the report for All Time (1900 to 9999): the same changes, not an empty list.
+    const allTime = runReport(app.db, "audit-log", {
+      start: "1900-01-01",
+      end: "9999-12-31",
+      record: `invoices:${a.sourceId}`,
+    });
+    expect(allTime.rows).toHaveLength(onlyA.length);
     expect(onlyA.length).toBeGreaterThan(0);
     expect(onlyA.every((e) => e === `Invoice ${a.invoiceNumber}`)).toBe(true);
+  });
+});
+
+describe("View Audit Log for one expense", () => {
+  // The link opens the report for All Time (1900 to 9999), which must find what happened today.
+  it("lists its changes over All Time, and no other expense's", async () => {
+    const app = await setupOwner();
+    const ids: string[] = [];
+    for (const vendor of ["Paper Shop", "City Parking"]) {
+      const res = await app.request("POST", "/api/resources/expenses", {
+        vendor,
+        amount: 20,
+        date: "2026-03-01",
+        notes: "Bought",
+      });
+      expect(res.status, JSON.stringify(res.json)).toBe(201);
+      const id = String(res.json.data.sourceId);
+      ids.push(id);
+      const put = await app.request("PUT", `/api/expenses/${id}`, { notes: `Changed ${vendor}` });
+      expect(put.status, JSON.stringify(put.json)).toBe(200);
+    }
+    const res = await app.request(
+      "GET",
+      `/api/reports/audit-log?start=1900-01-01&end=9999-12-31&record=expenses:${ids[0]}`,
+    );
+    expect(res.status).toBe(200);
+    const text = JSON.stringify(res.json);
+    expect(text).toContain("Changed Paper Shop");
+    expect(text).not.toContain("Changed City Parking");
   });
 });

@@ -9989,7 +9989,8 @@ function shiftIsoDate(iso: string, days: number): string {
   const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return iso;
   d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
+  // The day after All Time's end is "+010000-01-01", which sorts before every other date.
+  return d.getUTCFullYear() > 9999 ? OPEN_END : d.toISOString().slice(0, 10);
 }
 
 function utcInstant(value: string): number | null {

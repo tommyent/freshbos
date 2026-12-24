@@ -297,6 +297,7 @@ test("expenses: View Audit Log shows the ticked expense's changes alone", async 
   await openMenu(page);
   await item(page, "View Audit Log").click();
   await expect(page).toHaveURL(new RegExp(`record=expenses(:|%3A)${ids[0]}`));
+  await expect(page.getByRole("heading", { name: "Audit Log" }).first()).toBeVisible();
   await expect(page.getByRole("main")).toContainText(`Changed ${vendors[0]}`);
   await expect(page.getByRole("main")).not.toContainText(vendors[1]);
 });
