@@ -263,7 +263,7 @@ describe("a refund on the client's statement", () => {
         generateClientStatementPdfBuffer(s.t.db, s.clientSourceId, { start: START, end })!,
       );
     const texts = pdf(d1).map((b) => b.text);
-    expect(texts.filter((x) => /^refunds$/i.test(x))).toEqual(["REFUNDS", "Refunds"]);
+    expect(texts.filter((x) => /^refunds$/i.test(x))).toEqual(["Refunds", "Refunds"]);
     expect(texts.filter((x) => x === "$30.00").length).toBeGreaterThanOrEqual(3);
     expect(pdf(d0).filter((b) => /^refunds$/i.test(b.text))).toEqual([]);
     for (const language of ["en", "de"]) {
