@@ -187,13 +187,21 @@ test("a manager can open rows without checkboxes for unavailable actions", async
     await p.goto(path);
     const row = p.locator("tbody tr").first();
     await expect(row).toBeVisible();
-    await expect(row.getByRole("checkbox")).toHaveCount(0);
+    // A manager can archive templates, but can't delete them.
+    await expect(row.getByRole("checkbox")).toHaveCount(path === "/recurring-templates" ? 1 : 0);
     await expect(row.getByTitle("Delete", { exact: true })).toHaveCount(0);
     await row.getByRole("button", { name: /^Open/ }).press("Enter");
     if (path === "/recurring-templates")
       await expect(p.getByRole("button", { name: "Save Recurring Template" })).toBeVisible();
     else await expect(p.getByRole("dialog")).toBeVisible();
   }
+
+  await p.goto("/recurring-templates");
+  await p.locator("tbody tr").first().getByRole("checkbox").check();
+  await p.getByRole("button", { name: "Bulk Actions" }).click();
+  await expect(p.getByRole("menuitem")).toHaveText(["Archive"]);
+  await p.getByRole("menuitem", { name: "Archive" }).click();
+  await expect(p.getByText("Archived 1 recurring template")).toBeVisible();
   await manager.context.close();
 });
 
