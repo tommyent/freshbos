@@ -8,7 +8,11 @@
  */
 
 export type DocumentFont = "sans" | "serif" | "classic" | "mono";
-export type DocumentTemplate = "modern" | "classic" | "simple";
+/**
+ * FreshBooks' three layouts. "band" is the one people see as Modern: "modern" was the old default,
+ * saved whether or not anyone chose it, so it stays readable as today's look (see documentTemplateFrom).
+ */
+export type DocumentTemplate = "simple" | "band" | "classic";
 
 export interface DocumentBrand {
   accentColor: string;
@@ -23,7 +27,7 @@ export const LEGACY_DEFAULT_ACCENT = "#1e293b";
 
 export const DEFAULT_DOCUMENT_BRAND: DocumentBrand = {
   accentColor: LEGACY_DEFAULT_ACCENT,
-  template: "modern",
+  template: "simple",
   font: "sans",
   showLogo: true,
   showTaxNumber: true,
@@ -48,9 +52,9 @@ export const DOCUMENT_TEMPLATE_OPTIONS: ReadonlyArray<{
   value: DocumentTemplate;
   label: string;
 }> = [
-  { value: "modern", label: "Modern" },
-  { value: "classic", label: "Classic" },
   { value: "simple", label: "Simple" },
+  { value: "band", label: "Modern" },
+  { value: "classic", label: "Classic" },
 ];
 
 /**
@@ -70,7 +74,6 @@ export const DOCUMENT_FONT_OPTIONS: ReadonlyArray<{
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const FONTS: readonly DocumentFont[] = ["sans", "serif", "classic", "mono"];
-const TEMPLATES: readonly DocumentTemplate[] = ["modern", "classic", "simple"];
 
 type Rec = Record<string, unknown>;
 const rec = (v: unknown): Rec =>
@@ -98,11 +101,18 @@ export function documentFontFrom(value: unknown): DocumentFont | null {
   return null;
 }
 
+/** A saved template. The old default, "modern", had Simple's layout: documents keep the look they had. */
 export function documentTemplateFrom(value: unknown): DocumentTemplate | null {
   const lower = String(value ?? "")
     .trim()
     .toLowerCase();
-  return (TEMPLATES as readonly string[]).includes(lower) ? (lower as DocumentTemplate) : null;
+  if (lower === "modern") return "simple";
+  return DOCUMENT_TEMPLATE_OPTIONS.find((o) => o.value === lower)?.value ?? null;
+}
+
+/** The template's name, as Settings and the editor show it. */
+export function documentTemplateLabel(template: DocumentTemplate): string {
+  return DOCUMENT_TEMPLATE_OPTIONS.find((o) => o.value === template)!.label;
 }
 
 /** Business defaults from the settings sections (as readSettings returns them). */
@@ -188,6 +198,16 @@ export function documentStyleForUpdate(
   return { ...next, ...style };
 }
 
+/** Text colour on a fill of the accent colour (Modern's band): white or near black, whichever reads better. */
+export function inkOnAccent(accent: string): "#ffffff" | "#111827" {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = Number.parseInt(accent.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  // Above this luminance, near black has the higher contrast (WCAG 2).
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.199 ? "#111827" : "#ffffff";
+}
+
 /** CSS font stack for a document font. */
 export function documentFontStack(font: DocumentFont | undefined): string {
   switch (font) {
@@ -228,3 +248,6 @@ export function taxLabel(name: string, percent?: number | null, number?: string 
     .join(" ");
   return inner ? `${name} (${inner})` : name;
 }
+
+/** The shape of Modern's banner picture, under the band: a page wide and this many times as wide as high. */
+export const BANNER_RATIO = 816 / 190;

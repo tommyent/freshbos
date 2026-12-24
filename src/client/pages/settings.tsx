@@ -55,18 +55,23 @@ import {
   paymentTermsLabel,
 } from "../../shared/invoice-terms";
 import { useToast } from "../components/toast";
-import { PaperDocumentSheet, companyFromProfile } from "../components/kit";
+import { PaperDocumentSheet, TemplateThumbnail, companyFromProfile } from "../components/kit";
 import { addDaysISO } from "./documents/locale";
+import { BrandImageBox, bannerJpeg } from "./settings/brand-image";
 import { BrandPreviewFrame } from "./settings/brand-preview";
 import { NotificationSettings } from "./notification-settings";
 import { APP_NAME } from "../../shared/app-info";
 import { MIN_PASSWORD_LENGTH } from "../../shared/password-policy";
 import { timeWeekStart } from "../../shared/time-entry-times";
 import {
+  DEFAULT_DOCUMENT_BRAND,
   DOCUMENT_ACCENT_SWATCHES,
   DOCUMENT_FONT_OPTIONS,
   DOCUMENT_HEX_COLOR_ERROR,
+  DOCUMENT_TEMPLATE_OPTIONS,
   documentFontFrom,
+  documentTemplateFrom,
+  documentTemplateLabel,
 } from "../../shared/document-style";
 import {
   browserTimeZone,
@@ -817,12 +822,15 @@ function useNormalizedSettings() {
         },
         brand: {
           accentColor: isValidHex(s(br.accentColor)) ? s(br.accentColor) : DEFAULT_ACCENT,
-          template: s(br.template, "Modern"),
+          template: documentTemplateFrom(br.template) ?? DEFAULT_DOCUMENT_BRAND.template,
           font: documentFontFrom(br.font) ?? documentFontFrom(br.themeFontName) ?? "sans",
           // The logo lives on the business (business.logoFileSourceId), which PDFs and the portal read.
           logoId: s(b.logoFileSourceId),
           logoUrl: s(b.logoFileSourceId)
             ? `/api/files/${encodeURIComponent(s(b.logoFileSourceId))}/content`
+            : "",
+          bannerUrl: s(b.bannerFileSourceId)
+            ? `/api/files/${encodeURIComponent(s(b.bannerFileSourceId))}/content`
             : "",
           showLogo: br.showLogo !== false,
         },
@@ -1032,7 +1040,7 @@ export function SettingsPage() {
         return [taxLabel, settings.business.baseCurrency].filter(Boolean).join(" · ");
       }
       case "brand":
-        return `${settings.brand.template} · ${settings.brand.accentColor}`;
+        return `${documentTemplateLabel(settings.brand.template)} · ${settings.brand.accentColor}`;
       case "emails":
         if (!settings.emails.configured) return "Email not configured";
         return settings.emails.provider === "smtp"
@@ -1434,11 +1442,10 @@ export function SettingsDetailPage() {
 
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
 
-  const logoInputRef = useRef<HTMLInputElement | null>(null);
-  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState<"logo" | "banner" | null>(null);
 
-  // Leaving a section with changes that aren't saved asks first (#539). The logo saves on its own.
-  const { logoId: _logoId, logoUrl: _logoUrl, ...unsavedForm } = form;
+  // Leaving a section with changes that aren't saved asks first (#539). The logo and banner save on their own.
+  const { logoId: _logoId, logoUrl: _logoUrl, bannerUrl: _bannerUrl, ...unsavedForm } = form;
   const unsaved = useUnsavedChanges(unsavedForm);
   useEffect(() => {
     if (!allSettings) return;
@@ -1690,24 +1697,55 @@ export function SettingsDetailPage() {
 
   /* ---- Logo Upload Handler ---- */
   // The logo is stored on the business settings right away (not with the Brand form's Save button).
-  const saveBusinessLogo = async (logoFileSourceId: string) => {
-    await sendJson("/api/settings/business", "PUT", { logoFileSourceId });
+  const saveBusinessImage = async (
+    body: { logoFileSourceId: string } | { bannerFileSourceId: string },
+  ) => {
+    await sendJson("/api/settings/business", "PUT", body);
     await qc.invalidateQueries({ queryKey: ["business-profile"] });
     await qc.invalidateQueries({ queryKey: ["settings"] });
   };
   const handleRemoveLogo = async () => {
     if (!window.confirm("Remove your logo from all documents?")) return;
     try {
-      await saveBusinessLogo("");
+      await saveBusinessImage({ logoFileSourceId: "" });
       setForm((f) => ({ ...f, logoId: "", logoUrl: "" }));
       toast("Logo removed", "success");
     } catch (e) {
       toast(`Couldn't remove logo: ${errMsg(e)}`, "error");
     }
   };
+  const handleRemoveBanner = async () => {
+    if (!window.confirm("Remove the banner picture from all documents?")) return;
+    try {
+      await saveBusinessImage({ bannerFileSourceId: "" });
+      setForm((f) => ({ ...f, bannerUrl: "" }));
+      toast("Banner removed", "success");
+    } catch (e) {
+      toast(`Couldn't remove banner: ${errMsg(e)}`, "error");
+    }
+  };
 
-  const handleLogoFileChange = async (file: File | null) => {
-    if (!file) return;
+  const uploadBusinessImage = async (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("entityType", "business");
+    const res = await fetch("/api/files/upload", {
+      method: "POST",
+      body: fd,
+      credentials: "same-origin",
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(err?.error || `Upload failed (${res.status})`);
+    }
+    // The response's data is the files row: use its sourceId (data.id is the numeric row id).
+    const uploaded = (await res.json()) as { data?: { sourceId?: string } };
+    const id = uploaded.data?.sourceId;
+    if (!id) throw new Error("Upload response had no file id");
+    return { id, url: tabUrl(`/api/files/${encodeURIComponent(id)}/content`) };
+  };
+
+  const handleLogoFileChange = async (file: File) => {
     if (!LOGO_TYPES.includes(file.type)) {
       toast("Logo must be a PNG, JPEG, GIF or WebP image", "error");
       return;
@@ -1716,37 +1754,29 @@ export function SettingsDetailPage() {
       toast("Logo must be smaller than 2 MB", "error");
       return;
     }
-    setUploadingLogo(true);
+    setUploadingImage("logo");
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("entityType", "business");
-      const res = await fetch("/api/files/upload", {
-        method: "POST",
-        body: fd,
-        credentials: "same-origin",
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(err?.error || `Upload failed (${res.status})`);
-      }
-      // The response's data is the files row: use its sourceId (data.id is the numeric row id).
-      const uploaded = (await res.json()) as { data?: { sourceId?: string } };
-      const id = uploaded.data?.sourceId;
-      if (!id) throw new Error("Upload response had no file id");
-      await saveBusinessLogo(id);
-      setForm((f) => ({
-        ...f,
-        logoId: id,
-        logoUrl: tabUrl(`/api/files/${encodeURIComponent(id)}/content`),
-        showLogo: true,
-      }));
+      const { id, url } = await uploadBusinessImage(file);
+      await saveBusinessImage({ logoFileSourceId: id });
+      setForm((f) => ({ ...f, logoId: id, logoUrl: url, showLogo: true }));
       toast(`Logo updated`, "success");
     } catch (e) {
       toast(`Couldn't upload logo: ${errMsg(e)}`, "error");
     } finally {
-      setUploadingLogo(false);
-      if (logoInputRef.current) logoInputRef.current.value = "";
+      setUploadingImage(null);
+    }
+  };
+  const handleBannerFileChange = async (file: File) => {
+    setUploadingImage("banner");
+    try {
+      const { id, url } = await uploadBusinessImage(await bannerJpeg(file));
+      await saveBusinessImage({ bannerFileSourceId: id });
+      setForm((f) => ({ ...f, bannerUrl: url }));
+      toast("Banner updated", "success");
+    } catch (e) {
+      toast(`Couldn't upload banner: ${errMsg(e)}`, "error");
+    } finally {
+      setUploadingImage(null);
     }
   };
 
@@ -2148,10 +2178,11 @@ export function SettingsDetailPage() {
       case "brand": {
         const rawAccent = str("accentColor");
         const accentColor = isValidHex(rawAccent) ? rawAccent : DEFAULT_ACCENT;
-        const template = str("template") || "Modern";
+        const template = documentTemplateFrom(form.template) ?? DEFAULT_DOCUMENT_BRAND.template;
         const fontChoice = documentFontFrom(form.font) ?? "sans";
         const showLogo = form.showLogo !== false;
         const logoUrl = str("logoUrl");
+        const bannerUrl = str("bannerUrl");
 
         const biz = allSettings?.business;
         const firstTax = taxes[0];
@@ -2159,79 +2190,16 @@ export function SettingsDetailPage() {
         return (
           <div className="settings-brand-layout">
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-              <div
-                style={{
-                  background: "var(--surface-subtle)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 8,
-                  padding: 16,
-                }}
+              <BrandImageBox
+                title="Company Logo"
+                name="Logo"
+                url={logoUrl}
+                hint="No logo yet. Upload a PNG, JPEG, GIF or WebP (max 2 MB)."
+                accept={LOGO_TYPES.join(",")}
+                uploading={uploadingImage === "logo"}
+                onFile={(file) => void handleLogoFileChange(file)}
+                onRemove={() => void handleRemoveLogo()}
               >
-                <div
-                  style={{ fontSize: 13, fontWeight: 700, color: "var(--text)", marginBottom: 10 }}
-                >
-                  Company Logo
-                </div>
-                <div
-                  style={{
-                    background: "var(--surface)",
-                    border: "1px dashed var(--border-strong)",
-                    borderRadius: 8,
-                    padding: 16,
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    gap: 12,
-                  }}
-                >
-                  {logoUrl ? (
-                    <img
-                      src={logoUrl}
-                      alt="Company logo"
-                      style={{ maxHeight: 72, maxWidth: 180, objectFit: "contain" }}
-                    />
-                  ) : (
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        color: "var(--text-faint)",
-                        padding: "16px 0",
-                        textAlign: "center",
-                      }}
-                    >
-                      No logo yet. Upload a PNG, JPEG, GIF or WebP (max 2 MB).
-                    </div>
-                  )}
-                  <input
-                    ref={logoInputRef}
-                    type="file"
-                    accept={LOGO_TYPES.join(",")}
-                    style={{ display: "none" }}
-                    onChange={(e) => handleLogoFileChange(e.target.files?.[0] ?? null)}
-                  />
-                  <div
-                    style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}
-                  >
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={uploadingLogo}
-                      onClick={() => logoInputRef.current?.click()}
-                    >
-                      <Upload size={13} />{" "}
-                      {uploadingLogo ? "Uploading…" : logoUrl ? "Replace Logo" : "Upload Logo"}
-                    </button>
-                    {logoUrl ? (
-                      <button
-                        type="button"
-                        className="btn sm"
-                        onClick={() => void handleRemoveLogo()}
-                      >
-                        Remove logo
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
                 <div
                   style={{
                     marginTop: 12,
@@ -2249,7 +2217,7 @@ export function SettingsDetailPage() {
                     ariaLabel="Show Logo on Documents"
                   />
                 </div>
-              </div>
+              </BrandImageBox>
 
               <div>
                 <div
@@ -2258,14 +2226,14 @@ export function SettingsDetailPage() {
                   Template Style
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
-                  {(["Modern", "Classic", "Simple"] as const).map((tpl) => {
-                    const active = template === tpl;
+                  {DOCUMENT_TEMPLATE_OPTIONS.map((tpl) => {
+                    const active = template === tpl.value;
                     return (
                       <button
-                        key={tpl}
+                        key={tpl.value}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => set("template")(tpl)}
+                        onClick={() => set("template")(tpl.value)}
                         style={{
                           padding: "10px 8px",
                           borderRadius: 6,
@@ -2281,26 +2249,26 @@ export function SettingsDetailPage() {
                           gap: 6,
                         }}
                       >
-                        <div
-                          style={{
-                            width: "100%",
-                            height: 28,
-                            borderRadius: 3,
-                            background: "var(--surface-muted)",
-                            borderTop:
-                              tpl === "Modern"
-                                ? `5px solid ${accentColor}`
-                                : tpl === "Classic"
-                                  ? `2px solid ${accentColor}`
-                                  : "1px solid var(--border-strong)",
-                          }}
-                        />
-                        {tpl}
+                        <TemplateThumbnail template={tpl.value} accentColor={accentColor} />
+                        {tpl.label}
                       </button>
                     );
                   })}
                 </div>
               </div>
+
+              {template === "band" ? (
+                <BrandImageBox
+                  title="Banner Picture"
+                  name="Banner"
+                  url={bannerUrl}
+                  hint="Optional. A wide picture under the color band; its middle is used. Modern shows your business name in the band instead of your logo."
+                  accept="image/*"
+                  uploading={uploadingImage === "banner"}
+                  onFile={(file) => void handleBannerFileChange(file)}
+                  onRemove={() => void handleRemoveBanner()}
+                />
+              ) : null}
 
               <div>
                 <div
@@ -2412,7 +2380,7 @@ export function SettingsDetailPage() {
                   justifyContent: "space-between",
                 }}
               >
-                <span>Preview with sample data ({template})</span>
+                <span>Preview with sample data ({documentTemplateLabel(template)})</span>
                 <span style={{ fontFamily: "monospace" }}>{accentColor}</span>
               </div>
 
@@ -2425,14 +2393,14 @@ export function SettingsDetailPage() {
                     dueDate: addDaysISO(today, 30),
                     currencyCode: biz?.baseCurrency || undefined,
                     accentColor,
-                    templateStyle:
-                      (template.toLowerCase() as "modern" | "classic" | "simple") || "modern",
+                    templateStyle: template,
                     fontFamily: fontChoice,
                     styleOverride: true,
                     company: {
                       ...companyFromProfile(business),
                       name: biz?.name || "Your Business Name",
                       logoUrl: showLogo ? logoUrl : "",
+                      bannerUrl,
                     },
                     client: {
                       organization: "Example Client Inc.",

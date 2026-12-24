@@ -136,6 +136,7 @@ export function businessToCompany(b: unknown): PaperCompanyInfo {
     country: countryDisplayName(str(r.country), locale || undefined),
     taxNumber: str(r.taxNumber) || undefined,
     logoUrl: str(r.logoUrl) || undefined,
+    bannerUrl: str(r.bannerUrl) || undefined,
   };
 }
 

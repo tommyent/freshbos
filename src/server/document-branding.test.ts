@@ -353,6 +353,41 @@ describe("Brand Appearance on documents", () => {
     );
   });
 
+  it("puts the banner under Modern's band everywhere, and nowhere in the other templates", async () => {
+    await setup();
+    await t!.storage.put("uploads/banner", await tinyPng(), "image/png");
+    t!.db
+      .insert(files)
+      .values({
+        sourceId: "banner-1",
+        originalFilename: "banner.png",
+        localPath: "uploads/banner",
+        mediaType: "image/png",
+        storageStatus: "stored",
+        rawJson: {},
+      })
+      .run();
+    const save = (bannerFileSourceId: string) =>
+      t!.request("PUT", "/api/settings/business", { bannerFileSourceId });
+    expect((await save("banner-1")).status).toBe(200);
+    expect(await pdfText()).not.toContain("/Subtype /Image");
+    expect(await htmlView()).not.toContain("<img");
+
+    await t!.request("PUT", "/api/settings/brand", { template: "band" });
+    expect(await pdfText()).toContain("/Width 2 /Height 1");
+    expect(await htmlView()).toContain('<img class="banner" src="/api/files/banner-1/content"');
+    const { bannerUrl } = (await portal()).business;
+    expect(bannerUrl).toBe("/api/public/logo?image=banner");
+    const served = await t!.app.request(`https://books.example.com${bannerUrl}`);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    // There is no logo: asking for it doesn't give the banner.
+    expect((await t!.app.request("https://books.example.com/api/public/logo")).status).toBe(404);
+
+    await save("");
+    expect(await pdfText()).not.toContain("/Subtype /Image");
+    expect((await portal()).business.bannerUrl).toBe("");
+  });
+
   it("downscales a large PNG or JPEG logo once for PDFs and keeps the copy in R2 (#536)", async () => {
     // Noise doesn't compress, so these are about the size of a careless 1 MB logo upload.
     const noise = (width: number, height: number, channels: number) => {

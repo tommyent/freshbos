@@ -39,7 +39,7 @@ import { assertVisible, canSeeClient, clientFilterOf, scopeOf } from "./record-s
 import { statementPeriodProblem } from "../../shared/client-statement";
 import { getBusinessProfile } from "../settings-store";
 import { usesQuotes } from "../../shared/document-i18n";
-import { loadDocumentLogo } from "../services/document-assets";
+import { loadDocumentImages } from "../services/document-assets";
 import { loadProposalImages } from "../services/proposal-images";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
@@ -432,8 +432,8 @@ export const invoiceDocument = defineOp({
     const { db, storage } = ctx;
     assertDocumentClientVisible(ctx, "invoice", sourceId);
     if (binary) {
-      const logo = await loadDocumentLogo(db, storage);
-      const pdf = await pdfWithFonts(() => generateInvoicePdfBuffer(db, sourceId, { logo }));
+      const images = await loadDocumentImages(db, storage);
+      const pdf = await pdfWithFonts(() => generateInvoicePdfBuffer(db, sourceId, images));
       if (!pdf) throw new OpError(404, "Invoice not found");
       const inv =
         db.select().from(invoices).where(eq(invoices.sourceId, sourceId)).get() ??
@@ -478,7 +478,7 @@ export const estimateDocument = defineOp({
         db.select().from(estimates).where(eq(estimates.sourceId, sourceId)).get() ??
         db.select().from(estimates).where(eq(estimates.estimateNumber, sourceId)).get();
       const options = {
-        logo: await loadDocumentLogo(db, storage),
+        ...(await loadDocumentImages(db, storage)),
         proposalImages: est ? await loadProposalImages(db, storage, est.sourceId) : null,
       };
       const pdf = await pdfWithFonts(() => generateEstimatePdfBuffer(db, sourceId, options));
@@ -544,9 +544,9 @@ export const clientStatement = defineOp({
       return { kind: "json", data: { ...main, otherCurrencies, currencies } };
     }
     if (binary) {
-      const logo = await loadDocumentLogo(db, storage);
+      const images = await loadDocumentImages(db, storage);
       const pdf = await pdfWithFonts(() =>
-        generateClientStatementPdfBuffer(db, sourceId, opts, { logo }),
+        generateClientStatementPdfBuffer(db, sourceId, opts, images),
       );
       if (!pdf) throw new OpError(404, "Client not found");
       return { kind: "pdf", bytes: toBytes(pdf), filename: `Statement-${sourceId}.pdf` };

@@ -625,12 +625,15 @@ export const updateSection = defineOp({
         };
       }
     }
-    // The logo is served to anyone (/api/public/logo): only a file the member may open can be it.
+    // The logo and the banner are served to anyone (/api/public/logo): only a file the member may
+    // open can be one.
     if (section === "business" && !Array.isArray(body)) {
-      const logoId = typeof body.logoFileSourceId === "string" ? body.logoFileSourceId.trim() : "";
-      const current = (readSettings(ctx.db) as Record<string, any>).business?.logoFileSourceId;
-      if (logoId && logoId !== (typeof current === "string" ? current.trim() : ""))
-        assertFileAllowed(ctx, logoId, "read");
+      const current = (readSettings(ctx.db) as Record<string, any>).business;
+      for (const key of ["logoFileSourceId", "bannerFileSourceId"] as const) {
+        const fileId = typeof body[key] === "string" ? body[key].trim() : "";
+        if (fileId && fileId !== (typeof current?.[key] === "string" ? current[key].trim() : ""))
+          assertFileAllowed(ctx, fileId, "read");
+      }
     }
     // The AI provider is sent uncategorized expenses and unmatched bank charges, so changing it
     // takes full Expenses and Banking access.

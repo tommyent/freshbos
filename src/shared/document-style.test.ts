@@ -5,6 +5,8 @@ import {
   documentFontFrom,
   documentFontStack,
   documentStyleForUpdate,
+  documentTemplateFrom,
+  inkOnAccent,
   resolveDocumentStyle,
 } from "./document-style";
 
@@ -63,7 +65,7 @@ describe("documentStyleForUpdate", () => {
     const brand = {
       accentColor: "#e11d48",
       font: "mono" as const,
-      template: "modern" as const,
+      template: "simple" as const,
       showLogo: true,
       showTaxNumber: true,
     };
@@ -90,5 +92,20 @@ describe("documentStyleForUpdate", () => {
       templateStyle: "simple",
       styleOverride: true,
     });
+  });
+});
+
+describe("templates", () => {
+  it("keeps the look of documents saved as Modern before the layouts existed", () => {
+    expect(documentTemplateFrom("Modern")).toBe("simple");
+    expect(documentBrandFrom({ brand: { template: "Modern" } }).template).toBe("simple");
+    expect(documentTemplateFrom("band")).toBe("band");
+    expect(documentTemplateFrom("x")).toBeNull();
+  });
+
+  it("writes on the band in the color that reads better", () => {
+    expect(inkOnAccent("#1e293b")).toBe("#ffffff");
+    expect(inkOnAccent("#0075dd")).toBe("#ffffff");
+    expect(inkOnAccent("#ffd54a")).toBe("#111827");
   });
 });

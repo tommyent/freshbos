@@ -21,6 +21,7 @@ import {
   DOCUMENT_HEX_COLOR_ERROR,
   DOCUMENT_TEMPLATE_OPTIONS,
   documentFontStack,
+  inkOnAccent,
   resolveDocumentStyle,
 } from "../../../shared/document-style";
 import type { DocumentBrand, DocumentFont, DocumentTemplate } from "../../../shared/document-style";
@@ -192,6 +193,8 @@ export interface PaperCompanyInfo {
   country: string;
   taxNumber?: string;
   logoUrl?: string;
+  /** The picture under the band in the Modern template. */
+  bannerUrl?: string;
 }
 
 export interface PaperDocumentData {
@@ -232,7 +235,7 @@ export interface PaperDocumentData {
   acceptedBy?: string;
   accentColor?: string;
   fontFamily?: DocumentFont;
-  templateStyle?: "modern" | "classic" | "simple";
+  templateStyle?: DocumentTemplate;
   /** The style above was chosen for this document (or already resolved, e.g. by the portal API): don't apply the brand defaults. */
   styleOverride?: boolean;
   onlinePaymentsEnabled?: boolean;
@@ -293,6 +296,7 @@ export function companyFromProfile(
     // Settings → Tax → Show Tax Number and Settings → Brand → Show Logo.
     taxNumber: brand.showTaxNumber ? p?.taxNumber || undefined : undefined,
     logoUrl: brand.showLogo ? p?.logoUrl || undefined : undefined,
+    bannerUrl: p?.bannerUrl || undefined,
   };
 }
 
@@ -374,6 +378,99 @@ export function CompanyLogo({
     >
       {name}
     </div>
+  );
+}
+
+/**
+ * The top of the sheet: the logo and the sender block, or Modern's band with the name and contact
+ * details on the left and the address on the right, above the banner picture if there is one.
+ */
+function PaperTop({
+  company,
+  template,
+  onEdit,
+}: {
+  company: PaperCompanyInfo;
+  template: DocumentTemplate;
+  onEdit?: () => void;
+}) {
+  if (template !== "band") {
+    return (
+      <div className="ui-paper-top">
+        <CompanyLogo logoUrl={company.logoUrl} name={company.name} />
+        <CompanySender company={company} onEdit={onEdit} />
+      </div>
+    );
+  }
+  const { name, phone, email, bannerUrl, ...address } = company;
+  return (
+    <>
+      <div className="ui-paper-top">
+        <div className="ui-paper-band-name">
+          <strong>{name}</strong>
+          {phone ? <div>{phone}</div> : null}
+          {email ? <div>{email}</div> : null}
+        </div>
+        <CompanySender company={{ ...address, name: "" }} onEdit={onEdit} />
+      </div>
+      {bannerUrl ? (
+        <img
+          key={bannerUrl}
+          className="ui-paper-banner"
+          src={bannerUrl}
+          alt=""
+          onError={(e) => {
+            e.currentTarget.style.display = "none";
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** A small drawing of a template's layout, for the pickers in Settings and the editor. */
+export function TemplateThumbnail({
+  template,
+  accentColor,
+}: {
+  template: DocumentTemplate;
+  accentColor: string;
+}) {
+  const line = (x: number, y: number, width: number, fill = "#cbd5e1") => (
+    <rect key={`${x}-${y}`} x={x} y={y} width={width} height={2} rx={1} fill={fill} />
+  );
+  return (
+    <svg viewBox="0 0 80 56" aria-hidden="true" className="ui-paper-thumb">
+      <rect width={80} height={56} fill="#ffffff" />
+      {template === "band" ? (
+        <>
+          <rect width={80} height={15} fill={accentColor} />
+          {[line(6, 6, 20, inkOnAccent(accentColor)), line(58, 6, 16, inkOnAccent(accentColor))]}
+          {[line(6, 23, 44), line(6, 30, 44), line(6, 37, 44), line(30, 46, 20, accentColor)]}
+          <path d="M55 20v32" stroke="#94a3b8" strokeWidth={0.8} strokeDasharray="1 2" />
+          {[line(60, 23, 14, accentColor), line(64, 30, 10), line(62, 37, 12), line(64, 44, 10)]}
+        </>
+      ) : (
+        <>
+          <rect
+            x={template === "classic" ? 60 : 6}
+            y={5}
+            width={14}
+            height={8}
+            rx={1}
+            fill={accentColor}
+          />
+          {template === "classic"
+            ? [line(6, 5, 18), line(6, 9, 14), line(6, 18, 18), line(6, 22, 14)]
+            : [line(58, 5, 16), line(62, 9, 12), line(6, 19, 14), line(27, 19, 10)]}
+          {template === "classic"
+            ? [line(48, 18, 26), line(48, 22, 26)]
+            : [line(43, 19, 10), line(60, 19, 14, accentColor)]}
+          <rect x={6} y={28} width={68} height={1.6} fill={accentColor} />
+          {[line(6, 34, 68), line(6, 40, 68), line(48, 48, 26, accentColor)]}
+        </>
+      )}
+    </svg>
   );
 }
 
@@ -699,435 +796,450 @@ export function PaperDocumentSheet({
     <div className={className}>
       {statusBanner ? <div style={{ marginBottom: 14, maxWidth: 860 }}>{statusBanner}</div> : null}
       <div
-        className={`ui-paper-sheet ui-paper-tpl-${style.templateStyle}`}
+        className={`ui-paper-sheet ui-paper-tpl-${style.templateStyle}${type === "statement" ? " is-wide" : ""}`}
         style={
           {
             "--paper-accent": accentColor,
+            "--paper-on-accent": inkOnAccent(accentColor),
             fontFamily: fontStack,
           } as React.CSSProperties
         }
       >
-        {/* Top Row: company logo on the left, sender address on the right */}
-        <div className="ui-paper-top">
-          <CompanyLogo logoUrl={company.logoUrl} name={company.name} />
-          <CompanySender company={company} />
-        </div>
+        {/* The templates (documents.css) place these three: the top, the details and the body. */}
+        <div className="ui-paper-page">
+          <PaperTop company={company} template={style.templateStyle} />
 
-        {/* Metadata Grid: Billed To | Date of Issue / Due Date | Invoice Number / PO Number | Big Amount Due */}
-        <div className="ui-paper-meta-grid">
-          <div>
-            <div className="ui-paper-label">{labels.billedTo}</div>
-            {client ? (
-              <div className="ui-paper-value" style={{ lineHeight: 1.5 }}>
-                <div style={{ fontWeight: 600 }}>
-                  {client.organization || client.contactName || t("client")}
-                </div>
-                {client.organization && client.contactName ? <div>{client.contactName}</div> : null}
-                {addressLines(client, documentLocale?.locale).map((line, i) => (
-                  <div key={i}>{line}</div>
-                ))}
-                {client.vatNumber ? (
-                  <div>
-                    {client.vatName || "VAT"}: {client.vatNumber}
+          {/* Metadata Grid: Billed To | Date of Issue / Due Date | Invoice Number / PO Number | Big Amount Due */}
+          <div className="ui-paper-meta-grid">
+            <div>
+              <div className="ui-paper-label">{labels.billedTo}</div>
+              {client ? (
+                <div className="ui-paper-value" style={{ lineHeight: 1.5 }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {client.organization || client.contactName || t("client")}
                   </div>
-                ) : null}
-                {client.phone ? <div>{client.phone}</div> : null}
-                {client.email ? (
-                  <div style={{ color: "#64748b", fontSize: 12.5 }}>{client.email}</div>
-                ) : null}
-              </div>
-            ) : (
-              <div className="ui-paper-value" style={{ color: "var(--text-faint)" }}>
-                {t("noClient")}
-              </div>
-            )}
-          </div>
+                  {client.organization && client.contactName ? (
+                    <div>{client.contactName}</div>
+                  ) : null}
+                  {addressLines(client, documentLocale?.locale).map((line, i) => (
+                    <div key={i}>{line}</div>
+                  ))}
+                  {client.vatNumber ? (
+                    <div>
+                      {client.vatName || "VAT"}: {client.vatNumber}
+                    </div>
+                  ) : null}
+                  {client.phone ? <div>{client.phone}</div> : null}
+                  {client.email ? (
+                    <div style={{ color: "#64748b", fontSize: 12.5 }}>{client.email}</div>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="ui-paper-value" style={{ color: "var(--text-faint)" }}>
+                  {t("noClient")}
+                </div>
+              )}
+            </div>
 
-          <div>
             <div>
-              <div className="ui-paper-label">{labels.dateLabel}</div>
-              <div className="ui-paper-value">{fmtDate(data.issueDate)}</div>
+              <div className="ui-paper-field">
+                <div className="ui-paper-label">{labels.dateLabel}</div>
+                <div className="ui-paper-value">{fmtDate(data.issueDate)}</div>
+              </div>
+              {data.dueDate ? (
+                <div className="ui-paper-field">
+                  <div className="ui-paper-label">{labels.dueLabel}</div>
+                  <div className="ui-paper-value">
+                    {data.dueDate.includes("-") ? fmtDate(data.dueDate) : data.dueDate}
+                  </div>
+                </div>
+              ) : null}
+              {termsDays !== null ? (
+                <div className="ui-paper-field">
+                  <div className="ui-paper-label">{t("paymentTermsLabel")}</div>
+                  <div className="ui-paper-value">
+                    {termsDays === 0
+                      ? t("paymentTermsDueOnReceipt")
+                      : t("paymentTermsNet", { days: termsDays })}
+                  </div>
+                </div>
+              ) : null}
             </div>
-            {data.dueDate ? (
-              <div style={{ marginTop: 18 }}>
-                <div className="ui-paper-label">{labels.dueLabel}</div>
-                <div className="ui-paper-value">
-                  {data.dueDate.includes("-") ? fmtDate(data.dueDate) : data.dueDate}
-                </div>
-              </div>
-            ) : null}
-            {termsDays !== null ? (
-              <div style={{ marginTop: 18 }}>
-                <div className="ui-paper-label">{t("paymentTermsLabel")}</div>
-                <div className="ui-paper-value">
-                  {termsDays === 0
-                    ? t("paymentTermsDueOnReceipt")
-                    : t("paymentTermsNet", { days: termsDays })}
-                </div>
-              </div>
-            ) : null}
-          </div>
 
-          <div>
             <div>
-              <div className="ui-paper-label">{labels.numberLabel}</div>
-              <div className="ui-paper-value">{data.documentNumber}</div>
-            </div>
-            {data.poNumber || data.referenceName ? (
-              <div style={{ marginTop: 18 }}>
-                <div className="ui-paper-label">
-                  {data.referenceName ? t("reference") : t("poNumber")}
-                </div>
-                <div className="ui-paper-value">{data.referenceName || data.poNumber}</div>
+              <div className="ui-paper-field">
+                <div className="ui-paper-label">{labels.numberLabel}</div>
+                <div className="ui-paper-value">{data.documentNumber}</div>
               </div>
-            ) : null}
-          </div>
-
-          <div className="ui-paper-amount-due-box">
-            <div className="ui-paper-label">{labels.amountHeaderLabel}</div>
-            <div
-              className="ui-paper-amount-due-value"
-              style={amountFit(fmtMoney(amountDue, currency))}
-            >
-              {fmtMoney(amountDue, currency)}
+              {data.poNumber || data.referenceName ? (
+                <div className="ui-paper-field">
+                  <div className="ui-paper-label">
+                    {data.referenceName ? t("reference") : t("poNumber")}
+                  </div>
+                  <div className="ui-paper-value">{data.referenceName || data.poNumber}</div>
+                </div>
+              ) : null}
             </div>
-          </div>
-        </div>
 
-        {/* Proposal Rich-Text Sections (Overview, Scope of Work, Timeline) when type === "proposal" */}
-        {type === "proposal" && data.proposalSections && data.proposalSections.length > 0 ? (
-          <div
-            className="ui-paper-proposal-sections"
-            style={{ margin: "34px 0 28px", display: "grid", gap: 20 }}
-          >
-            {data.proposalSections.map((sec) => (
+            <div className="ui-paper-amount-due-box">
+              <div className="ui-paper-label">{labels.amountHeaderLabel}</div>
               <div
-                key={sec.id}
-                className="ui-paper-proposal-section"
+                className="ui-paper-amount-due-value"
+                style={amountFit(fmtMoney(amountDue, currency))}
+              >
+                {fmtMoney(amountDue, currency)}
+              </div>
+            </div>
+          </div>
+
+          <div className="ui-paper-body">
+            {/* Proposal Rich-Text Sections (Overview, Scope of Work, Timeline) when type === "proposal" */}
+            {type === "proposal" && data.proposalSections && data.proposalSections.length > 0 ? (
+              <div
+                className="ui-paper-proposal-sections"
+                style={{ margin: "34px 0 28px", display: "grid", gap: 20 }}
+              >
+                {data.proposalSections.map((sec) => (
+                  <div
+                    key={sec.id}
+                    className="ui-paper-proposal-section"
+                    style={{
+                      borderTop: `2px solid ${accentColor}`,
+                      paddingTop: 14,
+                    }}
+                  >
+                    <div
+                      className="ui-paper-proposal-heading"
+                      style={{
+                        fontSize: 15,
+                        fontWeight: 700,
+                        color: accentColor,
+                        marginBottom: 8,
+                      }}
+                    >
+                      {proposalSectionTitle(sec, t)}
+                    </div>
+                    <RichTextView
+                      html={sec.content}
+                      imageSrc={data.proposalImageSrc}
+                      style={{ fontSize: 13.5, color: "#334155" }}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Accent divider */}
+            <hr className="ui-paper-divider" />
+
+            {type === "statement" && data.statement ? (
+              <StatementLedger
+                statement={data.statement}
+                t={t}
+                fmtDate={fmtDate}
+                fmtMoney={fmtMoney}
+                invoiceLink={data.statementInvoiceLink}
+              />
+            ) : (
+              <>
+                {/* Line Items Table: Description | Rate | Qty | Line Total */}
+                <table className="ui-paper-lines-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: "56%" }}>{t("description")}</th>
+                      <th style={{ width: "16%" }}>{t("rate")}</th>
+                      <th style={{ width: "12%" }}>{t("qty")}</th>
+                      <th style={{ width: "16%" }}>{t("lineTotal")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {computedLines.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} style={{ color: "var(--text-faint)", padding: "24px 0" }}>
+                          {t("noLineItems")}
+                        </td>
+                      </tr>
+                    ) : (
+                      computedLines.map((line, index) => {
+                        const taxBadges: string[] = [];
+                        if (line.taxName1) {
+                          taxBadges.push(
+                            line.taxPercent1
+                              ? `${line.taxName1} (${line.taxPercent1}%)`
+                              : line.taxName1,
+                          );
+                        }
+                        if (line.taxName2) {
+                          taxBadges.push(
+                            line.taxPercent2
+                              ? `${line.taxName2} (${line.taxPercent2}%)`
+                              : line.taxName2,
+                          );
+                        }
+                        return (
+                          <tr key={line.id ?? index}>
+                            <td>
+                              <div className="ui-paper-line-title">{line.name || t("item")}</div>
+                              {line.description ? (
+                                <div className="ui-paper-line-desc">{line.description}</div>
+                              ) : null}
+                              {line.projectName ? (
+                                <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 4 }}>
+                                  Project: {line.projectName}
+                                </div>
+                              ) : null}
+                              {taxBadges.length > 0 ? (
+                                <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 4 }}>
+                                  {t("taxes")}: {taxBadges.join(", ")}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td>{unitPrice(line.rate, currency, locale)}</td>
+                            <td>{shownQty(line.qty)}</td>
+                            <td style={{ fontWeight: 500 }}>
+                              {fmtMoney(line.lineTotal, currency)}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+
+                {/* Right-aligned Totals Block */}
+                <div className="ui-paper-totals-wrap">
+                  <div className="ui-paper-totals">
+                    <div className="ui-paper-totals-row">
+                      <span className="ui-paper-totals-label">{t("subtotal")}</span>
+                      <span className="ui-paper-totals-val">{fmtMoney(subtotal, currency)}</span>
+                    </div>
+
+                    {discountAmount > 0 ? (
+                      <div className="ui-paper-totals-row">
+                        <span className="ui-paper-totals-label">
+                          {discountLabel(t, data.discountPercent)}
+                        </span>
+                        <span className="ui-paper-totals-val" style={{ color: "#dc2626" }}>
+                          -{fmtMoney(discountAmount, currency)}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {taxes.map((tax, idx) => (
+                      <div key={idx} className="ui-paper-totals-row">
+                        <span className="ui-paper-totals-label">
+                          {tax.name}
+                          {tax.percent !== undefined
+                            ? ` (${tax.percent}%${tax.registrationNumber ? ` #${tax.registrationNumber}` : ""})`
+                            : ""}
+                        </span>
+                        <span className="ui-paper-totals-val">
+                          {fmtMoney(tax.amount, currency)}
+                        </span>
+                      </div>
+                    ))}
+
+                    <div className="ui-paper-totals-row is-total">
+                      <span
+                        className="ui-paper-totals-label"
+                        style={{ fontWeight: 600, color: "#1e293b" }}
+                      >
+                        {t("total")}
+                      </span>
+                      <span className="ui-paper-totals-val">{fmtMoney(total, currency)}</span>
+                    </div>
+
+                    {type === "invoice" || type === "statement" ? (
+                      <div className="ui-paper-totals-row">
+                        <span className="ui-paper-totals-label">{t("amountPaid")}</span>
+                        <span className="ui-paper-totals-val">
+                          {fmtMoney(type === "invoice" ? paidSplit.applied : amountPaid, currency)}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {type === "invoice" && paidSplit.overpaid > 0 ? (
+                      <div className="ui-paper-totals-row">
+                        <span className="ui-paper-totals-label">{t("overpaid")}</span>
+                        <span className="ui-paper-totals-val" style={{ color: "#b45309" }}>
+                          {fmtMoney(paidSplit.overpaid, currency)}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    <div className="ui-paper-totals-row is-amount-due">
+                      <span className="ui-paper-totals-label">{labels.bottomTotalLabel}</span>
+                      <span className="ui-paper-totals-val">{fmtMoney(amountDue, currency)}</span>
+                    </div>
+
+                    {data.depositAmount && data.depositAmount > 0 ? (
+                      <div className="ui-paper-totals-row" style={{ marginTop: 4 }}>
+                        <span className="ui-paper-totals-label">
+                          {data.depositStatus === "paid"
+                            ? t("depositPaid")
+                            : data.depositStatus === "partial"
+                              ? t("depositPartiallyPaid")
+                              : type === "invoice"
+                                ? t("depositDue")
+                                : t("depositRequested")}
+                          {data.depositPercent ? ` (${data.depositPercent}%)` : ""}
+                        </span>
+                        <span className="ui-paper-totals-val" style={{ fontWeight: 600 }}>
+                          {fmtMoney(data.depositAmount, currency)}
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {type === "invoice" && data.paymentSchedule?.length ? (
+              <div className="ui-paper-schedule">
+                <div className="ui-paper-label">{t("paymentSchedule")}</div>
+                <table className="ui-paper-table">
+                  <thead>
+                    <tr>
+                      <th>{t("installment")}</th>
+                      <th>{t("dueDate")}</th>
+                      <th>{t("amount")}</th>
+                      <th>{t("status")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.paymentSchedule.map((row) => (
+                      <tr key={row.position}>
+                        <td>
+                          {t("installmentOf", {
+                            n: row.position,
+                            count: data.paymentSchedule!.length,
+                          })}
+                        </td>
+                        <td>{fmtDate(row.dueDate)}</td>
+                        <td>{fmtMoney(row.amount, currency)}</td>
+                        <td>
+                          {t(SCHEDULE_STATUS_KEYS[row.status])}
+                          {row.status === "partial" ||
+                          (row.status === "overdue" && Number(row.paid) > 0)
+                            ? ` (${fmtMoney(row.due, currency)} ${t("remaining").toLowerCase()})`
+                            : ""}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+
+            {childrenBelowTotals}
+
+            {/* Estimate / Proposal Electronic Signature & Acceptance Block */}
+            {(type === "estimate" || type === "proposal") &&
+            (data.acceptedAt || onAcceptEstimate) ? (
+              <div
+                className="ui-paper-signature"
                 style={{
-                  borderTop: `2px solid ${accentColor}`,
-                  paddingTop: 14,
+                  marginTop: 32,
+                  padding: "18px 20px",
+                  borderRadius: 6,
+                  background: data.acceptedAt ? "#f0fdf4" : "#f8fafc",
+                  border: `1px solid ${data.acceptedAt ? "#bbf7d0" : "#e2e8f0"}`,
                 }}
               >
-                <div
-                  className="ui-paper-proposal-heading"
-                  style={{
-                    fontSize: 15,
-                    fontWeight: 700,
-                    color: accentColor,
-                    marginBottom: 8,
-                  }}
-                >
-                  {proposalSectionTitle(sec, t)}
-                </div>
-                <RichTextView
-                  html={sec.content}
-                  imageSrc={data.proposalImageSrc}
-                  style={{ fontSize: 13.5, color: "#334155" }}
-                />
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        {/* Accent divider */}
-        <hr className="ui-paper-divider" />
-
-        {type === "statement" && data.statement ? (
-          <StatementLedger
-            statement={data.statement}
-            t={t}
-            fmtDate={fmtDate}
-            fmtMoney={fmtMoney}
-            invoiceLink={data.statementInvoiceLink}
-          />
-        ) : (
-          <>
-            {/* Line Items Table: Description | Rate | Qty | Line Total */}
-            <table className="ui-paper-lines-table">
-              <thead>
-                <tr>
-                  <th style={{ width: "56%" }}>{t("description")}</th>
-                  <th style={{ width: "16%" }}>{t("rate")}</th>
-                  <th style={{ width: "12%" }}>{t("qty")}</th>
-                  <th style={{ width: "16%" }}>{t("lineTotal")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {computedLines.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} style={{ color: "var(--text-faint)", padding: "24px 0" }}>
-                      {t("noLineItems")}
-                    </td>
-                  </tr>
-                ) : (
-                  computedLines.map((line, index) => {
-                    const taxBadges: string[] = [];
-                    if (line.taxName1) {
-                      taxBadges.push(
-                        line.taxPercent1
-                          ? `${line.taxName1} (${line.taxPercent1}%)`
-                          : line.taxName1,
-                      );
-                    }
-                    if (line.taxName2) {
-                      taxBadges.push(
-                        line.taxPercent2
-                          ? `${line.taxName2} (${line.taxPercent2}%)`
-                          : line.taxName2,
-                      );
-                    }
-                    return (
-                      <tr key={line.id ?? index}>
-                        <td>
-                          <div className="ui-paper-line-title">{line.name || t("item")}</div>
-                          {line.description ? (
-                            <div className="ui-paper-line-desc">{line.description}</div>
-                          ) : null}
-                          {line.projectName ? (
-                            <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 4 }}>
-                              Project: {line.projectName}
-                            </div>
-                          ) : null}
-                          {taxBadges.length > 0 ? (
-                            <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 4 }}>
-                              {t("taxes")}: {taxBadges.join(", ")}
-                            </div>
-                          ) : null}
-                        </td>
-                        <td>{unitPrice(line.rate, currency, locale)}</td>
-                        <td>{shownQty(line.qty)}</td>
-                        <td style={{ fontWeight: 500 }}>{fmtMoney(line.lineTotal, currency)}</td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-
-            {/* Right-aligned Totals Block */}
-            <div className="ui-paper-totals-wrap">
-              <div className="ui-paper-totals">
-                <div className="ui-paper-totals-row">
-                  <span className="ui-paper-totals-label">{t("subtotal")}</span>
-                  <span className="ui-paper-totals-val">{fmtMoney(subtotal, currency)}</span>
-                </div>
-
-                {discountAmount > 0 ? (
-                  <div className="ui-paper-totals-row">
-                    <span className="ui-paper-totals-label">
-                      {discountLabel(t, data.discountPercent)}
-                    </span>
-                    <span className="ui-paper-totals-val" style={{ color: "#dc2626" }}>
-                      -{fmtMoney(discountAmount, currency)}
-                    </span>
-                  </div>
-                ) : null}
-
-                {taxes.map((tax, idx) => (
-                  <div key={idx} className="ui-paper-totals-row">
-                    <span className="ui-paper-totals-label">
-                      {tax.name}
-                      {tax.percent !== undefined
-                        ? ` (${tax.percent}%${tax.registrationNumber ? ` #${tax.registrationNumber}` : ""})`
-                        : ""}
-                    </span>
-                    <span className="ui-paper-totals-val">{fmtMoney(tax.amount, currency)}</span>
-                  </div>
-                ))}
-
-                <div className="ui-paper-totals-row is-total">
-                  <span
-                    className="ui-paper-totals-label"
-                    style={{ fontWeight: 600, color: "#1e293b" }}
-                  >
-                    {t("total")}
-                  </span>
-                  <span className="ui-paper-totals-val">{fmtMoney(total, currency)}</span>
-                </div>
-
-                {type === "invoice" || type === "statement" ? (
-                  <div className="ui-paper-totals-row">
-                    <span className="ui-paper-totals-label">{t("amountPaid")}</span>
-                    <span className="ui-paper-totals-val">
-                      {fmtMoney(type === "invoice" ? paidSplit.applied : amountPaid, currency)}
-                    </span>
-                  </div>
-                ) : null}
-
-                {type === "invoice" && paidSplit.overpaid > 0 ? (
-                  <div className="ui-paper-totals-row">
-                    <span className="ui-paper-totals-label">{t("overpaid")}</span>
-                    <span className="ui-paper-totals-val" style={{ color: "#b45309" }}>
-                      {fmtMoney(paidSplit.overpaid, currency)}
-                    </span>
-                  </div>
-                ) : null}
-
-                <div className="ui-paper-totals-row is-amount-due">
-                  <span className="ui-paper-totals-label">{labels.bottomTotalLabel}</span>
-                  <span className="ui-paper-totals-val">{fmtMoney(amountDue, currency)}</span>
-                </div>
-
-                {data.depositAmount && data.depositAmount > 0 ? (
-                  <div className="ui-paper-totals-row" style={{ marginTop: 4 }}>
-                    <span className="ui-paper-totals-label">
-                      {data.depositStatus === "paid"
-                        ? t("depositPaid")
-                        : data.depositStatus === "partial"
-                          ? t("depositPartiallyPaid")
-                          : type === "invoice"
-                            ? t("depositDue")
-                            : t("depositRequested")}
-                      {data.depositPercent ? ` (${data.depositPercent}%)` : ""}
-                    </span>
-                    <span className="ui-paper-totals-val" style={{ fontWeight: 600 }}>
-                      {fmtMoney(data.depositAmount, currency)}
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </>
-        )}
-
-        {type === "invoice" && data.paymentSchedule?.length ? (
-          <div className="ui-paper-schedule">
-            <div className="ui-paper-label">{t("paymentSchedule")}</div>
-            <table className="ui-paper-table">
-              <thead>
-                <tr>
-                  <th>{t("installment")}</th>
-                  <th>{t("dueDate")}</th>
-                  <th>{t("amount")}</th>
-                  <th>{t("status")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.paymentSchedule.map((row) => (
-                  <tr key={row.position}>
-                    <td>
-                      {t("installmentOf", {
-                        n: row.position,
-                        count: data.paymentSchedule!.length,
-                      })}
-                    </td>
-                    <td>{fmtDate(row.dueDate)}</td>
-                    <td>{fmtMoney(row.amount, currency)}</td>
-                    <td>
-                      {t(SCHEDULE_STATUS_KEYS[row.status])}
-                      {row.status === "partial" ||
-                      (row.status === "overdue" && Number(row.paid) > 0)
-                        ? ` (${fmtMoney(row.due, currency)} ${t("remaining").toLowerCase()})`
-                        : ""}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : null}
-
-        {childrenBelowTotals}
-
-        {/* Estimate / Proposal Electronic Signature & Acceptance Block */}
-        {(type === "estimate" || type === "proposal") && (data.acceptedAt || onAcceptEstimate) ? (
-          <div
-            className="ui-paper-signature"
-            style={{
-              marginTop: 32,
-              padding: "18px 20px",
-              borderRadius: 6,
-              background: data.acceptedAt ? "#f0fdf4" : "#f8fafc",
-              border: `1px solid ${data.acceptedAt ? "#bbf7d0" : "#e2e8f0"}`,
-            }}
-          >
-            {data.acceptedAt ? (
-              <div
-                style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
-              >
-                <div>
+                {data.acceptedAt ? (
                   <div
                     style={{
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: "#15803d",
-                      textTransform: "uppercase",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
                     }}
                   >
-                    ✓ {t("signedAndAccepted")}
+                    <div>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 700,
+                          color: "#15803d",
+                          textTransform: "uppercase",
+                        }}
+                      >
+                        ✓ {t("signedAndAccepted")}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 15,
+                          fontFamily: "Georgia, serif",
+                          fontStyle: "italic",
+                          marginTop: 4,
+                        }}
+                      >
+                        {t("signedBy", {
+                          name:
+                            data.acceptedBy ||
+                            client?.contactName ||
+                            client?.organization ||
+                            t("client"),
+                        })}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "#475569" }}>
+                      {fmtDate(data.acceptedAt)}
+                    </div>
                   </div>
-                  <div
-                    style={{
-                      fontSize: 15,
-                      fontFamily: "Georgia, serif",
-                      fontStyle: "italic",
-                      marginTop: 4,
-                    }}
-                  >
-                    {t("signedBy", {
-                      name:
-                        data.acceptedBy ||
-                        client?.contactName ||
-                        client?.organization ||
-                        t("client"),
-                    })}
+                ) : onAcceptEstimate ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                    <div style={{ flex: 1, minWidth: 220 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: "#1e293b" }}>
+                        Ready to approve this {type}?
+                      </div>
+                      <div style={{ fontSize: 12, color: "#64748b" }}>
+                        Type your full name below to electronically sign and accept.
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      className="input"
+                      style={{ maxWidth: 220 }}
+                      placeholder="Type full name to sign..."
+                      value={signatureInput}
+                      onChange={(e) => setSignatureInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={!signatureInput.trim()}
+                      onClick={() => {
+                        if (signatureInput.trim()) {
+                          onAcceptEstimate(signatureInput.trim());
+                        }
+                      }}
+                    >
+                      Accept
+                    </button>
                   </div>
-                </div>
-                <div style={{ fontSize: 12.5, color: "#475569" }}>{fmtDate(data.acceptedAt)}</div>
-              </div>
-            ) : onAcceptEstimate ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                <div style={{ flex: 1, minWidth: 220 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: "#1e293b" }}>
-                    Ready to approve this {type}?
-                  </div>
-                  <div style={{ fontSize: 12, color: "#64748b" }}>
-                    Type your full name below to electronically sign and accept.
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  className="input"
-                  style={{ maxWidth: 220 }}
-                  placeholder="Type full name to sign..."
-                  value={signatureInput}
-                  onChange={(e) => setSignatureInput(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!signatureInput.trim()}
-                  onClick={() => {
-                    if (signatureInput.trim()) {
-                      onAcceptEstimate(signatureInput.trim());
-                    }
-                  }}
-                >
-                  Accept
-                </button>
+                ) : null}
               </div>
             ) : null}
-          </div>
-        ) : null}
 
-        {/* Bottom Notes & Terms */}
-        {data.terms || data.notes ? (
-          <div className="ui-paper-footer">
-            {data.notes ? (
-              <div>
-                <div className="ui-paper-label">{t("notes")}</div>
-                <div className="ui-paper-footer-text">{data.notes}</div>
-              </div>
-            ) : null}
-            {data.terms ? (
-              <div>
-                <div className="ui-paper-label">{t("terms")}</div>
-                <div className="ui-paper-footer-text">{data.terms}</div>
+            {/* Bottom Notes & Terms */}
+            {data.terms || data.notes ? (
+              <div className="ui-paper-footer">
+                {data.notes ? (
+                  <div>
+                    <div className="ui-paper-label">{t("notes")}</div>
+                    <div className="ui-paper-footer-text">{data.notes}</div>
+                  </div>
+                ) : null}
+                {data.terms ? (
+                  <div>
+                    <div className="ui-paper-label">{t("terms")}</div>
+                    <div className="ui-paper-footer-text">{data.terms}</div>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
-        ) : null}
+        </div>
       </div>
     </div>
   );
@@ -2008,661 +2120,552 @@ export function PaperDocumentEditor({
       <div className="ui-paper-editor-layout ui-editor-layout" {...lock}>
         {/* Left Column: WYSIWYG Paper Sheet */}
         <div
-          className={`ui-paper-sheet ui-paper-tpl-${templateStyle}`}
+          className={`ui-paper-sheet is-editor ui-paper-tpl-${templateStyle}`}
           style={
             {
               "--paper-accent": accentColor,
+              "--paper-on-accent": inkOnAccent(accentColor),
               fontFamily: fontStack,
             } as React.CSSProperties
           }
         >
-          {/* Top Row: Logo & Company Address */}
-          <div className="ui-paper-top">
-            <CompanyLogo logoUrl={company.logoUrl} name={company.name} />
-            <CompanySender
+          <div className="ui-paper-page">
+            <PaperTop
               company={company}
+              template={templateStyle}
               onEdit={canEditBusiness ? () => setEditingBusiness(true) : undefined}
             />
-          </div>
 
-          {/* Metadata Row: Client Picker | Dates | Document Number & PO | Amount Due */}
-          <div
-            className="ui-paper-meta-grid"
-            style={{
-              gridTemplateColumns:
-                "minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr)",
-              gap: 16,
-            }}
-          >
-            {/* Billed To / Prepared For Interactive Box */}
-            <div style={{ position: "relative", minWidth: 0 }}>
-              <div className="ui-paper-label req">{labels.billedTo}</div>
-              {selectedClient ? (
-                <div
-                  style={{
-                    padding: "8px 10px",
-                    borderRadius: 6,
-                    border: "1px dashed #cbd5e1",
-                    background: "#f8fafc",
-                    minWidth: 0,
-                    boxSizing: "border-box",
-                  }}
-                >
-                  <div style={{ fontWeight: 700, fontSize: 13.5, color: "var(--accent)" }}>
-                    {selectedClient.organization || selectedClient.contactName}
-                  </div>
-                  {selectedClient.contactName && selectedClient.organization ? (
-                    <div style={{ fontSize: 12.5, color: "#334155" }}>
-                      {selectedClient.contactName}
-                    </div>
-                  ) : null}
-                  {selectedClient.email ? (
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: "#64748b",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      {selectedClient.email}
-                    </div>
-                  ) : null}
-                  {selectedClient.city || selectedClient.country ? (
-                    <div style={{ fontSize: 12, color: "#64748b" }}>
-                      {[selectedClient.city, selectedClient.province, selectedClient.country]
-                        .filter(Boolean)
-                        .join(", ")}
-                    </div>
-                  ) : null}
-                  {/* FreshBooks: Change Client, Edit Client and Remove Client on the chosen client. */}
-                  <div className="ui-paper-client-actions">
-                    <button
-                      type="button"
-                      aria-expanded={clientPickerOpen}
-                      onClick={() => setClientPickerOpen((v) => !v)}
-                    >
-                      Change Client
-                    </button>
-                    {onUpdateClient && selectedClient.id ? (
-                      <button type="button" onClick={() => setEditingClient(true)}>
-                        Edit Client
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clientSeeded.current = true;
-                        setSelectedClient(undefined);
-                        setClientPickerOpen(false);
-                        requestAnimationFrame(() => addClientRef.current?.focus());
-                      }}
-                    >
-                      Remove Client
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  ref={addClientRef}
-                  aria-invalid={clientError ? true : undefined}
-                  aria-describedby={clientError ? "paper-client-error" : undefined}
-                  onClick={() => setClientPickerOpen(true)}
-                  style={{
-                    width: "100%",
-                    maxWidth: "100%",
-                    minWidth: 0,
-                    minHeight: 74,
-                    border: "1.5px dashed #93c5fd",
-                    borderRadius: 6,
-                    background: "#f0f7ff",
-                    color: "var(--accent)",
-                    fontWeight: 600,
-                    fontSize: 13.5,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 6,
-                    boxSizing: "border-box",
-                  }}
-                >
-                  <span aria-hidden="true">+</span> Add a Client
-                </button>
-              )}
-              {clientError && !selectedClient ? (
-                <div
-                  id="paper-client-error"
-                  role="alert"
-                  style={{ color: "#b91c1c", fontSize: 12, marginTop: 4 }}
-                >
-                  {clientError}
-                </div>
-              ) : null}
-
-              {/* Client Picker Popover */}
-              {clientPickerOpen ? (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: "100%",
-                    left: 0,
-                    marginTop: 6,
-                    width: 310,
-                    background: "#ffffff",
-                    border: "1px solid #cbd5e1",
-                    borderRadius: 8,
-                    boxShadow: "0 12px 28px rgba(15, 23, 42, 0.16)",
-                    zIndex: 40,
-                    padding: 12,
-                  }}
-                >
-                  {!creatingNewClient ? (
-                    <>
-                      <input
-                        type="text"
-                        className="input"
-                        placeholder="Search clients..."
-                        style={{ width: "100%", boxSizing: "border-box" }}
-                        value={clientSearch}
-                        onChange={(e) => setClientSearch(e.target.value)}
-                        autoFocus
-                      />
-                      <div
-                        style={{
-                          maxHeight: 190,
-                          overflowY: "auto",
-                          marginTop: 8,
-                          display: "grid",
-                          gap: 2,
-                        }}
-                      >
-                        {filteredClients.map((c, i) => (
-                          <button
-                            key={c.id ?? i}
-                            type="button"
-                            onClick={() => {
-                              clientSeeded.current = true;
-                              setSelectedClient(c);
-                              if (c.currencyCode && !currencyLockedReason)
-                                setCurrencyCode(c.currencyCode);
-                              setClientPickerOpen(false);
-                            }}
-                            style={{
-                              textAlign: "left",
-                              padding: "7px 10px",
-                              borderRadius: 5,
-                              border: "none",
-                              background: "transparent",
-                              cursor: "pointer",
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = "#f0f7ff")}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-                          >
-                            <div style={{ fontWeight: 600, fontSize: 13, color: "#1e293b" }}>
-                              {c.organization || c.contactName}
-                            </div>
-                            {c.email ? (
-                              <div style={{ fontSize: 11.5, color: "#64748b" }}>{c.email}</div>
-                            ) : null}
-                          </button>
-                        ))}
-                      </div>
-                      <div
-                        style={{
-                          borderTop: "1px solid #e2e8f0",
-                          marginTop: 8,
-                          paddingTop: 8,
-                          display: "flex",
-                          justifyContent: "space-between",
-                        }}
-                      >
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ color: "var(--accent)", fontWeight: 600 }}
-                          onClick={() => setCreatingNewClient(true)}
-                        >
-                          + Create New Client
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => setClientPickerOpen(false)}
-                        >
-                          Close
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <div style={{ display: "grid", gap: 8 }}>
-                      <div style={{ fontWeight: 700, fontSize: 13, color: "#1e293b" }}>
-                        New Client Details
-                      </div>
-                      <input
-                        className="input"
-                        placeholder="Business / Organization Name"
-                        value={newClientOrg}
-                        onChange={(e) => setNewClientOrg(e.target.value)}
-                      />
-                      <input
-                        className="input"
-                        placeholder="Contact Person Name"
-                        value={newClientName}
-                        onChange={(e) => setNewClientName(e.target.value)}
-                      />
-                      <input
-                        className="input"
-                        placeholder="Email Address"
-                        value={newClientEmail}
-                        onChange={(e) => setNewClientEmail(e.target.value)}
-                      />
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                        <input
-                          className="input"
-                          placeholder="City"
-                          value={newClientCity}
-                          onChange={(e) => setNewClientCity(e.target.value)}
-                        />
-                        <input
-                          className="input"
-                          placeholder="Country"
-                          value={newClientCountry}
-                          onChange={(e) => setNewClientCountry(e.target.value)}
-                        />
-                      </div>
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "flex-end",
-                          gap: 6,
-                          marginTop: 4,
-                        }}
-                      >
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => setCreatingNewClient(false)}
-                        >
-                          Back
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          disabled={inlineClientSaving}
-                          onClick={handleSaveInlineClient}
-                        >
-                          {inlineClientSaving ? "Adding…" : "Add Client"}
-                        </button>
-                      </div>
-                      {inlineClientError ? (
-                        <div role="alert" style={{ color: "#b91c1c", fontSize: 12, marginTop: 4 }}>
-                          {inlineClientError}
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-              ) : null}
-            </div>
-
-            {/* Dates (a template's invoices are dated when they're issued) */}
-            <div style={{ minWidth: 0, display: recurringTemplate ? "none" : undefined }}>
-              <div>
-                <div className="ui-paper-label">{labels.dateLabel}</div>
-                <DatePicker
-                  style={{
-                    height: 32,
-                    paddingLeft: 8,
-                    fontSize: 13,
-                    boxSizing: "border-box",
-                  }}
-                  aria-label={labels.dateLabel}
-                  value={issueDate}
-                  onChange={(v) => setIssueDate(v)}
-                />
-              </div>
-              <div style={{ marginTop: 14 }}>
-                <div className="ui-paper-label">{labels.dueLabel}</div>
-                <DatePicker
-                  style={{
-                    height: 32,
-                    paddingLeft: 8,
-                    fontSize: 13,
-                    boxSizing: "border-box",
-                  }}
-                  aria-label={labels.dueLabel}
-                  value={dueDate}
-                  aria-invalid={dueProblem ? true : undefined}
-                  aria-describedby={dueProblem ? "paper-due-date-error" : undefined}
-                  onChange={(v) => chooseDueDate(v)}
-                />
-                {dueProblem ? (
+            {/* Metadata Row: Client Picker | Dates | Document Number & PO | Amount Due */}
+            <div className="ui-paper-meta-grid">
+              {/* Billed To / Prepared For Interactive Box */}
+              <div style={{ position: "relative", minWidth: 0 }}>
+                <div className="ui-paper-label req">{labels.billedTo}</div>
+                {selectedClient ? (
                   <div
-                    id="paper-due-date-error"
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 6,
+                      border: "1px dashed #cbd5e1",
+                      background: "#f8fafc",
+                      minWidth: 0,
+                      boxSizing: "border-box",
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: 13.5, color: "var(--accent)" }}>
+                      {selectedClient.organization || selectedClient.contactName}
+                    </div>
+                    {selectedClient.contactName && selectedClient.organization ? (
+                      <div style={{ fontSize: 12.5, color: "#334155" }}>
+                        {selectedClient.contactName}
+                      </div>
+                    ) : null}
+                    {selectedClient.email ? (
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: "#64748b",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {selectedClient.email}
+                      </div>
+                    ) : null}
+                    {selectedClient.city || selectedClient.country ? (
+                      <div style={{ fontSize: 12, color: "#64748b" }}>
+                        {[selectedClient.city, selectedClient.province, selectedClient.country]
+                          .filter(Boolean)
+                          .join(", ")}
+                      </div>
+                    ) : null}
+                    {/* FreshBooks: Change Client, Edit Client and Remove Client on the chosen client. */}
+                    <div className="ui-paper-client-actions">
+                      <button
+                        type="button"
+                        aria-expanded={clientPickerOpen}
+                        onClick={() => setClientPickerOpen((v) => !v)}
+                      >
+                        Change Client
+                      </button>
+                      {onUpdateClient && selectedClient.id ? (
+                        <button type="button" onClick={() => setEditingClient(true)}>
+                          Edit Client
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clientSeeded.current = true;
+                          setSelectedClient(undefined);
+                          setClientPickerOpen(false);
+                          requestAnimationFrame(() => addClientRef.current?.focus());
+                        }}
+                      >
+                        Remove Client
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    ref={addClientRef}
+                    aria-invalid={clientError ? true : undefined}
+                    aria-describedby={clientError ? "paper-client-error" : undefined}
+                    onClick={() => setClientPickerOpen(true)}
+                    style={{
+                      width: "100%",
+                      maxWidth: "100%",
+                      minWidth: 0,
+                      minHeight: 74,
+                      border: "1.5px dashed #93c5fd",
+                      borderRadius: 6,
+                      background: "#f0f7ff",
+                      color: "var(--accent)",
+                      fontWeight: 600,
+                      fontSize: 13.5,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      boxSizing: "border-box",
+                    }}
+                  >
+                    <span aria-hidden="true">+</span> Add a Client
+                  </button>
+                )}
+                {clientError && !selectedClient ? (
+                  <div
+                    id="paper-client-error"
                     role="alert"
                     style={{ color: "#b91c1c", fontSize: 12, marginTop: 4 }}
                   >
-                    {dueProblem}
+                    {clientError}
+                  </div>
+                ) : null}
+
+                {/* Client Picker Popover */}
+                {clientPickerOpen ? (
+                  <div
+                    className="ui-paper-client-picker"
+                    style={{
+                      position: "absolute",
+                      top: "100%",
+                      marginTop: 6,
+                      width: 310,
+                      background: "#ffffff",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: 8,
+                      boxShadow: "0 12px 28px rgba(15, 23, 42, 0.16)",
+                      zIndex: 40,
+                      padding: 12,
+                    }}
+                  >
+                    {!creatingNewClient ? (
+                      <>
+                        <input
+                          type="text"
+                          className="input"
+                          placeholder="Search clients..."
+                          style={{ width: "100%", boxSizing: "border-box" }}
+                          value={clientSearch}
+                          onChange={(e) => setClientSearch(e.target.value)}
+                          autoFocus
+                        />
+                        <div
+                          style={{
+                            maxHeight: 190,
+                            overflowY: "auto",
+                            marginTop: 8,
+                            display: "grid",
+                            gap: 2,
+                          }}
+                        >
+                          {filteredClients.map((c, i) => (
+                            <button
+                              key={c.id ?? i}
+                              type="button"
+                              onClick={() => {
+                                clientSeeded.current = true;
+                                setSelectedClient(c);
+                                if (c.currencyCode && !currencyLockedReason)
+                                  setCurrencyCode(c.currencyCode);
+                                setClientPickerOpen(false);
+                              }}
+                              style={{
+                                textAlign: "left",
+                                padding: "7px 10px",
+                                borderRadius: 5,
+                                border: "none",
+                                background: "transparent",
+                                cursor: "pointer",
+                              }}
+                              onMouseEnter={(e) => (e.currentTarget.style.background = "#f0f7ff")}
+                              onMouseLeave={(e) =>
+                                (e.currentTarget.style.background = "transparent")
+                              }
+                            >
+                              <div style={{ fontWeight: 600, fontSize: 13, color: "#1e293b" }}>
+                                {c.organization || c.contactName}
+                              </div>
+                              {c.email ? (
+                                <div style={{ fontSize: 11.5, color: "#64748b" }}>{c.email}</div>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                        <div
+                          style={{
+                            borderTop: "1px solid #e2e8f0",
+                            marginTop: 8,
+                            paddingTop: 8,
+                            display: "flex",
+                            justifyContent: "space-between",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ color: "var(--accent)", fontWeight: 600 }}
+                            onClick={() => setCreatingNewClient(true)}
+                          >
+                            + Create New Client
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setClientPickerOpen(false)}
+                          >
+                            Close
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ display: "grid", gap: 8 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, color: "#1e293b" }}>
+                          New Client Details
+                        </div>
+                        <input
+                          className="input"
+                          placeholder="Business / Organization Name"
+                          value={newClientOrg}
+                          onChange={(e) => setNewClientOrg(e.target.value)}
+                        />
+                        <input
+                          className="input"
+                          placeholder="Contact Person Name"
+                          value={newClientName}
+                          onChange={(e) => setNewClientName(e.target.value)}
+                        />
+                        <input
+                          className="input"
+                          placeholder="Email Address"
+                          value={newClientEmail}
+                          onChange={(e) => setNewClientEmail(e.target.value)}
+                        />
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                          <input
+                            className="input"
+                            placeholder="City"
+                            value={newClientCity}
+                            onChange={(e) => setNewClientCity(e.target.value)}
+                          />
+                          <input
+                            className="input"
+                            placeholder="Country"
+                            value={newClientCountry}
+                            onChange={(e) => setNewClientCountry(e.target.value)}
+                          />
+                        </div>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "flex-end",
+                            gap: 6,
+                            marginTop: 4,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setCreatingNewClient(false)}
+                          >
+                            Back
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={inlineClientSaving}
+                            onClick={handleSaveInlineClient}
+                          >
+                            {inlineClientSaving ? "Adding…" : "Add Client"}
+                          </button>
+                        </div>
+                        {inlineClientError ? (
+                          <div
+                            role="alert"
+                            style={{ color: "#b91c1c", fontSize: 12, marginTop: 4 }}
+                          >
+                            {inlineClientError}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
                 ) : null}
               </div>
-            </div>
 
-            {/* Document Number & PO Number (a template's invoices are numbered when issued) */}
-            <div style={{ minWidth: 0 }}>
-              <div style={{ display: recurringTemplate ? "none" : undefined }}>
-                <div className="ui-paper-label">{labels.numberLabel}</div>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="Automatic"
-                  style={{
-                    height: 32,
-                    padding: "4px 8px",
-                    fontSize: 13,
-                    minWidth: 0,
-                    width: "100%",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                  }}
-                  aria-label={labels.numberLabel}
-                  value={shownNumber}
-                  onChange={(e) => {
-                    setNumberEdited(true);
-                    setDocumentNumber(e.target.value);
-                  }}
-                />
-              </div>
-              <div style={{ marginTop: recurringTemplate ? 0 : 14 }}>
-                <div className="ui-paper-label">PO Number</div>
-                <input
-                  type="text"
-                  aria-label="PO Number"
-                  className="input"
-                  placeholder="Optional"
-                  style={{
-                    height: 32,
-                    padding: "4px 8px",
-                    fontSize: 13,
-                    minWidth: 0,
-                    width: "100%",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                  }}
-                  value={poNumber}
-                  onChange={(e) => setPoNumber(e.target.value)}
-                />
-              </div>
-            </div>
-
-            {/* Big Amount Due */}
-            <div className="ui-paper-amount-due-box" style={{ minWidth: 0, textAlign: "right" }}>
-              <div className="ui-paper-label">{labels.amountHeaderLabel}</div>
-              <div
-                className="ui-paper-amount-due-value"
-                style={{
-                  ...amountFit(formatMoney(shownDue, currencyCode)),
-                  ...(shownDue < 0 ? { color: "#b91c1c" } : {}),
-                }}
-              >
-                {formatMoney(shownDue, currencyCode)}
-              </div>
-            </div>
-          </div>
-
-          {/* Proposal Rich Sections Editor when docType === 'proposal' */}
-          {docType === "proposal" ? (
-            <div
-              style={{
-                margin: "0 0 24px",
-                padding: 16,
-                borderRadius: 8,
-                background: "#f8fafc",
-                border: "1px solid #e2e8f0",
-                display: "grid",
-                gap: 14,
-              }}
-            >
-              <div
-                style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
-              >
-                <span
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    color: accentColor,
-                    textTransform: "uppercase",
-                  }}
-                >
-                  Proposal Sections (Overview, Scope & Timeline)
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    setProposalSections((prev) => [
-                      ...prev,
-                      {
-                        id: `sec-${Date.now()}`,
-                        title: "Additional Section",
-                        type: "custom",
-                        content: "",
-                      },
-                    ])
-                  }
-                >
-                  + Add Section
-                </button>
-              </div>
-              {proposalSections.map((sec, idx) => (
-                <div key={sec.id} style={{ display: "grid", gap: 6 }}>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <input
-                      className="input"
-                      aria-label={`Section ${idx + 1} title`}
-                      style={{ fontWeight: 600 }}
-                      value={sec.title}
-                      onChange={(e) =>
-                        setProposalSections((prev) =>
-                          prev.map((s, i) => (i === idx ? { ...s, title: e.target.value } : s)),
-                        )
-                      }
-                    />
-                    {proposalSections.length > 1 ? (
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        aria-label={`Remove section ${idx + 1}`}
-                        onClick={() =>
-                          setProposalSections((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                      >
-                        ✕
-                      </button>
-                    ) : null}
-                  </div>
-                  <RichTextEditor
-                    value={sec.content}
-                    ariaLabel={sec.title || "Section"}
-                    onUploadingChange={(on) => setImageUploads((n) => n + (on ? 1 : -1))}
-                    onChange={(html) =>
-                      setProposalSections((prev) =>
-                        prev.map((s, i) => (i === idx ? { ...s, content: html } : s)),
-                      )
-                    }
+              {/* Dates (a template's invoices are dated when they're issued) */}
+              <div style={{ minWidth: 0, display: recurringTemplate ? "none" : undefined }}>
+                <div className="ui-paper-field">
+                  <div className="ui-paper-label">{labels.dateLabel}</div>
+                  <DatePicker
+                    style={{
+                      height: 32,
+                      paddingLeft: 8,
+                      fontSize: 13,
+                      boxSizing: "border-box",
+                    }}
+                    aria-label={labels.dateLabel}
+                    value={issueDate}
+                    onChange={(v) => setIssueDate(v)}
                   />
                 </div>
-              ))}
-            </div>
-          ) : null}
-
-          <hr className="ui-paper-divider" />
-
-          {/* Editable Line Items Grid: read-only, with the reason, when the lines are locked (#528). */}
-          {linesLockedReason ? (
-            <div
-              id="ui-paper-lines-locked"
-              className="notice warn"
-              role="note"
-              style={{ marginBottom: 12 }}
-            >
-              {linesLockedReason}
-            </div>
-          ) : (
-            linesNotice
-          )}
-          <fieldset
-            className="ui-paper-lines-fieldset"
-            disabled={Boolean(linesLockedReason)}
-            title={linesLockedReason}
-            aria-describedby={linesLockedReason ? "ui-paper-lines-locked" : undefined}
-            style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
-          >
-            <legend className="sr-only">Lines and totals</legend>
-            <div role="status" className="sr-only">
-              {lineMoveNote}
-            </div>
-            <span id="ui-paper-line-handle-hint" hidden>
-              Press the Up or Down arrow to move the line.
-            </span>
-
-            <div style={{ minWidth: 0, width: "100%", maxWidth: "100%", boxSizing: "border-box" }}>
-              <div
-                className="ui-paper-line-grid ui-paper-line-head"
-                style={{
-                  padding: "6px 0 10px",
-                  borderBottom: "1px solid var(--border)",
-                  fontSize: 12.5,
-                  fontWeight: 500,
-                  color: accentColor,
-                  minWidth: 0,
-                  width: "100%",
-                  maxWidth: "100%",
-                  boxSizing: "border-box",
-                }}
-              >
-                <div
-                  style={{ minWidth: 0, width: "100%", maxWidth: "100%", boxSizing: "border-box" }}
-                >
-                  Description
+                <div className="ui-paper-field">
+                  <div className="ui-paper-label">{labels.dueLabel}</div>
+                  <DatePicker
+                    style={{
+                      height: 32,
+                      paddingLeft: 8,
+                      fontSize: 13,
+                      boxSizing: "border-box",
+                    }}
+                    aria-label={labels.dueLabel}
+                    value={dueDate}
+                    aria-invalid={dueProblem ? true : undefined}
+                    aria-describedby={dueProblem ? "paper-due-date-error" : undefined}
+                    onChange={(v) => chooseDueDate(v)}
+                  />
+                  {dueProblem ? (
+                    <div
+                      id="paper-due-date-error"
+                      role="alert"
+                      style={{ color: "#b91c1c", fontSize: 12, marginTop: 4 }}
+                    >
+                      {dueProblem}
+                    </div>
+                  ) : null}
                 </div>
-                <div
-                  style={{
-                    minWidth: 0,
-                    width: "100%",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                    textAlign: "right",
-                    paddingRight: 8,
-                  }}
-                >
-                  Rate
-                </div>
-                <div
-                  style={{
-                    minWidth: 0,
-                    width: "100%",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                    textAlign: "right",
-                    paddingRight: 8,
-                  }}
-                >
-                  Qty
-                </div>
-                <div
-                  style={{
-                    minWidth: 0,
-                    width: "100%",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                    paddingLeft: 8,
-                  }}
-                >
-                  Tax
-                </div>
-                <div
-                  style={{
-                    minWidth: 0,
-                    width: "100%",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                    textAlign: "right",
-                  }}
-                >
-                  Line Total
-                </div>
-                <div
-                  style={{ minWidth: 0, width: "100%", maxWidth: "100%", boxSizing: "border-box" }}
-                />
               </div>
 
-              {lines.map((line, idx) => {
-                const lineTotal = totals.lineTotals[idx] ?? 0;
-                return (
-                  <div
-                    key={line.id ?? idx}
-                    className={`ui-paper-line-grid${dragLine === idx ? " is-dragging" : ""}${
-                      dropLine === idx && dragLine !== null && dragLine !== idx
-                        ? " is-drop-target"
-                        : ""
-                    }`}
-                    onDragOver={(e) => {
-                      if (dragLine === null) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "move";
-                      if (dropLine !== idx) setDropLine(idx);
-                    }}
-                    onDrop={(e) => {
-                      if (dragLine === null) return;
-                      e.preventDefault();
-                      moveLine(dragLine, idx);
-                      setDragLine(null);
-                      setDropLine(null);
-                    }}
+              {/* Document Number & PO Number (a template's invoices are numbered when issued) */}
+              <div style={{ minWidth: 0 }}>
+                {/* Hidden, not left out, on a template: PO Number then comes first. */}
+                <div
+                  className="ui-paper-field"
+                  style={{ display: recurringTemplate ? "none" : undefined }}
+                >
+                  <div className="ui-paper-label">{labels.numberLabel}</div>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="Automatic"
                     style={{
-                      padding: "12px 0",
+                      height: 32,
+                      padding: "4px 8px",
+                      fontSize: 13,
+                      minWidth: 0,
+                      width: "100%",
+                      maxWidth: "100%",
+                      boxSizing: "border-box",
+                    }}
+                    aria-label={labels.numberLabel}
+                    value={shownNumber}
+                    onChange={(e) => {
+                      setNumberEdited(true);
+                      setDocumentNumber(e.target.value);
+                    }}
+                  />
+                </div>
+                <div
+                  className="ui-paper-field"
+                  style={recurringTemplate ? { marginTop: 0 } : undefined}
+                >
+                  <div className="ui-paper-label">PO Number</div>
+                  <input
+                    type="text"
+                    aria-label="PO Number"
+                    className="input"
+                    placeholder="Optional"
+                    style={{
+                      height: 32,
+                      padding: "4px 8px",
+                      fontSize: 13,
+                      minWidth: 0,
+                      width: "100%",
+                      maxWidth: "100%",
+                      boxSizing: "border-box",
+                    }}
+                    value={poNumber}
+                    onChange={(e) => setPoNumber(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {/* Big Amount Due */}
+              <div className="ui-paper-amount-due-box" style={{ minWidth: 0, textAlign: "right" }}>
+                <div className="ui-paper-label">{labels.amountHeaderLabel}</div>
+                <div
+                  className="ui-paper-amount-due-value"
+                  style={{
+                    ...amountFit(formatMoney(shownDue, currencyCode)),
+                    ...(shownDue < 0 ? { color: "#b91c1c" } : {}),
+                  }}
+                >
+                  {formatMoney(shownDue, currencyCode)}
+                </div>
+              </div>
+            </div>
+
+            <div className="ui-paper-body">
+              {/* Proposal Rich Sections Editor when docType === 'proposal' */}
+              {docType === "proposal" ? (
+                <div
+                  style={{
+                    margin: "0 0 24px",
+                    padding: 16,
+                    borderRadius: 8,
+                    background: "#f8fafc",
+                    border: "1px solid #e2e8f0",
+                    display: "grid",
+                    gap: 14,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: accentColor,
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      Proposal Sections (Overview, Scope & Timeline)
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        setProposalSections((prev) => [
+                          ...prev,
+                          {
+                            id: `sec-${Date.now()}`,
+                            title: "Additional Section",
+                            type: "custom",
+                            content: "",
+                          },
+                        ])
+                      }
+                    >
+                      + Add Section
+                    </button>
+                  </div>
+                  {proposalSections.map((sec, idx) => (
+                    <div key={sec.id} style={{ display: "grid", gap: 6 }}>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <input
+                          className="input"
+                          aria-label={`Section ${idx + 1} title`}
+                          style={{ fontWeight: 600 }}
+                          value={sec.title}
+                          onChange={(e) =>
+                            setProposalSections((prev) =>
+                              prev.map((s, i) => (i === idx ? { ...s, title: e.target.value } : s)),
+                            )
+                          }
+                        />
+                        {proposalSections.length > 1 ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            aria-label={`Remove section ${idx + 1}`}
+                            onClick={() =>
+                              setProposalSections((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                          >
+                            ✕
+                          </button>
+                        ) : null}
+                      </div>
+                      <RichTextEditor
+                        value={sec.content}
+                        ariaLabel={sec.title || "Section"}
+                        onUploadingChange={(on) => setImageUploads((n) => n + (on ? 1 : -1))}
+                        onChange={(html) =>
+                          setProposalSections((prev) =>
+                            prev.map((s, i) => (i === idx ? { ...s, content: html } : s)),
+                          )
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              <hr className="ui-paper-divider" />
+
+              {/* Editable Line Items Grid: read-only, with the reason, when the lines are locked (#528). */}
+              {linesLockedReason ? (
+                <div
+                  id="ui-paper-lines-locked"
+                  className="notice warn"
+                  role="note"
+                  style={{ marginBottom: 12 }}
+                >
+                  {linesLockedReason}
+                </div>
+              ) : (
+                linesNotice
+              )}
+              <fieldset
+                className="ui-paper-lines-fieldset"
+                disabled={Boolean(linesLockedReason)}
+                title={linesLockedReason}
+                aria-describedby={linesLockedReason ? "ui-paper-lines-locked" : undefined}
+                style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+              >
+                <legend className="sr-only">Lines and totals</legend>
+                <div role="status" className="sr-only">
+                  {lineMoveNote}
+                </div>
+                <span id="ui-paper-line-handle-hint" hidden>
+                  Press the Up or Down arrow to move the line.
+                </span>
+
+                <div
+                  style={{ minWidth: 0, width: "100%", maxWidth: "100%", boxSizing: "border-box" }}
+                >
+                  <div
+                    className="ui-paper-line-grid ui-paper-line-head"
+                    style={{
+                      padding: "6px 0 10px",
                       borderBottom: "1px solid var(--border)",
+                      fontSize: 12.5,
+                      fontWeight: 500,
+                      color: accentColor,
                       minWidth: 0,
                       width: "100%",
                       maxWidth: "100%",
                       boxSizing: "border-box",
                     }}
                   >
-                    <div className="ui-paper-line-item">
-                      <FreeTextCombobox
-                        ariaLabel="Item name"
-                        placeholder="Item name"
-                        inputStyle={{ fontWeight: 600 }}
-                        value={line.name}
-                        options={catalogOptions}
-                        selectedId={
-                          line.itemSourceId
-                            ? `item-${line.itemSourceId}`
-                            : catalogItems.find(
-                                (c) =>
-                                  !c.itemSourceId &&
-                                  c.name.toLowerCase() === line.name.trim().toLowerCase(),
-                              )?.id
-                        }
-                        onPick={(opt) => applyCatalogChoice(idx, line, opt.value, opt.id)}
-                        onChange={(val) => applyCatalogChoice(idx, line, val)}
-                      />
-                      <textarea
-                        className="textarea"
-                        placeholder="Optional line item description..."
-                        style={{
-                          fontSize: 12.5,
-                          color: "#475569",
-                          minHeight: 50,
-                          padding: "6px 10px",
-                        }}
-                        value={line.description ?? ""}
-                        onChange={(e) => updateLine(idx, { description: e.target.value })}
-                      />
-                    </div>
                     <div
                       style={{
                         minWidth: 0,
@@ -2671,158 +2674,7 @@ export function PaperDocumentEditor({
                         boxSizing: "border-box",
                       }}
                     >
-                      <span className="ui-paper-line-phone-label" aria-hidden="true">
-                        Rate
-                      </span>
-                      <DecimalInput
-                        allowNegative
-                        maxDecimals={UNIT_COST_DECIMALS}
-                        aria-label="Rate"
-                        currency={currencyCode}
-                        className="input"
-                        style={{
-                          textAlign: "right",
-                          padding: "0 8px",
-                          minWidth: 0,
-                          width: "100%",
-                          maxWidth: "100%",
-                          boxSizing: "border-box",
-                        }}
-                        value={line.rate}
-                        onValueChange={(rate) => updateLine(idx, { rate })}
-                      />
-                    </div>
-                    <div
-                      style={{
-                        minWidth: 0,
-                        width: "100%",
-                        maxWidth: "100%",
-                        boxSizing: "border-box",
-                      }}
-                    >
-                      <span className="ui-paper-line-phone-label" aria-hidden="true">
-                        Qty
-                      </span>
-                      <DecimalInput
-                        quantity
-                        maxDecimals={QTY_DECIMALS}
-                        aria-label="Qty"
-                        className="input"
-                        style={{
-                          textAlign: "right",
-                          padding: "0 8px",
-                          minWidth: 0,
-                          width: "100%",
-                          maxWidth: "100%",
-                          boxSizing: "border-box",
-                        }}
-                        value={line.qty}
-                        onValueChange={(qty) => updateLine(idx, { qty })}
-                      />
-                      {(() => {
-                        const short = stockShortfall(line);
-                        return short ? (
-                          <div
-                            role="status"
-                            className="badge amber"
-                            title={`Only ${short.available} in stock. Sending this invoice takes the stock below zero.`}
-                            style={{ marginTop: 4, fontSize: 11, whiteSpace: "nowrap" }}
-                          >
-                            Only {short.available} in stock
-                          </div>
-                        ) : null;
-                      })()}
-                    </div>
-                    <div
-                      style={{
-                        minWidth: 0,
-                        width: "100%",
-                        maxWidth: "100%",
-                        boxSizing: "border-box",
-                      }}
-                    >
-                      {([1, 2] as const).map((slot) => {
-                        const name = slot === 1 ? line.taxName1 : line.taxName2;
-                        const pct = slot === 1 ? line.taxPercent1 : line.taxPercent2;
-                        if (slot === 2 && !line.taxName1 && !line.taxName2) return null;
-                        // The same tax can't be charged twice on one line: each list leaves out
-                        // the tax picked in the other slot.
-                        const other = (slot === 1 ? line.taxName2 : line.taxName1)
-                          ?.trim()
-                          .toLowerCase();
-                        const choices = other
-                          ? availableTaxes.filter((t) => t.name.trim().toLowerCase() !== other)
-                          : availableTaxes;
-                        // A long tax name is cut short, never its rate (#269): the select's own
-                        // text is hidden and this label shows the name (with an ellipsis) and rate.
-                        return (
-                          <div
-                            key={slot}
-                            className="ui-paper-tax-select"
-                            style={{ marginTop: slot === 2 ? 4 : 0 }}
-                          >
-                            <select
-                              className="select"
-                              aria-label={slot === 1 ? "Tax" : "Second tax"}
-                              title={name ? `${name} (${pct ?? 0}%)` : undefined}
-                              data-labelled={name ? "" : undefined}
-                              style={{
-                                fontSize: 12,
-                                padding: "4px 6px",
-                                minWidth: 0,
-                                width: "100%",
-                                maxWidth: "100%",
-                                boxSizing: "border-box",
-                              }}
-                              value={name ? `${name}:${pct ?? 0}` : ""}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                if (val === CREATE_TAX) {
-                                  setCreatingTaxFor({ idx, slot });
-                                  return;
-                                }
-                                const idxColon = val.lastIndexOf(":");
-                                const tName = val ? val.slice(0, idxColon) : undefined;
-                                const tPct = val ? Number(val.slice(idxColon + 1)) : undefined;
-                                updateLine(
-                                  idx,
-                                  slot === 1
-                                    ? { taxName1: tName, taxPercent1: tPct }
-                                    : { taxName2: tName, taxPercent2: tPct },
-                                );
-                              }}
-                            >
-                              <option value="">
-                                {slot === 1
-                                  ? availableTaxes.length || !loadedTaxes
-                                    ? "No Tax"
-                                    : "No taxes set up"
-                                  : "No 2nd Tax"}
-                              </option>
-                              {name &&
-                              !availableTaxes.some((t) => t.name === name && t.percent === pct) ? (
-                                <option value={`${name}:${pct ?? 0}`}>
-                                  {name} ({pct ?? 0}%)
-                                </option>
-                              ) : null}
-                              {choices.map((t) => (
-                                <option key={t.id} value={`${t.name}:${t.percent}`}>
-                                  {t.name} ({t.percent}%)
-                                </option>
-                              ))}
-                              {onCreateTax ? (
-                                <option value={CREATE_TAX}>+ Create Tax</option>
-                              ) : null}
-                            </select>
-                            {name ? (
-                              <span className="ui-paper-tax-label" aria-hidden="true">
-                                <span className="ui-paper-tax-name">{name}</span>
-                                <span>({pct ?? 0}%)</span>
-                              </span>
-                            ) : null}
-                          </div>
-                        );
-                      })}
+                      Description
                     </div>
                     <div
                       style={{
@@ -2831,14 +2683,10 @@ export function PaperDocumentEditor({
                         maxWidth: "100%",
                         boxSizing: "border-box",
                         textAlign: "right",
-                        paddingTop: 8,
-                        fontWeight: 600,
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
+                        paddingRight: 8,
                       }}
                     >
-                      {formatMoney(lineTotal, currencyCode)}
+                      Rate
                     </div>
                     <div
                       style={{
@@ -2846,574 +2694,890 @@ export function PaperDocumentEditor({
                         width: "100%",
                         maxWidth: "100%",
                         boxSizing: "border-box",
-                        display: "flex",
-                        justifyContent: "center",
-                        gap: 4,
-                        paddingTop: 6,
+                        textAlign: "right",
+                        paddingRight: 8,
                       }}
                     >
-                      {lines.length > 1 ? (
-                        <button
-                          type="button"
-                          className="ui-paper-line-action ui-paper-line-handle"
-                          ref={(el) => {
-                            lineHandles.current[idx] = el;
-                          }}
-                          draggable={!linesLockedReason}
-                          aria-label={`Reorder line ${idx + 1}${line.name.trim() ? ` (${line.name.trim()})` : ""}`}
-                          aria-describedby="ui-paper-line-handle-hint"
-                          title="Drag to reorder, or press the Up or Down arrow"
-                          onKeyDown={(e) => {
-                            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-                              e.preventDefault();
-                              moveLine(idx, idx + (e.key === "ArrowUp" ? -1 : 1), true);
-                            }
-                          }}
-                          onDragStart={(e) => {
-                            setDragLine(idx);
-                            e.dataTransfer.effectAllowed = "move";
-                            e.dataTransfer.setData("text/plain", String(idx));
-                            const row = e.currentTarget.closest(".ui-paper-line-grid");
-                            if (row) e.dataTransfer.setDragImage(row, 16, 16);
-                          }}
-                          onDragEnd={() => {
-                            setDragLine(null);
-                            setDropLine(null);
-                          }}
-                        >
-                          <span aria-hidden="true">☰</span>
-                        </button>
-                      ) : null}
-                      {lines.length > 1 ? (
-                        <button
-                          type="button"
-                          className="ui-paper-line-action"
-                          onClick={() => removeLine(idx)}
-                          aria-label={`Delete line ${idx + 1}`}
-                          title="Delete line"
-                        >
-                          ✕
-                        </button>
-                      ) : null}
+                      Qty
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div style={{ marginTop: 12 }}>
-              <button
-                type="button"
-                onClick={addLine}
-                style={{
-                  width: "100%",
-                  padding: "10px 14px",
-                  border: "1.5px dashed #cbd5e1",
-                  borderRadius: 6,
-                  background: "#f8fafc",
-                  color: "var(--accent)",
-                  fontWeight: 600,
-                  fontSize: 13.5,
-                  cursor: "pointer",
-                }}
-              >
-                + Add a Line
-              </button>
-              {docType === "invoice" &&
-                renderUnbilledImport?.({
-                  clientId: selectedClient?.id,
-                  currencyCode,
-                  lines,
-                  addLines: (added) => setLines((prev) => appendLines(prev, added)),
-                })}
-            </div>
-
-            {/* Totals & Interactive Discount / Deposit Controls */}
-            <div className="ui-paper-totals-wrap">
-              <div className="ui-paper-totals">
-                <div className="ui-paper-totals-row">
-                  <span className="ui-paper-totals-label">Subtotal</span>
-                  <span className="ui-paper-totals-val">{formatMoney(subtotal, currencyCode)}</span>
-                </div>
-
-                {/* Add a Discount Link / Editor */}
-                <div className="ui-paper-totals-row">
-                  {discountEditorOpen || discountPercent > 0 || discountFlatInput > 0 ? (
-                    <>
-                      <span
-                        className="ui-paper-totals-label"
-                        style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-                      >
-                        Discount
-                        <select
-                          className="select"
-                          aria-label="Discount type"
-                          style={{ minWidth: 54, height: 26, padding: "2px 4px", fontSize: 12 }}
-                          value={discountMode}
-                          onChange={(e) => setDiscountMode(e.target.value as "percent" | "amount")}
-                        >
-                          <option value="percent">%</option>
-                          <option value="amount">{currencyCode}</option>
-                        </select>
-                        {discountMode === "percent" ? (
-                          <DecimalInput
-                            maxDecimals={4}
-                            maxIntegerDigits={3}
-                            className="input"
-                            aria-label="Discount percent"
-                            style={{ width: 64, height: 26, padding: "2px 6px", fontSize: 12 }}
-                            value={discountPercentInput}
-                            onValueChange={(v) => setDiscountPercent(Math.min(100, v))}
-                          />
-                        ) : (
-                          <DecimalInput
-                            className="input"
-                            aria-label="Discount amount"
-                            currency={currencyCode}
-                            style={{ width: 84, height: 26, padding: "2px 6px", fontSize: 12 }}
-                            value={discountFlat}
-                            onValueChange={(v) => {
-                              setDiscountFlat(v);
-                              setCapNote(null);
-                            }}
-                            // More than the subtotal is saved as the subtotal: show that here.
-                            onBlur={() => {
-                              if (discountFlat > subtotal && subtotal >= 0) {
-                                setDiscountFlat(subtotal);
-                                setCapNote(
-                                  `A discount can't be more than the subtotal, so it's ${formatMoney(subtotal, currencyCode)}.`,
-                                );
-                              }
-                            }}
-                          />
-                        )}
-                      </span>
-                      {/* Minus the discount; a discount on a negative subtotal adds back (#704). */}
-                      <span className="ui-paper-totals-val" style={{ color: "#dc2626" }}>
-                        {formatMoney(discountAmount === 0 ? 0 : -discountAmount, currencyCode)}
-                      </span>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setDiscountEditorOpen(true)}
+                    <div
                       style={{
-                        border: "none",
-                        background: "transparent",
-                        color: "var(--accent)",
-                        fontSize: 13,
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        padding: 0,
+                        minWidth: 0,
+                        width: "100%",
+                        maxWidth: "100%",
+                        boxSizing: "border-box",
+                        paddingLeft: 8,
                       }}
                     >
-                      Add a Discount
-                    </button>
-                  )}
-                </div>
-
-                {computedTaxes.map((tax, i) => (
-                  <div key={i} className="ui-paper-totals-row">
-                    <span className="ui-paper-totals-label">
-                      {tax.name} ({tax.percent}%
-                      {tax.registrationNumber ? ` #${tax.registrationNumber}` : ""})
-                    </span>
-                    <span className="ui-paper-totals-val">
-                      {formatMoney(tax.amount, currencyCode)}
-                    </span>
+                      Tax
+                    </div>
+                    <div
+                      style={{
+                        minWidth: 0,
+                        width: "100%",
+                        maxWidth: "100%",
+                        boxSizing: "border-box",
+                        textAlign: "right",
+                      }}
+                    >
+                      Line Total
+                    </div>
+                    <div
+                      style={{
+                        minWidth: 0,
+                        width: "100%",
+                        maxWidth: "100%",
+                        boxSizing: "border-box",
+                      }}
+                    />
                   </div>
-                ))}
 
-                <div className="ui-paper-totals-row is-total">
-                  <span
-                    className="ui-paper-totals-label"
-                    style={{ fontWeight: 600, color: "#1e293b" }}
-                  >
-                    Total
-                  </span>
-                  {/* What the lines add up to, even below zero: the save is refused, not clamped. */}
-                  <span
-                    className="ui-paper-totals-val"
-                    style={signedTotal < 0 ? { color: "#b91c1c" } : undefined}
-                  >
-                    {formatMoney(signedTotal < 0 ? signedTotal : total, currencyCode)}
-                  </span>
-                </div>
-                {totalProblem ? (
-                  <div role="alert" style={{ color: "#b91c1c", fontSize: 12, margin: "4px 0 8px" }}>
-                    {totalProblem}
-                  </div>
-                ) : null}
-                {capNote ? (
-                  <div
-                    role="status"
-                    style={{ color: "#b45309", fontSize: 12, margin: "4px 0 8px" }}
-                  >
-                    {capNote}
-                  </div>
-                ) : null}
-
-                {/* Only an invoice is paid: no Amount Paid row on an estimate, proposal or recurring template (#704). */}
-                {docType !== "estimate" && docType !== "proposal" && !recurringTemplate ? (
-                  <div className="ui-paper-totals-row">
-                    <span className="ui-paper-totals-label">Amount Paid</span>
-                    <span className="ui-paper-totals-val">
-                      {formatMoney(
-                        docType === "invoice"
-                          ? splitInvoicePayments(amountPaid, total, currencyCode).applied
-                          : amountPaid,
-                        currencyCode,
-                      )}
-                    </span>
-                  </div>
-                ) : null}
-
-                <div className="ui-paper-totals-row is-amount-due">
-                  <span className="ui-paper-totals-label">{labels.bottomTotalLabel}</span>
-                  <span
-                    className="ui-paper-totals-val"
-                    style={shownDue < 0 ? { color: "#b91c1c" } : undefined}
-                  >
-                    {formatMoney(shownDue, currencyCode)}
-                  </span>
-                </div>
-
-                {/* Request a Deposit Link / Editor */}
-                {(docType === "invoice" || docType === "estimate" || docType === "proposal") &&
-                !recurringTemplate &&
-                !(docType === "invoice" && schedule) &&
-                // FreshBooks: Request a Deposit goes away once a payment is recorded on the invoice.
-                !(docType === "invoice" && amountPaid > 0 && !hasDeposit && !depositEditorOpen) ? (
-                  <div className="ui-paper-totals-row" style={{ marginTop: 4 }}>
-                    {depositEditorOpen || hasDeposit ? (
-                      <>
-                        <span
-                          className="ui-paper-totals-label"
-                          style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-                        >
-                          Deposit
-                          <select
-                            className="select"
-                            aria-label="Deposit type"
-                            style={{ minWidth: 54, height: 26, padding: "2px 4px", fontSize: 12 }}
-                            value={depositMode}
-                            onChange={(e) => {
-                              const next = switchDepositMode(
-                                {
-                                  mode: depositMode,
-                                  percent: depositPercent,
-                                  flat: depositFlat,
-                                  amount: depositAmount,
-                                  base: totals.depositBase,
-                                },
-                                e.target.value as "percent" | "amount",
-                              );
-                              setDepositMode(next.mode);
-                              setDepositPercent(next.percent);
-                              setDepositFlat(next.flat);
-                              // Keep the editor open even while the new value is still 0.
-                              setDepositEditorOpen(true);
+                  {lines.map((line, idx) => {
+                    const lineTotal = totals.lineTotals[idx] ?? 0;
+                    return (
+                      <div
+                        key={line.id ?? idx}
+                        className={`ui-paper-line-grid${dragLine === idx ? " is-dragging" : ""}${
+                          dropLine === idx && dragLine !== null && dragLine !== idx
+                            ? " is-drop-target"
+                            : ""
+                        }`}
+                        onDragOver={(e) => {
+                          if (dragLine === null) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          if (dropLine !== idx) setDropLine(idx);
+                        }}
+                        onDrop={(e) => {
+                          if (dragLine === null) return;
+                          e.preventDefault();
+                          moveLine(dragLine, idx);
+                          setDragLine(null);
+                          setDropLine(null);
+                        }}
+                        style={{
+                          padding: "12px 0",
+                          borderBottom: "1px solid var(--border)",
+                          minWidth: 0,
+                          width: "100%",
+                          maxWidth: "100%",
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        <div className="ui-paper-line-item">
+                          <FreeTextCombobox
+                            ariaLabel="Item name"
+                            placeholder="Item name"
+                            inputStyle={{ fontWeight: 600 }}
+                            value={line.name}
+                            options={catalogOptions}
+                            selectedId={
+                              line.itemSourceId
+                                ? `item-${line.itemSourceId}`
+                                : catalogItems.find(
+                                    (c) =>
+                                      !c.itemSourceId &&
+                                      c.name.toLowerCase() === line.name.trim().toLowerCase(),
+                                  )?.id
+                            }
+                            onPick={(opt) => applyCatalogChoice(idx, line, opt.value, opt.id)}
+                            onChange={(val) => applyCatalogChoice(idx, line, val)}
+                          />
+                          <textarea
+                            className="textarea"
+                            placeholder="Optional line item description..."
+                            style={{
+                              fontSize: 12.5,
+                              color: "#475569",
+                              minHeight: 50,
+                              padding: "6px 10px",
                             }}
-                          >
-                            <option value="percent">%</option>
-                            <option value="amount">{currencyCode}</option>
-                          </select>
-                          {depositMode === "percent" ? (
-                            <DecimalInput
-                              maxDecimals={4}
-                              maxIntegerDigits={3}
-                              className="input"
-                              aria-label="Deposit percent"
-                              style={{ width: 64, height: 26, padding: "2px 6px", fontSize: 12 }}
-                              value={depositPercent}
-                              onValueChange={(v) => setDepositPercent(Math.min(100, v))}
-                            />
-                          ) : (
-                            <DecimalInput
-                              className="input"
-                              aria-label="Deposit amount"
-                              currency={currencyCode}
-                              style={{ width: 84, height: 26, padding: "2px 6px", fontSize: 12 }}
-                              value={depositFlat}
-                              onValueChange={(v) => {
-                                setDepositFlat(v);
-                                setCapNote(null);
+                            value={line.description ?? ""}
+                            onChange={(e) => updateLine(idx, { description: e.target.value })}
+                          />
+                        </div>
+                        <div
+                          style={{
+                            minWidth: 0,
+                            width: "100%",
+                            maxWidth: "100%",
+                            boxSizing: "border-box",
+                          }}
+                        >
+                          <span className="ui-paper-line-phone-label" aria-hidden="true">
+                            Rate
+                          </span>
+                          <DecimalInput
+                            allowNegative
+                            maxDecimals={UNIT_COST_DECIMALS}
+                            aria-label="Rate"
+                            currency={currencyCode}
+                            className="input"
+                            style={{
+                              textAlign: "right",
+                              padding: "0 8px",
+                              minWidth: 0,
+                              width: "100%",
+                              maxWidth: "100%",
+                              boxSizing: "border-box",
+                            }}
+                            value={line.rate}
+                            onValueChange={(rate) => updateLine(idx, { rate })}
+                          />
+                        </div>
+                        <div
+                          style={{
+                            minWidth: 0,
+                            width: "100%",
+                            maxWidth: "100%",
+                            boxSizing: "border-box",
+                          }}
+                        >
+                          <span className="ui-paper-line-phone-label" aria-hidden="true">
+                            Qty
+                          </span>
+                          <DecimalInput
+                            quantity
+                            maxDecimals={QTY_DECIMALS}
+                            aria-label="Qty"
+                            className="input"
+                            style={{
+                              textAlign: "right",
+                              padding: "0 8px",
+                              minWidth: 0,
+                              width: "100%",
+                              maxWidth: "100%",
+                              boxSizing: "border-box",
+                            }}
+                            value={line.qty}
+                            onValueChange={(qty) => updateLine(idx, { qty })}
+                          />
+                          {(() => {
+                            const short = stockShortfall(line);
+                            return short ? (
+                              <div
+                                role="status"
+                                className="badge amber"
+                                title={`Only ${short.available} in stock. Sending this invoice takes the stock below zero.`}
+                                style={{ marginTop: 4, fontSize: 11, whiteSpace: "nowrap" }}
+                              >
+                                Only {short.available} in stock
+                              </div>
+                            ) : null;
+                          })()}
+                        </div>
+                        <div
+                          style={{
+                            minWidth: 0,
+                            width: "100%",
+                            maxWidth: "100%",
+                            boxSizing: "border-box",
+                          }}
+                        >
+                          {([1, 2] as const).map((slot) => {
+                            const name = slot === 1 ? line.taxName1 : line.taxName2;
+                            const pct = slot === 1 ? line.taxPercent1 : line.taxPercent2;
+                            if (slot === 2 && !line.taxName1 && !line.taxName2) return null;
+                            // The same tax can't be charged twice on one line: each list leaves out
+                            // the tax picked in the other slot.
+                            const other = (slot === 1 ? line.taxName2 : line.taxName1)
+                              ?.trim()
+                              .toLowerCase();
+                            const choices = other
+                              ? availableTaxes.filter((t) => t.name.trim().toLowerCase() !== other)
+                              : availableTaxes;
+                            // A long tax name is cut short, never its rate (#269): the select's own
+                            // text is hidden and this label shows the name (with an ellipsis) and rate.
+                            return (
+                              <div
+                                key={slot}
+                                className="ui-paper-tax-select"
+                                style={{ marginTop: slot === 2 ? 4 : 0 }}
+                              >
+                                <select
+                                  className="select"
+                                  aria-label={slot === 1 ? "Tax" : "Second tax"}
+                                  title={name ? `${name} (${pct ?? 0}%)` : undefined}
+                                  data-labelled={name ? "" : undefined}
+                                  style={{
+                                    fontSize: 12,
+                                    padding: "4px 6px",
+                                    minWidth: 0,
+                                    width: "100%",
+                                    maxWidth: "100%",
+                                    boxSizing: "border-box",
+                                  }}
+                                  value={name ? `${name}:${pct ?? 0}` : ""}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    if (val === CREATE_TAX) {
+                                      setCreatingTaxFor({ idx, slot });
+                                      return;
+                                    }
+                                    const idxColon = val.lastIndexOf(":");
+                                    const tName = val ? val.slice(0, idxColon) : undefined;
+                                    const tPct = val ? Number(val.slice(idxColon + 1)) : undefined;
+                                    updateLine(
+                                      idx,
+                                      slot === 1
+                                        ? { taxName1: tName, taxPercent1: tPct }
+                                        : { taxName2: tName, taxPercent2: tPct },
+                                    );
+                                  }}
+                                >
+                                  <option value="">
+                                    {slot === 1
+                                      ? availableTaxes.length || !loadedTaxes
+                                        ? "No Tax"
+                                        : "No taxes set up"
+                                      : "No 2nd Tax"}
+                                  </option>
+                                  {name &&
+                                  !availableTaxes.some(
+                                    (t) => t.name === name && t.percent === pct,
+                                  ) ? (
+                                    <option value={`${name}:${pct ?? 0}`}>
+                                      {name} ({pct ?? 0}%)
+                                    </option>
+                                  ) : null}
+                                  {choices.map((t) => (
+                                    <option key={t.id} value={`${t.name}:${t.percent}`}>
+                                      {t.name} ({t.percent}%)
+                                    </option>
+                                  ))}
+                                  {onCreateTax ? (
+                                    <option value={CREATE_TAX}>+ Create Tax</option>
+                                  ) : null}
+                                </select>
+                                {name ? (
+                                  <span className="ui-paper-tax-label" aria-hidden="true">
+                                    <span className="ui-paper-tax-name">{name}</span>
+                                    <span>({pct ?? 0}%)</span>
+                                  </span>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div
+                          style={{
+                            minWidth: 0,
+                            width: "100%",
+                            maxWidth: "100%",
+                            boxSizing: "border-box",
+                            textAlign: "right",
+                            paddingTop: 8,
+                            fontWeight: 600,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {formatMoney(lineTotal, currencyCode)}
+                        </div>
+                        <div
+                          style={{
+                            minWidth: 0,
+                            width: "100%",
+                            maxWidth: "100%",
+                            boxSizing: "border-box",
+                            display: "flex",
+                            justifyContent: "center",
+                            gap: 4,
+                            paddingTop: 6,
+                          }}
+                        >
+                          {lines.length > 1 ? (
+                            <button
+                              type="button"
+                              className="ui-paper-line-action ui-paper-line-handle"
+                              ref={(el) => {
+                                lineHandles.current[idx] = el;
                               }}
-                              // More than the total without late fees is saved as that: show it here.
-                              onBlur={() => {
-                                const most = totals.depositBase;
-                                if (depositFlat > most && most >= 0) {
-                                  setDepositFlat(most);
-                                  setCapNote(
-                                    `A deposit can't be more than the total${most < total ? " without late fees" : ""}, so it's ${formatMoney(most, currencyCode)}.`,
-                                  );
+                              draggable={!linesLockedReason}
+                              aria-label={`Reorder line ${idx + 1}${line.name.trim() ? ` (${line.name.trim()})` : ""}`}
+                              aria-describedby="ui-paper-line-handle-hint"
+                              title="Drag to reorder, or press the Up or Down arrow"
+                              onKeyDown={(e) => {
+                                if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                                  e.preventDefault();
+                                  moveLine(idx, idx + (e.key === "ArrowUp" ? -1 : 1), true);
                                 }
                               }}
-                            />
+                              onDragStart={(e) => {
+                                setDragLine(idx);
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", String(idx));
+                                const row = e.currentTarget.closest(".ui-paper-line-grid");
+                                if (row) e.dataTransfer.setDragImage(row, 16, 16);
+                              }}
+                              onDragEnd={() => {
+                                setDragLine(null);
+                                setDropLine(null);
+                              }}
+                            >
+                              <span aria-hidden="true">☰</span>
+                            </button>
+                          ) : null}
+                          {lines.length > 1 ? (
+                            <button
+                              type="button"
+                              className="ui-paper-line-action"
+                              onClick={() => removeLine(idx)}
+                              aria-label={`Delete line ${idx + 1}`}
+                              title="Delete line"
+                            >
+                              ✕
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div style={{ marginTop: 12 }}>
+                  <button
+                    type="button"
+                    onClick={addLine}
+                    style={{
+                      width: "100%",
+                      padding: "10px 14px",
+                      border: "1.5px dashed #cbd5e1",
+                      borderRadius: 6,
+                      background: "#f8fafc",
+                      color: "var(--accent)",
+                      fontWeight: 600,
+                      fontSize: 13.5,
+                      cursor: "pointer",
+                    }}
+                  >
+                    + Add a Line
+                  </button>
+                  {docType === "invoice" &&
+                    renderUnbilledImport?.({
+                      clientId: selectedClient?.id,
+                      currencyCode,
+                      lines,
+                      addLines: (added) => setLines((prev) => appendLines(prev, added)),
+                    })}
+                </div>
+
+                {/* Totals & Interactive Discount / Deposit Controls */}
+                <div className="ui-paper-totals-wrap">
+                  <div className="ui-paper-totals">
+                    <div className="ui-paper-totals-row">
+                      <span className="ui-paper-totals-label">Subtotal</span>
+                      <span className="ui-paper-totals-val">
+                        {formatMoney(subtotal, currencyCode)}
+                      </span>
+                    </div>
+
+                    {/* Add a Discount Link / Editor */}
+                    <div className="ui-paper-totals-row">
+                      {discountEditorOpen || discountPercent > 0 || discountFlatInput > 0 ? (
+                        <>
+                          <span
+                            className="ui-paper-totals-label"
+                            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                          >
+                            Discount
+                            <select
+                              className="select"
+                              aria-label="Discount type"
+                              style={{ minWidth: 54, height: 26, padding: "2px 4px", fontSize: 12 }}
+                              value={discountMode}
+                              onChange={(e) =>
+                                setDiscountMode(e.target.value as "percent" | "amount")
+                              }
+                            >
+                              <option value="percent">%</option>
+                              <option value="amount">{currencyCode}</option>
+                            </select>
+                            {discountMode === "percent" ? (
+                              <DecimalInput
+                                maxDecimals={4}
+                                maxIntegerDigits={3}
+                                className="input"
+                                aria-label="Discount percent"
+                                style={{ width: 64, height: 26, padding: "2px 6px", fontSize: 12 }}
+                                value={discountPercentInput}
+                                onValueChange={(v) => setDiscountPercent(Math.min(100, v))}
+                              />
+                            ) : (
+                              <DecimalInput
+                                className="input"
+                                aria-label="Discount amount"
+                                currency={currencyCode}
+                                style={{ width: 84, height: 26, padding: "2px 6px", fontSize: 12 }}
+                                value={discountFlat}
+                                onValueChange={(v) => {
+                                  setDiscountFlat(v);
+                                  setCapNote(null);
+                                }}
+                                // More than the subtotal is saved as the subtotal: show that here.
+                                onBlur={() => {
+                                  if (discountFlat > subtotal && subtotal >= 0) {
+                                    setDiscountFlat(subtotal);
+                                    setCapNote(
+                                      `A discount can't be more than the subtotal, so it's ${formatMoney(subtotal, currencyCode)}.`,
+                                    );
+                                  }
+                                }}
+                              />
+                            )}
+                          </span>
+                          {/* Minus the discount; a discount on a negative subtotal adds back (#704). */}
+                          <span className="ui-paper-totals-val" style={{ color: "#dc2626" }}>
+                            {formatMoney(discountAmount === 0 ? 0 : -discountAmount, currencyCode)}
+                          </span>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setDiscountEditorOpen(true)}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            color: "var(--accent)",
+                            fontSize: 13,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            padding: 0,
+                          }}
+                        >
+                          Add a Discount
+                        </button>
+                      )}
+                    </div>
+
+                    {computedTaxes.map((tax, i) => (
+                      <div key={i} className="ui-paper-totals-row">
+                        <span className="ui-paper-totals-label">
+                          {tax.name} ({tax.percent}%
+                          {tax.registrationNumber ? ` #${tax.registrationNumber}` : ""})
+                        </span>
+                        <span className="ui-paper-totals-val">
+                          {formatMoney(tax.amount, currencyCode)}
+                        </span>
+                      </div>
+                    ))}
+
+                    <div className="ui-paper-totals-row is-total">
+                      <span
+                        className="ui-paper-totals-label"
+                        style={{ fontWeight: 600, color: "#1e293b" }}
+                      >
+                        Total
+                      </span>
+                      {/* What the lines add up to, even below zero: the save is refused, not clamped. */}
+                      <span
+                        className="ui-paper-totals-val"
+                        style={signedTotal < 0 ? { color: "#b91c1c" } : undefined}
+                      >
+                        {formatMoney(signedTotal < 0 ? signedTotal : total, currencyCode)}
+                      </span>
+                    </div>
+                    {totalProblem ? (
+                      <div
+                        role="alert"
+                        style={{ color: "#b91c1c", fontSize: 12, margin: "4px 0 8px" }}
+                      >
+                        {totalProblem}
+                      </div>
+                    ) : null}
+                    {capNote ? (
+                      <div
+                        role="status"
+                        style={{ color: "#b45309", fontSize: 12, margin: "4px 0 8px" }}
+                      >
+                        {capNote}
+                      </div>
+                    ) : null}
+
+                    {/* Only an invoice is paid: no Amount Paid row on an estimate, proposal or recurring template (#704). */}
+                    {docType !== "estimate" && docType !== "proposal" && !recurringTemplate ? (
+                      <div className="ui-paper-totals-row">
+                        <span className="ui-paper-totals-label">Amount Paid</span>
+                        <span className="ui-paper-totals-val">
+                          {formatMoney(
+                            docType === "invoice"
+                              ? splitInvoicePayments(amountPaid, total, currencyCode).applied
+                              : amountPaid,
+                            currencyCode,
                           )}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    <div className="ui-paper-totals-row is-amount-due">
+                      <span className="ui-paper-totals-label">{labels.bottomTotalLabel}</span>
+                      <span
+                        className="ui-paper-totals-val"
+                        style={shownDue < 0 ? { color: "#b91c1c" } : undefined}
+                      >
+                        {formatMoney(shownDue, currencyCode)}
+                      </span>
+                    </div>
+
+                    {/* Request a Deposit Link / Editor */}
+                    {(docType === "invoice" || docType === "estimate" || docType === "proposal") &&
+                    !recurringTemplate &&
+                    !(docType === "invoice" && schedule) &&
+                    // FreshBooks: Request a Deposit goes away once a payment is recorded on the invoice.
+                    !(
+                      docType === "invoice" &&
+                      amountPaid > 0 &&
+                      !hasDeposit &&
+                      !depositEditorOpen
+                    ) ? (
+                      <div className="ui-paper-totals-row" style={{ marginTop: 4 }}>
+                        {depositEditorOpen || hasDeposit ? (
+                          <>
+                            <span
+                              className="ui-paper-totals-label"
+                              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                            >
+                              Deposit
+                              <select
+                                className="select"
+                                aria-label="Deposit type"
+                                style={{
+                                  minWidth: 54,
+                                  height: 26,
+                                  padding: "2px 4px",
+                                  fontSize: 12,
+                                }}
+                                value={depositMode}
+                                onChange={(e) => {
+                                  const next = switchDepositMode(
+                                    {
+                                      mode: depositMode,
+                                      percent: depositPercent,
+                                      flat: depositFlat,
+                                      amount: depositAmount,
+                                      base: totals.depositBase,
+                                    },
+                                    e.target.value as "percent" | "amount",
+                                  );
+                                  setDepositMode(next.mode);
+                                  setDepositPercent(next.percent);
+                                  setDepositFlat(next.flat);
+                                  // Keep the editor open even while the new value is still 0.
+                                  setDepositEditorOpen(true);
+                                }}
+                              >
+                                <option value="percent">%</option>
+                                <option value="amount">{currencyCode}</option>
+                              </select>
+                              {depositMode === "percent" ? (
+                                <DecimalInput
+                                  maxDecimals={4}
+                                  maxIntegerDigits={3}
+                                  className="input"
+                                  aria-label="Deposit percent"
+                                  style={{
+                                    width: 64,
+                                    height: 26,
+                                    padding: "2px 6px",
+                                    fontSize: 12,
+                                  }}
+                                  value={depositPercent}
+                                  onValueChange={(v) => setDepositPercent(Math.min(100, v))}
+                                />
+                              ) : (
+                                <DecimalInput
+                                  className="input"
+                                  aria-label="Deposit amount"
+                                  currency={currencyCode}
+                                  style={{
+                                    width: 84,
+                                    height: 26,
+                                    padding: "2px 6px",
+                                    fontSize: 12,
+                                  }}
+                                  value={depositFlat}
+                                  onValueChange={(v) => {
+                                    setDepositFlat(v);
+                                    setCapNote(null);
+                                  }}
+                                  // More than the total without late fees is saved as that: show it here.
+                                  onBlur={() => {
+                                    const most = totals.depositBase;
+                                    if (depositFlat > most && most >= 0) {
+                                      setDepositFlat(most);
+                                      setCapNote(
+                                        `A deposit can't be more than the total${most < total ? " without late fees" : ""}, so it's ${formatMoney(most, currencyCode)}.`,
+                                      );
+                                    }
+                                  }}
+                                />
+                              )}
+                              <button
+                                type="button"
+                                aria-label="Remove deposit"
+                                title="Remove deposit"
+                                onClick={() => {
+                                  setDepositPercent(0);
+                                  setDepositFlat(0);
+                                  setDepositEditorOpen(false);
+                                }}
+                                style={{
+                                  border: "none",
+                                  background: "transparent",
+                                  color: "var(--text-faint)",
+                                  cursor: "pointer",
+                                  fontSize: 14,
+                                  padding: 2,
+                                }}
+                              >
+                                ✕
+                              </button>
+                            </span>
+                            <span className="ui-paper-totals-val" style={{ fontWeight: 600 }}>
+                              {formatMoney(depositAmount, currencyCode)}
+                            </span>
+                          </>
+                        ) : (
                           <button
                             type="button"
-                            aria-label="Remove deposit"
-                            title="Remove deposit"
-                            onClick={() => {
-                              setDepositPercent(0);
-                              setDepositFlat(0);
-                              setDepositEditorOpen(false);
-                            }}
+                            onClick={() => setDepositEditorOpen(true)}
                             style={{
                               border: "none",
                               background: "transparent",
-                              color: "var(--text-faint)",
+                              color: "var(--accent)",
+                              fontSize: 13,
+                              fontWeight: 600,
                               cursor: "pointer",
-                              fontSize: 14,
-                              padding: 2,
+                              padding: 0,
                             }}
                           >
-                            ✕
+                            Request a Deposit
                           </button>
-                        </span>
-                        <span className="ui-paper-totals-val" style={{ fontWeight: 600 }}>
-                          {formatMoney(depositAmount, currencyCode)}
-                        </span>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setDepositEditorOpen(true)}
-                        style={{
-                          border: "none",
-                          background: "transparent",
-                          color: "var(--accent)",
-                          fontSize: 13,
-                          fontWeight: 600,
-                          cursor: "pointer",
-                          padding: 0,
-                        }}
-                      >
-                        Request a Deposit
-                      </button>
-                    )}
-                  </div>
-                ) : null}
+                        )}
+                      </div>
+                    ) : null}
 
-                {/* Add a Payment Schedule (invoices; not together with a deposit) */}
-                {docType === "invoice" && !recurringTemplate && !schedule && !hasDeposit ? (
-                  <div className="ui-paper-totals-row" style={{ marginTop: 4 }}>
+                    {/* Add a Payment Schedule (invoices; not together with a deposit) */}
+                    {docType === "invoice" && !recurringTemplate && !schedule && !hasDeposit ? (
+                      <div className="ui-paper-totals-row" style={{ marginTop: 4 }}>
+                        <button
+                          type="button"
+                          onClick={() => setSchedule(evenSchedule(2, dueDate || todayIso))}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            color: "var(--accent)",
+                            fontSize: 13,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            padding: 0,
+                          }}
+                        >
+                          Add a Payment Schedule
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </fieldset>
+
+              {docType === "invoice" && schedule ? (
+                <div
+                  className="ui-paper-schedule-editor"
+                  aria-label="Payment schedule"
+                  style={{
+                    marginTop: 16,
+                    padding: 14,
+                    border: "1px solid #e2e8f0",
+                    borderRadius: 6,
+                    background: "#f8fafc",
+                    fontSize: 13,
+                  }}
+                >
+                  <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                    <strong style={{ marginRight: "auto" }}>Payment Schedule</strong>
+                    <label style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                      Installments
+                      <select
+                        className="select"
+                        aria-label="Number of installments"
+                        style={{ width: 64, height: 28, fontSize: 12 }}
+                        value={schedule.installments.length}
+                        onChange={(e) => setInstallmentCount(Number(e.target.value))}
+                      >
+                        {Array.from(
+                          { length: MAX_INSTALLMENTS - MIN_INSTALLMENTS + 1 },
+                          (_, i) => i + MIN_INSTALLMENTS,
+                        ).map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <select
+                      className="select"
+                      aria-label="Installment type"
+                      style={{ minWidth: 64, height: 28, fontSize: 12 }}
+                      value={schedule.mode}
+                      onChange={(e) => setScheduleMode(e.target.value as "percent" | "amount")}
+                    >
+                      <option value="percent">%</option>
+                      <option value="amount">{currencyCode}</option>
+                    </select>
                     <button
                       type="button"
-                      onClick={() => setSchedule(evenSchedule(2, dueDate || todayIso))}
-                      style={{
-                        border: "none",
-                        background: "transparent",
-                        color: "var(--accent)",
-                        fontSize: 13,
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        padding: 0,
-                      }}
+                      className="btn btn-secondary"
+                      onClick={() => setSchedule(null)}
                     >
-                      Add a Payment Schedule
+                      Remove
                     </button>
                   </div>
-                ) : null}
-              </div>
-            </div>
-          </fieldset>
-
-          {docType === "invoice" && schedule ? (
-            <div
-              className="ui-paper-schedule-editor"
-              aria-label="Payment schedule"
-              style={{
-                marginTop: 16,
-                padding: 14,
-                border: "1px solid #e2e8f0",
-                borderRadius: 6,
-                background: "#f8fafc",
-                fontSize: 13,
-              }}
-            >
-              <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                <strong style={{ marginRight: "auto" }}>Payment Schedule</strong>
-                <label style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
-                  Installments
-                  <select
-                    className="select"
-                    aria-label="Number of installments"
-                    style={{ width: 64, height: 28, fontSize: 12 }}
-                    value={schedule.installments.length}
-                    onChange={(e) => setInstallmentCount(Number(e.target.value))}
-                  >
-                    {Array.from(
-                      { length: MAX_INSTALLMENTS - MIN_INSTALLMENTS + 1 },
-                      (_, i) => i + MIN_INSTALLMENTS,
-                    ).map((n) => (
-                      <option key={n} value={n}>
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <select
-                  className="select"
-                  aria-label="Installment type"
-                  style={{ minWidth: 64, height: 28, fontSize: 12 }}
-                  value={schedule.mode}
-                  onChange={(e) => setScheduleMode(e.target.value as "percent" | "amount")}
-                >
-                  <option value="percent">%</option>
-                  <option value="amount">{currencyCode}</option>
-                </select>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setSchedule(null)}
-                >
-                  Remove
-                </button>
-              </div>
-              <table style={{ width: "100%", marginTop: 10, borderCollapse: "collapse" }}>
-                <thead>
-                  <tr style={{ textAlign: "left", color: "#64748b", fontSize: 12 }}>
-                    <th style={{ fontWeight: 600 }}>Installment</th>
-                    <th style={{ fontWeight: 600 }}>Due date</th>
-                    <th style={{ fontWeight: 600 }}>
-                      {schedule.mode === "percent" ? "Percent" : "Amount"}
-                    </th>
-                    <th style={{ fontWeight: 600, textAlign: "right" }}>Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {schedule.installments.map((inst, i) => (
-                    <tr key={i}>
-                      <td style={{ padding: "4px 0" }}>{i + 1}</td>
-                      <td>
-                        <DatePicker
-                          aria-label={`Installment ${i + 1} due date`}
-                          style={{ height: 28, fontSize: 12 }}
-                          value={inst.dueDate}
-                          onChange={(v) => updateInstallment(i, { dueDate: v })}
-                        />
-                      </td>
-                      <td>
-                        <DecimalInput
-                          maxIntegerDigits={schedule.mode === "percent" ? 3 : 9}
-                          className="input"
-                          aria-label={`Installment ${i + 1} ${schedule.mode === "percent" ? "percent" : "amount"}`}
-                          currency={schedule.mode === "percent" ? undefined : currencyCode}
-                          style={{ width: 96, height: 28, fontSize: 12 }}
-                          value={inst.value}
-                          onValueChange={(_, value) => updateInstallment(i, { value })}
-                        />
-                      </td>
-                      <td style={{ textAlign: "right" }}>
-                        {formatMoney((scheduleAmounts[i] ?? 0) / scaleFactor, currencyCode)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {scheduleError ? (
-                <div role="alert" style={{ color: "#b91c1c", marginTop: 8 }}>
-                  {scheduleError}
+                  <table style={{ width: "100%", marginTop: 10, borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ textAlign: "left", color: "#64748b", fontSize: 12 }}>
+                        <th style={{ fontWeight: 600 }}>Installment</th>
+                        <th style={{ fontWeight: 600 }}>Due date</th>
+                        <th style={{ fontWeight: 600 }}>
+                          {schedule.mode === "percent" ? "Percent" : "Amount"}
+                        </th>
+                        <th style={{ fontWeight: 600, textAlign: "right" }}>Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {schedule.installments.map((inst, i) => (
+                        <tr key={i}>
+                          <td style={{ padding: "4px 0" }}>{i + 1}</td>
+                          <td>
+                            <DatePicker
+                              aria-label={`Installment ${i + 1} due date`}
+                              style={{ height: 28, fontSize: 12 }}
+                              value={inst.dueDate}
+                              onChange={(v) => updateInstallment(i, { dueDate: v })}
+                            />
+                          </td>
+                          <td>
+                            <DecimalInput
+                              maxIntegerDigits={schedule.mode === "percent" ? 3 : 9}
+                              className="input"
+                              aria-label={`Installment ${i + 1} ${schedule.mode === "percent" ? "percent" : "amount"}`}
+                              currency={schedule.mode === "percent" ? undefined : currencyCode}
+                              style={{ width: 96, height: 28, fontSize: 12 }}
+                              value={inst.value}
+                              onValueChange={(_, value) => updateInstallment(i, { value })}
+                            />
+                          </td>
+                          <td style={{ textAlign: "right" }}>
+                            {formatMoney((scheduleAmounts[i] ?? 0) / scaleFactor, currencyCode)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {scheduleError ? (
+                    <div role="alert" style={{ color: "#b91c1c", marginTop: 8 }}>
+                      {scheduleError}
+                    </div>
+                  ) : null}
+                  <div style={{ color: "#64748b", marginTop: 8, fontSize: 12 }}>
+                    Reminders go out for each installment. The schedule doesn't change the invoice's
+                    status: set the due date to the last installment so it isn't overdue early.
+                    {lastInstallmentDate && lastInstallmentDate !== dueDate ? (
+                      <>
+                        {" "}
+                        <button
+                          type="button"
+                          onClick={() => chooseDueDate(lastInstallmentDate)}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            color: "var(--accent)",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            padding: 0,
+                            fontSize: 12,
+                          }}
+                        >
+                          Use {formatDate(lastInstallmentDate)} as the due date
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
-              <div style={{ color: "#64748b", marginTop: 8, fontSize: 12 }}>
-                Reminders go out for each installment. The schedule doesn't change the invoice's
-                status: set the due date to the last installment so it isn't overdue early.
-                {lastInstallmentDate && lastInstallmentDate !== dueDate ? (
-                  <>
-                    {" "}
-                    <button
-                      type="button"
-                      onClick={() => chooseDueDate(lastInstallmentDate)}
-                      style={{
-                        border: "none",
-                        background: "transparent",
-                        color: "var(--accent)",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                        padding: 0,
-                        fontSize: 12,
-                      }}
-                    >
-                      Use {formatDate(lastInstallmentDate)} as the due date
-                    </button>
-                  </>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
 
-          {/* Notes & Terms Inputs */}
-          <div className="ui-paper-footer">
-            <div>
-              <div className="ui-paper-label">Notes</div>
-              <textarea
-                aria-label="Notes"
-                className="textarea"
-                style={{ minHeight: 58, fontSize: 13 }}
-                placeholder={
-                  docType === "estimate" || docType === "proposal"
-                    ? "Enter notes or project details visible to client..."
-                    : docType === "credit_note"
-                      ? "Enter notes visible to client..."
-                      : "Enter notes or bank transfer details visible to client..."
-                }
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-              />
-            </div>
-            <div>
-              <div className="ui-paper-label">Terms</div>
-              <textarea
-                aria-label="Terms"
-                className="textarea"
-                style={{ minHeight: 58, fontSize: 13 }}
-                placeholder={
-                  docType === "proposal"
-                    ? "Enter proposal terms, deposit or validity period..."
-                    : docType === "estimate"
-                      ? w("Enter estimate terms, deposit or validity period...")
-                      : docType === "credit_note"
-                        ? "Enter credit terms or conditions..."
-                        : "Enter payment terms or late fee policy..."
-                }
-                value={terms}
-                onChange={(e) => setTerms(e.target.value)}
-              />
+              {/* Notes & Terms Inputs */}
+              <div className="ui-paper-footer">
+                <div>
+                  <div className="ui-paper-label">Notes</div>
+                  <textarea
+                    aria-label="Notes"
+                    className="textarea"
+                    style={{ minHeight: 58, fontSize: 13 }}
+                    placeholder={
+                      docType === "estimate" || docType === "proposal"
+                        ? "Enter notes or project details visible to client..."
+                        : docType === "credit_note"
+                          ? "Enter notes visible to client..."
+                          : "Enter notes or bank transfer details visible to client..."
+                    }
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <div className="ui-paper-label">Terms</div>
+                  <textarea
+                    aria-label="Terms"
+                    className="textarea"
+                    style={{ minHeight: 58, fontSize: 13 }}
+                    placeholder={
+                      docType === "proposal"
+                        ? "Enter proposal terms, deposit or validity period..."
+                        : docType === "estimate"
+                          ? w("Enter estimate terms, deposit or validity period...")
+                          : docType === "credit_note"
+                            ? "Enter credit terms or conditions..."
+                            : "Enter payment terms or late fee policy..."
+                    }
+                    value={terms}
+                    onChange={(e) => setTerms(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {attachmentsSlot}
+
+              {/* Attachment names saved on imported documents (the files themselves weren't imported) */}
+              {attachments.length > 0 ? (
+                <div style={{ marginTop: 24, paddingTop: 16, borderTop: "1px dashed #cbd5e1" }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600, color: "#64748b" }}>
+                    Attachments ({attachments.length})
+                  </span>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                    {attachments.map((att, idx) => (
+                      <span
+                        key={idx}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "4px 10px",
+                          borderRadius: 999,
+                          background: "#f1f5f9",
+                          fontSize: 12,
+                          color: "#334155",
+                        }}
+                      >
+                        {att.name} {att.size ? `(${att.size})` : ""}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
           </div>
-
-          {attachmentsSlot}
-
-          {/* Attachment names saved on imported documents (the files themselves weren't imported) */}
-          {attachments.length > 0 ? (
-            <div style={{ marginTop: 24, paddingTop: 16, borderTop: "1px dashed #cbd5e1" }}>
-              <span style={{ fontSize: 12.5, fontWeight: 600, color: "#64748b" }}>
-                Attachments ({attachments.length})
-              </span>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-                {attachments.map((att, idx) => (
-                  <span
-                    key={idx}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      padding: "4px 10px",
-                      borderRadius: 999,
-                      background: "#f1f5f9",
-                      fontSize: 12,
-                      color: "#334155",
-                    }}
-                  >
-                    {att.name} {att.size ? `(${att.size})` : ""}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : null}
         </div>
 
         {/* Right Column: "Settings for this Invoice/Estimate" Panel */}
@@ -3491,20 +3655,7 @@ export function PaperDocumentEditor({
                             gap: 5,
                           }}
                         >
-                          <div
-                            style={{
-                              width: "100%",
-                              height: 20,
-                              borderRadius: 3,
-                              background: "var(--surface-muted)",
-                              borderTop:
-                                tpl.value === "modern"
-                                  ? `4px solid ${accentColor}`
-                                  : tpl.value === "classic"
-                                    ? `2px solid ${accentColor}`
-                                    : "1px solid var(--border-strong)",
-                            }}
-                          />
+                          <TemplateThumbnail template={tpl.value} accentColor={accentColor} />
                           {tpl.label}
                         </button>
                       );

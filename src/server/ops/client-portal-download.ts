@@ -18,7 +18,7 @@ import {
   generateInvoicePdfBuffer,
   pdfWithFonts,
 } from "../services/pdf-service";
-import { loadDocumentLogo } from "../services/document-assets";
+import { loadDocumentImages } from "../services/document-assets";
 import { getBusinessProfile } from "../settings-store";
 import { usesQuotes } from "../../shared/document-i18n";
 import { requirePortalAuth } from "./client-portal";
@@ -136,7 +136,7 @@ export const portalDownload = defineOp({
 /**
  * One PDF of a portal download, made by the route for each document `portal.download` listed.
  * Checked again on its own (the portal session's client, no drafts), so it never gives out more
- * than the client's own document. The logo is decoded once and reused (loadDocumentLogo).
+ * than the client's own document. The logo is decoded once and reused (loadDocumentImages).
  */
 export const portalDownloadDocument = defineOp({
   access: "public",
@@ -145,19 +145,17 @@ export const portalDownloadDocument = defineOp({
     // Ten downloads a minute of up to 50 documents each, as portal.download allows.
     publicRateLimit(ctx, "portal-download-document", 10 * MAX_PORTAL_DOWNLOAD);
     const { client } = requirePortalAuth(ctx);
-    const logo = await loadDocumentLogo(ctx.db, ctx.storage);
+    const images = await loadDocumentImages(ctx.db, ctx.storage);
     if (kind === "invoice") {
       const inv = ownInvoice(ctx, client.sourceId, token);
       const bytes = await pdfWithFonts(() =>
-        generateInvoicePdfBuffer(ctx.db, inv.sourceId, { logo }),
+        generateInvoicePdfBuffer(ctx.db, inv.sourceId, images),
       );
       if (!bytes) throw new OpError(404, "Invoice not found");
       return { bytes: new Uint8Array(bytes) };
     }
     const est = ownEstimate(ctx, client.sourceId, token);
-    const bytes = await pdfWithFonts(() =>
-      generateEstimatePdfBuffer(ctx.db, est.sourceId, { logo }),
-    );
+    const bytes = await pdfWithFonts(() => generateEstimatePdfBuffer(ctx.db, est.sourceId, images));
     if (!bytes) throw new OpError(404, "Estimate not found");
     return { bytes: new Uint8Array(bytes) };
   },

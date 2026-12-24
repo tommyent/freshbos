@@ -90,6 +90,7 @@ const DEFAULT_SETTINGS: Record<string, Section> = {
     dateFormat: "",
     industry: "",
     logoFileSourceId: "",
+    bannerFileSourceId: "",
   },
   finance: {
     defaultCurrency: "",
@@ -102,7 +103,7 @@ const DEFAULT_SETTINGS: Record<string, Section> = {
   brand: {
     accentColor: "",
     themePrimaryColor: "",
-    template: "Modern",
+    template: "Simple",
     font: "Modern",
     themeFontName: "",
   },
@@ -596,15 +597,22 @@ function syncBusinessRow(db: DatabaseClient, businessBody: Record<string, unknow
 }
 
 /**
- * URL the client (and public portal) can load the business logo from, or "". A business other than
- * #1 names itself: an `<img>` sends no business header, and client pages ignore the staff cookie.
+ * URL the client (and public portal) can load the business logo or Modern's banner from, or "". A
+ * business other than #1 names itself: an `<img>` sends no business header, and client pages ignore
+ * the staff cookie.
  */
-export function logoUrlFor(db: object, logoFileSourceId: string | null | undefined): string {
-  if (!logoFileSourceId) return "";
+export function logoUrlFor(
+  db: object,
+  fileSourceId: string | null | undefined,
+  image: "logo" | "banner" = "logo",
+): string {
+  if (!fileSourceId) return "";
   const business = nonPrimaryBusinessId(db);
-  return business
-    ? `/api/public/logo?business=${encodeURIComponent(business)}`
-    : "/api/public/logo";
+  const query = new URLSearchParams({
+    ...(image === "banner" ? { image } : {}),
+    ...(business ? { business } : {}),
+  }).toString();
+  return `/api/public/logo${query ? `?${query}` : ""}`;
 }
 
 /**
@@ -640,6 +648,7 @@ export function getBusinessProfile(db: DatabaseClient): BusinessProfile {
     timezone: str(b.timezone) || EMPTY_BUSINESS_PROFILE.timezone,
     taxNumber: str(f.taxNumber),
     logoUrl: logoUrlFor(db, str(b.logoFileSourceId)),
+    bannerUrl: logoUrlFor(db, str(b.bannerFileSourceId), "banner"),
     fiscalYearStartMonth: fiscalStart.month,
     fiscalYearStartDay: fiscalStart.day,
     documentBrand: documentBrandFrom(all),
@@ -684,6 +693,7 @@ const PROFILE_TO_SETTINGS: Record<keyof BusinessProfile, [string, string] | null
   timezone: ["business", "timezone"],
   taxNumber: ["finance", "taxNumber"],
   logoUrl: null,
+  bannerUrl: null,
   fiscalYearStartMonth: null,
   fiscalYearStartDay: null,
   documentBrand: null,

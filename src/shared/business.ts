@@ -33,6 +33,8 @@ export type BusinessProfile = {
   /** Tax / VAT / GST registration number shown on documents. Empty when none. */
   taxNumber: string;
   logoUrl: string;
+  /** The picture under the band of documents in the Modern template, or "". */
+  bannerUrl: string;
   /** Month (1-12) the fiscal year starts in (from Settings → fiscal year end). Read-only here. */
   fiscalYearStartMonth: number;
   /** Day of that month the fiscal year starts on: 1 unless the year end isn't a month end. */
@@ -70,6 +72,7 @@ export const EMPTY_BUSINESS_PROFILE: BusinessProfile = {
   timezone: "UTC",
   taxNumber: "",
   logoUrl: "",
+  bannerUrl: "",
   fiscalYearStartMonth: 1,
   fiscalYearStartDay: 1,
   documentBrand: DEFAULT_DOCUMENT_BRAND,

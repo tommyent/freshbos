@@ -308,32 +308,216 @@
 .doc-attachments-hint {
   margin-left: 10px;
 }
-/* Document templates (Settings → Brand Appearance → Template Style). Modern is the default look above.
- * Classic: an accent band along the top of the sheet, a thin rule and spaced capital labels.
- * Simple: no accent fills or heavy rules; labels and table headings in muted ink. */
-.ui-paper-sheet.ui-paper-tpl-classic {
-  border-top: 8px solid var(--paper-accent, #1e293b);
+/* Document templates (Settings → Brand Appearance → Template Style), FreshBooks' three layouts.
+ * Simple is the look above. Classic and Modern move the same blocks (PaperDocumentSheet and the
+ * editor) once the sheet is wide enough; on a narrow one they stack as Simple does. */
+.ui-paper-thumb {
+  width: 100%;
+  border-radius: 3px;
+  border: 1px solid var(--border);
 }
-.ui-paper-tpl-classic .ui-paper-divider {
-  height: 1px;
+
+/* Classic: both addresses at the left, one under the other, for a window envelope; the logo and a
+ * small table of the document's details at the right. */
+@container paper (min-width: 561px) {
+  .ui-paper-tpl-classic .ui-paper-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 300px);
+    grid-template-rows: auto auto auto 1fr;
+    column-gap: 32px;
+  }
+  .ui-paper-tpl-classic .ui-paper-top,
+  .ui-paper-tpl-classic .ui-paper-meta-grid {
+    display: contents;
+  }
+  .ui-paper-tpl-classic .ui-paper-logo {
+    grid-area: 1 / 2;
+    justify-self: end;
+    text-align: right;
+  }
+  .ui-paper-tpl-classic .ui-paper-sender {
+    grid-area: 1 / 1;
+    text-align: left;
+    min-height: 90px;
+  }
+  .ui-paper-tpl-classic .ui-paper-meta-grid > :nth-child(1) {
+    grid-area: 2 / 1 / span 3;
+    margin-top: 48px;
+  }
+  .ui-paper-tpl-classic .ui-paper-meta-grid > :nth-child(3) {
+    grid-area: 2 / 2;
+    margin-top: 48px;
+  }
+  .ui-paper-tpl-classic .ui-paper-meta-grid > :nth-child(2) {
+    grid-area: 3 / 2;
+  }
+  .ui-paper-tpl-classic .ui-paper-amount-due-box {
+    grid-area: 4 / 2;
+    align-self: start;
+    border-top: 2px solid var(--paper-accent, #1e293b);
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+  .ui-paper-tpl-classic .ui-paper-body {
+    grid-area: 5 / 1 / auto / span 2;
+    min-width: 0;
+  }
+  .ui-paper-tpl-classic .ui-paper-field,
+  .ui-paper-tpl-classic .ui-paper-amount-due-box {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    column-gap: 16px;
+  }
+  .ui-paper-sheet.ui-paper-tpl-classic .ui-paper-field {
+    margin: 0;
+    padding: 3px 0;
+  }
+  .ui-paper-tpl-classic .ui-paper-field .ui-paper-label,
+  .ui-paper-tpl-classic .ui-paper-amount-due-box .ui-paper-label {
+    margin: 0;
+  }
+  .ui-paper-tpl-classic .ui-paper-amount-due-value {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0;
+  }
+  /* An address in a window has no label; screen readers still get it. */
+  .doc-view .ui-paper-tpl-classic .ui-paper-meta-grid > :nth-child(1) > .ui-paper-label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .ui-paper-editor-layout .ui-paper-tpl-classic .ui-paper-field > :not(.ui-paper-label) {
+    flex: 0 0 160px;
+  }
+  .ui-paper-editor-layout .ui-paper-tpl-classic .ui-paper-field > [role="alert"] {
+    flex-basis: 100%;
+  }
 }
-.ui-paper-tpl-classic .ui-paper-label,
-.ui-paper-tpl-classic .ui-paper-lines-table th {
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  font-size: 11.5px;
+
+/* Modern: a band in the accent colour across the top, and the details in a column at the right. */
+.ui-paper-tpl-band .ui-paper-top {
+  margin: calc(-1 * var(--paper-pad-top)) calc(-1 * var(--paper-pad-side)) 0;
+  padding: 30px var(--paper-pad-side);
+  min-height: 120px;
+  box-sizing: border-box;
+  border-radius: 7px 7px 0 0;
+  background: var(--paper-accent, #1e293b);
+  print-color-adjust: exact;
+  font-size: 13.5px;
+  line-height: 1.45;
 }
-.ui-paper-tpl-classic .ui-paper-sender strong {
-  color: var(--paper-accent, #1e293b);
+.ui-paper-tpl-band .ui-paper-top,
+.ui-paper-tpl-band .ui-paper-top :is(.ui-paper-sender, .ui-paper-edit-business) {
+  color: var(--paper-on-accent, #ffffff);
 }
-.ui-paper-tpl-simple .ui-paper-divider {
-  height: 1px;
-  background: #cbd5e1;
+.ui-paper-banner {
+  display: block;
+  grid-column: 1 / -1;
+  width: calc(100% + 2 * var(--paper-pad-side));
+  max-width: none;
+  aspect-ratio: 816 / 190;
+  object-fit: cover;
+  margin: 0 calc(-1 * var(--paper-pad-side));
 }
-.ui-paper-tpl-simple .ui-paper-label,
-.ui-paper-tpl-simple .ui-paper-lines-table th,
-.ui-paper-tpl-simple .ui-paper-totals-row.is-amount-due .ui-paper-totals-label {
-  color: #475569;
+.ui-paper-band-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ui-paper-band-name strong {
+  display: block;
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+.ui-paper-tpl-band
+  :is(
+    .ui-paper-label,
+    .ui-paper-lines-table th,
+    .ui-paper-totals-row.is-amount-due .ui-paper-totals-label
+  ) {
+  font-weight: 700;
+}
+.ui-paper-tpl-band:not(.is-wide) .ui-paper-divider {
+  display: none;
+}
+.ui-paper-tpl-band:not(.is-wide) .ui-paper-body {
+  padding-top: 34px;
+}
+.ui-paper-tpl-band .ui-paper-proposal-sections {
+  margin-top: 0 !important;
+}
+@container paper (min-width: 561px) {
+  .ui-paper-tpl-band:not(.is-editor, .is-wide) .ui-paper-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 190px;
+  }
+  .ui-paper-tpl-band:not(.is-editor, .is-wide) .ui-paper-top {
+    grid-column: 1 / -1;
+  }
+  .ui-paper-tpl-band:not(.is-editor, .is-wide) .ui-paper-body {
+    grid-area: 3 / 1;
+    min-width: 0;
+    padding-right: 28px;
+  }
+  .ui-paper-sheet.ui-paper-tpl-band:not(.is-editor, .is-wide) .ui-paper-meta-grid {
+    grid-area: 3 / 2;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 22px;
+    margin: 34px 0 0;
+    padding-left: 24px;
+    border-left: 1px dotted #94a3b8;
+    text-align: right;
+  }
+  .ui-paper-tpl-band:not(.is-editor, .is-wide) .ui-paper-amount-due-box {
+    order: -1;
+  }
+  .ui-paper-tpl-band:not(.is-editor, .is-wide) .ui-paper-meta-grid > :nth-child(2) {
+    order: 1;
+  }
+}
+/* The editor's fields need more room beside its lines. */
+@container paper (min-width: 800px) {
+  .ui-paper-tpl-band.is-editor .ui-paper-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 210px;
+  }
+  .ui-paper-tpl-band.is-editor .ui-paper-top {
+    grid-column: 1 / -1;
+  }
+  .ui-paper-tpl-band.is-editor .ui-paper-body {
+    grid-area: 3 / 1;
+    min-width: 0;
+    padding-right: 28px;
+  }
+  .ui-paper-sheet.ui-paper-tpl-band.is-editor .ui-paper-meta-grid {
+    grid-area: 3 / 2;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 22px;
+    margin: 34px 0 0;
+    padding-left: 24px;
+    border-left: 1px dotted #94a3b8;
+    text-align: right;
+  }
+  .ui-paper-tpl-band.is-editor .ui-paper-amount-due-box {
+    order: -1;
+  }
+  .ui-paper-tpl-band.is-editor .ui-paper-client-actions {
+    justify-content: flex-end;
+  }
+  .ui-paper-tpl-band.is-editor .ui-paper-client-picker {
+    right: 0;
+    left: auto;
+    text-align: left;
+  }
+  .ui-paper-tpl-band.is-editor .ui-paper-meta-grid > :nth-child(2) {
+    order: 1;
+  }
 }
 
 /* An invoice's payment schedule, under the totals. */

@@ -79,10 +79,9 @@ describe("settingsToSave", () => {
     expect(settingsToSave(saved, { ...saved, name: "Acme" })).toEqual({ name: "Acme" });
   });
 
-  it("leaves the logo out: it was saved when it was uploaded", () => {
-    const brand = { logoId: "", logoUrl: "", showLogo: false };
-    expect(settingsToSave(brand, { logoId: "f1", logoUrl: "/f1", showLogo: true })).toEqual({
-      showLogo: true,
-    });
+  it("leaves the logo and banner out: they were saved when they were uploaded", () => {
+    const brand = { logoId: "", logoUrl: "", bannerUrl: "", showLogo: false };
+    const form = { logoId: "f1", logoUrl: "/f1", bannerUrl: "/f2", showLogo: true };
+    expect(settingsToSave(brand, form)).toEqual({ showLogo: true });
   });
 });

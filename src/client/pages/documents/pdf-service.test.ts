@@ -55,7 +55,7 @@ function setup() {
 }
 
 describe("pdf-service", () => {
-  it("keeps the sheet's payment schedule columns and heading case in print and PDF", () => {
+  it("keeps the sheet's payment schedule columns and headings in print and PDF", () => {
     const db = setup();
     db.update(invoices)
       .set({
@@ -76,7 +76,7 @@ describe("pdf-service", () => {
     expect(html).toContain("<th>Installment</th><th>Due Date</th><th>Amount</th><th>Status</th>");
     expect(html).toContain("<td>1 of 2</td>");
     const boxes = pdfTextBoxes(generateInvoicePdfBuffer(db, "inv-1")!);
-    expect(boxes.some((b) => b.text === "PAYMENT SCHEDULE")).toBe(true);
+    expect(boxes.some((b) => b.text === "Payment Schedule")).toBe(true);
     expect(boxes.find((b) => b.text === "Installment")).toMatchObject({
       bold: false,
       fontSize: 8.6,

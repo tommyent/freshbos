@@ -24,9 +24,10 @@ export function settingsToSave(
   { confirmSending = false }: { confirmSending?: boolean } = {},
 ): Values {
   const changes: Values = changedFields(opened, form);
-  // The logo is saved on the business when it's uploaded.
+  // The logo and the banner are saved on the business when they're uploaded.
   delete changes.logoId;
   delete changes.logoUrl;
+  delete changes.bannerUrl;
   if (changes.templates)
     changes.templates = changedFields(opened.templates as Values, form.templates as Values);
   const withShown = (fields: string[]) => {

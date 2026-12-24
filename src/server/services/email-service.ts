@@ -23,7 +23,7 @@ import { formatMoney, getBusinessProfile, readSettings } from "../settings-store
 import {
   clientAccountUrl,
   documentStorage,
-  loadDocumentLogo,
+  loadDocumentImages,
   onlinePaymentReady,
   portalUrlFor,
 } from "./document-assets";
@@ -853,7 +853,7 @@ async function generatePdfAttachment(
   clientSourceId: string | null,
   period: { start?: string; end?: string; currency?: string } = {},
 ): Promise<PdfAttachment | null> {
-  const options = { logo: await loadDocumentLogo(db) };
+  const options = await loadDocumentImages(db);
   if (entityType === "invoice" && entitySourceId) {
     const buffer = await pdfWithFonts(() => generateInvoicePdfBuffer(db, entitySourceId, options));
     const inv = db.select().from(invoices).where(eq(invoices.sourceId, entitySourceId)).get();

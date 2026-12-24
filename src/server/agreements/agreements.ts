@@ -89,7 +89,7 @@ import {
   resolvePublicToken,
   revokePublicToken,
 } from "../services/auth-store";
-import { loadDocumentLogo } from "../services/document-assets";
+import { loadDocumentImages } from "../services/document-assets";
 import {
   createEmailTransport,
   isEmailConfigured,
@@ -1933,8 +1933,8 @@ export async function renderAgreementPdf(
     events: redact ? [] : auditTrail(db, row),
     images: await loadAgreementPdfImages(db, deps.storage, rendered.html, row.sourceId),
   };
-  const logo = await loadDocumentLogo(db, deps.storage).catch(() => null);
-  const bytes = await pdfWithFonts(() => generateAgreementPdfBuffer(db, input, { logo }));
+  const images = await loadDocumentImages(db, deps.storage).catch(() => ({}));
+  const bytes = await pdfWithFonts(() => generateAgreementPdfBuffer(db, input, images));
   if (!bytes) throw new AgreementError(500, "The PDF couldn't be made.");
   return new Uint8Array(bytes);
 }

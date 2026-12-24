@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { assertDemoTemplateRoom } from "../demo/limits";
-import { documentStyleForUpdate } from "../../shared/document-style";
+import { documentStyleForUpdate, documentTemplateFrom } from "../../shared/document-style";
 import { invalidDateMessage, isRealIsoDate, isRealIsoDay } from "../../shared/iso-date";
 import { recordVersion } from "../../shared/record-version";
 import { lineTimeEntryIds } from "../../shared/line-time-entries";
@@ -4520,7 +4520,6 @@ function businessDateFormat(db: DatabaseClient): { date_format?: string } {
 }
 
 const DOCUMENT_FONTS = ["sans", "serif", "classic", "mono"];
-const DOCUMENT_TEMPLATES = ["modern", "classic", "simple"];
 
 /**
  * A document's style as chosen in the editor ("Customize Invoice Style"): only the keys the body sets,
@@ -4544,8 +4543,8 @@ export function documentStyleFields(body: Record<string, unknown>): {
   if (accent && /^#[0-9a-f]{6}$/i.test(accent)) out.accentColor = accent;
   const font = str(body.fontFamily ?? body.font_family);
   if (font && DOCUMENT_FONTS.includes(font)) out.fontFamily = font;
-  const template = str(body.templateStyle ?? body.template_style);
-  if (template && DOCUMENT_TEMPLATES.includes(template)) out.templateStyle = template;
+  const template = documentTemplateFrom(body.templateStyle ?? body.template_style);
+  if (template) out.templateStyle = template;
   return out;
 }
 

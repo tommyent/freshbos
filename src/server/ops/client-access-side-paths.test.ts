@@ -318,11 +318,11 @@ describe("Client Access on side paths", () => {
     ).toBe(404);
   });
 
-  it("the logo can't be set to a file the admin may not open", async () => {
-    const res = await as("ada", "PUT", "/api/settings/business", {
-      logoFileSourceId: INITECH_RECEIPT,
-    });
-    expect(res.status).toBe(404);
+  it("the logo and banner can't be set to a file the admin may not open", async () => {
+    for (const key of ["logoFileSourceId", "bannerFileSourceId"]) {
+      const res = await as("ada", "PUT", "/api/settings/business", { [key]: INITECH_RECEIPT });
+      expect(res.status, key).toBe(404);
+    }
     const ok = await as("ada", "PUT", "/api/settings/business", { logoFileSourceId: LOGO_UPLOAD });
     expect(ok.status).toBe(200);
     await as("ada", "PUT", "/api/settings/business", { logoFileSourceId: "" });

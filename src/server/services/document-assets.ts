@@ -21,6 +21,8 @@ import type { PdfImage } from "./pdf-image";
 import { perDatabase } from "../runtime/per-database";
 import { portalPath } from "../business-context";
 
+type CachedImage = { from: FileStorage; key: string; image: PdfImage | null };
+
 type DocumentAssets = {
   runtimeEnv: RuntimeEnv | null;
   storage: FileStorage | null;
@@ -28,7 +30,9 @@ type DocumentAssets = {
   appUrl: string | null;
   requestOrigin: string | null;
   /** The last logo decoded for a PDF (see loadDocumentLogo). */
-  logoCache: { from: FileStorage; key: string; image: PdfImage | null } | null;
+  logoCache: CachedImage | null;
+  /** The last banner read for a PDF (see loadDocumentBanner). */
+  bannerCache: CachedImage | null;
 };
 
 const assetsOf = perDatabase<DocumentAssets>(() => ({
@@ -38,6 +42,7 @@ const assetsOf = perDatabase<DocumentAssets>(() => ({
   appUrl: null,
   requestOrigin: null,
   logoCache: null,
+  bannerCache: null,
 }));
 
 export function configureDocumentAssets(
@@ -56,6 +61,7 @@ export function configureDocumentAssets(
   assets.appUrl = opts.appUrl?.trim() ? opts.appUrl.trim().replace(/\/+$/, "") : null;
   assets.requestOrigin = null;
   assets.logoCache = null;
+  assets.bannerCache = null;
 }
 
 /** The file storage (R2) documents read images from, when configured. */
@@ -149,6 +155,50 @@ export async function loadDocumentLogo(
   } catch {
     return null;
   }
+}
+
+/** Settings saves a much smaller picture; a larger file would travel in every PDF. */
+const MAX_BANNER_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The banner of the Modern template for the binary PDF: PNG or JPEG. Null when there is none, it
+ * can't be read, or it's another format.
+ */
+async function loadDocumentBanner(
+  db: DatabaseClient,
+  from: FileStorage | null,
+): Promise<PdfImage | null> {
+  if (!from) return null;
+  const settings = readSettings(db) as Record<string, Record<string, unknown> | undefined>;
+  const bannerId = String(settings.business?.bannerFileSourceId ?? "").trim();
+  if (!bannerId) return null;
+  const row = db.select().from(files).where(eq(files.sourceId, bannerId)).get();
+  if (!row?.localPath || (row.byteLength ?? 0) > MAX_BANNER_BYTES) return null;
+  const key = row.localPath;
+  const assets = assetsOf(db);
+  const cached = assets.bannerCache;
+  if (cached?.from === from && cached.key === key) return cached.image;
+  try {
+    const obj = await from.get(key);
+    if (!obj) return null;
+    const image = await pdfImageFrom(await readAll(obj.body));
+    assets.bannerCache = { from, key, image };
+    return image;
+  } catch {
+    return null;
+  }
+}
+
+/** The business's own pictures for the binary PDF (PdfOptions). */
+export async function loadDocumentImages(
+  db: DatabaseClient,
+  from: FileStorage | null = documentStorage(db),
+): Promise<{ logo: PdfImage | null; banner: PdfImage | null }> {
+  const [logo, banner] = await Promise.all([
+    loadDocumentLogo(db, from),
+    loadDocumentBanner(db, from),
+  ]);
+  return { logo, banner };
 }
 
 /**

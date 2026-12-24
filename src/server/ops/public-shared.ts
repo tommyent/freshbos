@@ -363,6 +363,7 @@ export function publicBusiness(services: Pick<AppServices, "db">) {
       brand.showTaxNumber,
     ),
     logoUrl: brand.showLogo ? p.logoUrl : "",
+    bannerUrl: p.bannerUrl,
     currency: p.currency,
     locale: p.locale,
     // Settings → Business → Date Format: the portal writes dates as the business's documents do.

@@ -7,6 +7,8 @@ import {
 } from "../../../shared/late-payments";
 import { currencyMinor, formatCurrencyMinor } from "../../../shared/money";
 import { isTaxRoundedOnce } from "../../../shared/tax-rounding";
+import { documentTemplateFrom } from "../../../shared/document-style";
+import type { DocumentTemplate } from "../../../shared/document-style";
 import type { InvoiceRow } from "../../lib/api";
 
 // Per-line tax fields. Lines carry up to two taxes. The rate is a percent and is stored explicitly in
@@ -91,7 +93,6 @@ export function depositStillDue(
 }
 
 const FONTS = ["sans", "serif", "classic", "mono"] as const;
-const TEMPLATES = ["modern", "classic", "simple"] as const;
 
 /**
  * A document's saved style (accent colour, font, template) for PaperDocumentSheet, or {} for the
@@ -100,21 +101,19 @@ const TEMPLATES = ["modern", "classic", "simple"] as const;
 export function documentStyle(raw: Raw): {
   accentColor?: string;
   fontFamily?: (typeof FONTS)[number];
-  templateStyle?: (typeof TEMPLATES)[number];
+  templateStyle?: DocumentTemplate;
   styleOverride?: boolean;
 } {
   // Only the editor's own choice: presentation.theme_primary_color is the brand colour copied at creation.
   const accent = String(raw.accentColor ?? "").trim();
   const font = String(raw.fontFamily ?? "");
-  const template = String(raw.templateStyle ?? "");
+  const template = documentTemplateFrom(raw.templateStyle);
   return {
     ...(/^#[0-9a-f]{6}$/i.test(accent) ? { accentColor: accent } : {}),
     ...((FONTS as readonly string[]).includes(font)
       ? { fontFamily: font as (typeof FONTS)[number] }
       : {}),
-    ...((TEMPLATES as readonly string[]).includes(template)
-      ? { templateStyle: template as (typeof TEMPLATES)[number] }
-      : {}),
+    ...(template ? { templateStyle: template } : {}),
     ...(raw.styleOverride === true ? { styleOverride: true } : {}),
   };
 }
