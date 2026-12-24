@@ -1451,10 +1451,10 @@ export function TimeTrackingPage() {
           projectSourceId: row.projectId || null,
           serviceSourceId: row.serviceId || null,
           duration: newSec,
-          // A row's new day follows its other days (a Non-Billable row stays Non-Billable). A new
-          // row: client work is billable; internal time (no client) and flat-rate projects are not.
+          // Follow the row's other days unless the service is now Non-Billable.
           billable: rowEntries.length
-            ? rowEntries.some(entryIsBillable)
+            ? serviceIsBillable(servicesQuery.data, row.serviceId) &&
+              rowEntries.some(entryIsBillable)
             : defaultBillable(row.clientId, row.projectId, row.serviceId),
           billed: false,
           isLogged: true,

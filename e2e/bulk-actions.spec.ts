@@ -84,6 +84,13 @@ test("services: change billable for the ticked rows, and new time follows it", a
   const ids: string[] = [];
   for (const name of names)
     ids.push((await create(page, "services", { name, billable: true })).sourceId);
+  await create(page, "timeEntries", {
+    clientSourceId: client.sourceId,
+    serviceSourceId: ids[0],
+    duration: 3600,
+    billable: true,
+    startedAt: `${today()}T12:00:00`,
+  });
 
   await page.goto("/items");
   await page.getByRole("tab", { name: /^Services/ }).click();
@@ -111,6 +118,26 @@ test("services: change billable for the ticked rows, and new time follows it", a
   await expect(billable).not.toBeChecked();
   await page.locator("#time-entry-service").selectOption("");
   await expect(billable).toBeChecked();
+
+  // A new day on an existing row respects the change without altering the earlier time.
+  await page.getByRole("tab", { name: "Week" }).click();
+  const cells = page.getByRole("row").filter({ hasText: names[0] }).getByRole("textbox");
+  await expect(cells).toHaveCount(7);
+  const empty = (await cells.first().inputValue()) ? cells.nth(1) : cells.first();
+  await empty.fill("0:30");
+  await empty.blur();
+  await expect(page.getByText(/^Logged 0:30 on /)).toBeVisible();
+  const { data } = await api(
+    page,
+    "GET",
+    `/api/resources/timeEntries?clientSourceId=${client.sourceId}`,
+  );
+  expect(data).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ duration: 3600, billable: true }),
+      expect.objectContaining({ duration: 1800, billable: false }),
+    ]),
+  );
 });
 
 test("time: apply the ticked entries to the client's retainer", async ({ page }) => {
