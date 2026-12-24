@@ -145,9 +145,10 @@ test("a long link wraps inside the printable HTML used by row and bulk Print", a
   ]) {
     await page.goto(url);
     const paper = (await page.locator(".paper").first().boundingBox())!;
+    // The client's email, the line's name and description, the notes and the terms.
     const texts = page.locator(".line-name, .line-desc, .footer-text");
-    await expect(texts).toHaveCount(4);
-    for (let i = 0; i < 4; i++) {
+    await expect(texts).toHaveCount(5);
+    for (let i = 0; i < 5; i++) {
       const right = await texts.nth(i).evaluate((el) => {
         const range = document.createRange();
         range.selectNodeContents(el);
