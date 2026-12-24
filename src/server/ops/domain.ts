@@ -76,6 +76,7 @@ export const domainOps = {
   "reports.send": reporting.sendReport,
   "documents.invoice": reporting.invoiceDocument,
   "documents.invoicesPrint": reporting.invoicesPrintDocument,
+  "documents.creditNotesPrint": reporting.creditNotesPrintDocument,
   "documents.estimate": reporting.estimateDocument,
   "documents.clientStatement": reporting.clientStatement,
 

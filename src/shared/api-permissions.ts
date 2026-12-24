@@ -169,6 +169,7 @@ const RESOURCE_MODULES: Array<{
       "/api/payments/list",
       "/api/online-payments/list",
       "/api/credit-notes/list",
+      "/api/credit-notes/print",
       "/api/other-income/list",
     ],
     module: "payments",

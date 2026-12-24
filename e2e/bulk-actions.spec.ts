@@ -193,3 +193,61 @@ test("time: apply the ticked entries to the client's retainer", async ({ page })
   await row.click();
   await expect(usage).toContainText("2 of 10 hrs used");
 });
+
+test("credits: print, mark as sent and email the ticked rows, on a client and in Payments", async ({
+  page,
+  context,
+}) => {
+  const client = await createClient(page);
+  const names = [uniq("Goodwill"), uniq("Discount")];
+  const ids: string[] = [];
+  for (const description of names) {
+    const credit = await create(page, "creditNotes", {
+      clientSourceId: client.sourceId,
+      description,
+      date: today(),
+      lines: [{ name: description, qty: 1, unitCost: 25 }],
+    });
+    ids.push(credit.sourceId);
+  }
+  const statuses = async () =>
+    (await Promise.all(ids.map((id) => read(page, "creditNotes", id)))).map((c) => c.status);
+
+  await page.goto(`/clients/${client.sourceId}`);
+  await page.getByRole("tab", { name: "Credits", exact: true }).click();
+  await tick(page, [names[0]]);
+  await openMenu(page);
+  await item(page, "Mark as Sent").click();
+  await expect(page.getByText("Marked as sent: 1 credit", { exact: true })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: names[0] })).toContainText("Sent");
+  expect(await statuses()).toEqual(["sent", "created"]);
+
+  // Print opens both on one page, a sheet each.
+  await tick(page, names);
+  await openMenu(page);
+  const opened = context.waitForEvent("page");
+  await item(page, "Print").click();
+  const paper = await opened;
+  await expect(paper.locator(".sheet")).toHaveCount(2);
+  for (const name of names) await expect(paper.locator("body")).toContainText(name);
+  await paper.close();
+
+  await page.goto("/payments");
+  await page.getByRole("tab", { name: /^Credit Notes/ }).click();
+  await page.getByPlaceholder("Search").last().fill(names[1]);
+  await tick(page, [names[1]]);
+  await openMenu(page);
+  await item(page, "Send by Email").click();
+  await expect(page.getByText("Sent 1 credit", { exact: true })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: names[1] })).toContainText("Sent");
+  expect(await statuses()).toEqual(["sent", "sent"]);
+
+  // Delete is on a client's tab too.
+  await page.goto(`/clients/${client.sourceId}`);
+  await page.getByRole("tab", { name: "Credits", exact: true }).click();
+  await tick(page, names);
+  await openMenu(page);
+  await item(page, "Delete").click();
+  await expect(page.getByText("Deleted 2 credit note(s)")).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: names[0] })).toHaveCount(0);
+});

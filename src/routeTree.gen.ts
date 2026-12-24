@@ -135,6 +135,7 @@ import { Route as ApiBillsVendorsRouteImport } from "./routes/api/bills/vendors"
 import { Route as ApiClientsListRouteImport } from "./routes/api/clients/list"
 import { Route as ApiClientsPickRouteImport } from "./routes/api/clients/pick"
 import { Route as ApiCreditNotesListRouteImport } from "./routes/api/credit-notes/list"
+import { Route as ApiCreditNotesPrintRouteImport } from "./routes/api/credit-notes/print"
 import { Route as ApiDashboardLayoutRouteImport } from "./routes/api/dashboard/layout"
 import { Route as ApiDashboardRevenueExpensesRouteImport } from "./routes/api/dashboard/revenue-expenses"
 import { Route as ApiDashboardUnbilledTimeRouteImport } from "./routes/api/dashboard/unbilled-time"
@@ -1027,6 +1028,11 @@ const ApiClientsPickRoute = ApiClientsPickRouteImport.update({
 const ApiCreditNotesListRoute = ApiCreditNotesListRouteImport.update({
   id: "/api/credit-notes/list",
   path: "/api/credit-notes/list",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCreditNotesPrintRoute = ApiCreditNotesPrintRouteImport.update({
+  id: "/api/credit-notes/print",
+  path: "/api/credit-notes/print",
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiDashboardLayoutRoute = ApiDashboardLayoutRouteImport.update({
@@ -2595,6 +2601,7 @@ export interface FileRoutesByFullPath {
   "/api/clients/list": typeof ApiClientsListRoute
   "/api/clients/pick": typeof ApiClientsPickRoute
   "/api/credit-notes/list": typeof ApiCreditNotesListRoute
+  "/api/credit-notes/print": typeof ApiCreditNotesPrintRoute
   "/api/dashboard/layout": typeof ApiDashboardLayoutRoute
   "/api/dashboard/revenue-expenses": typeof ApiDashboardRevenueExpensesRoute
   "/api/dashboard/unbilled-time": typeof ApiDashboardUnbilledTimeRoute
@@ -2978,6 +2985,7 @@ export interface FileRoutesByTo {
   "/api/clients/list": typeof ApiClientsListRoute
   "/api/clients/pick": typeof ApiClientsPickRoute
   "/api/credit-notes/list": typeof ApiCreditNotesListRoute
+  "/api/credit-notes/print": typeof ApiCreditNotesPrintRoute
   "/api/dashboard/layout": typeof ApiDashboardLayoutRoute
   "/api/dashboard/revenue-expenses": typeof ApiDashboardRevenueExpensesRoute
   "/api/dashboard/unbilled-time": typeof ApiDashboardUnbilledTimeRoute
@@ -3362,6 +3370,7 @@ export interface FileRoutesById {
   "/api/clients/list": typeof ApiClientsListRoute
   "/api/clients/pick": typeof ApiClientsPickRoute
   "/api/credit-notes/list": typeof ApiCreditNotesListRoute
+  "/api/credit-notes/print": typeof ApiCreditNotesPrintRoute
   "/api/dashboard/layout": typeof ApiDashboardLayoutRoute
   "/api/dashboard/revenue-expenses": typeof ApiDashboardRevenueExpensesRoute
   "/api/dashboard/unbilled-time": typeof ApiDashboardUnbilledTimeRoute
@@ -3747,6 +3756,7 @@ export interface FileRouteTypes {
     | "/api/clients/list"
     | "/api/clients/pick"
     | "/api/credit-notes/list"
+    | "/api/credit-notes/print"
     | "/api/dashboard/layout"
     | "/api/dashboard/revenue-expenses"
     | "/api/dashboard/unbilled-time"
@@ -4130,6 +4140,7 @@ export interface FileRouteTypes {
     | "/api/clients/list"
     | "/api/clients/pick"
     | "/api/credit-notes/list"
+    | "/api/credit-notes/print"
     | "/api/dashboard/layout"
     | "/api/dashboard/revenue-expenses"
     | "/api/dashboard/unbilled-time"
@@ -4513,6 +4524,7 @@ export interface FileRouteTypes {
     | "/api/clients/list"
     | "/api/clients/pick"
     | "/api/credit-notes/list"
+    | "/api/credit-notes/print"
     | "/api/dashboard/layout"
     | "/api/dashboard/revenue-expenses"
     | "/api/dashboard/unbilled-time"
@@ -4889,6 +4901,7 @@ export interface RootRouteChildren {
   ApiClientsListRoute: typeof ApiClientsListRoute
   ApiClientsPickRoute: typeof ApiClientsPickRoute
   ApiCreditNotesListRoute: typeof ApiCreditNotesListRoute
+  ApiCreditNotesPrintRoute: typeof ApiCreditNotesPrintRoute
   ApiDemoEndRoute: typeof ApiDemoEndRoute
   ApiDemoOutboxRoute: typeof ApiDemoOutboxRoute
   ApiDemoStartRoute: typeof ApiDemoStartRoute
@@ -5881,6 +5894,13 @@ declare module "@tanstack/react-router" {
       path: "/api/credit-notes/list"
       fullPath: "/api/credit-notes/list"
       preLoaderRoute: typeof ApiCreditNotesListRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/api/credit-notes/print": {
+      id: "/api/credit-notes/print"
+      path: "/api/credit-notes/print"
+      fullPath: "/api/credit-notes/print"
+      preLoaderRoute: typeof ApiCreditNotesPrintRouteImport
       parentRoute: typeof rootRouteImport
     }
     "/api/dashboard/layout": {
@@ -8770,6 +8790,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiClientsListRoute: ApiClientsListRoute,
   ApiClientsPickRoute: ApiClientsPickRoute,
   ApiCreditNotesListRoute: ApiCreditNotesListRoute,
+  ApiCreditNotesPrintRoute: ApiCreditNotesPrintRoute,
   ApiDemoEndRoute: ApiDemoEndRoute,
   ApiDemoOutboxRoute: ApiDemoOutboxRoute,
   ApiDemoStartRoute: ApiDemoStartRoute,

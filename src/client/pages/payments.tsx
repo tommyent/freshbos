@@ -69,7 +69,8 @@ import type { PaymentListRow } from "../../shared/payment-list";
 import { paymentGatewayInfo, paymentNote } from "../../shared/payment-list";
 import { Dropdown, EmptyState, Loading, PageHeader, rowKeys, StatusBadge } from "../components/ui";
 import { DatePicker, FileButton } from "../components/inputs";
-import { creditLabel } from "../lib/credits";
+import { creditLabel, creditSentStatus } from "../lib/credits";
+import { useCreditBulkActions } from "./credit-bulk-actions";
 import { useClientsByIds, usePickedClient } from "../lib/client-picker";
 import { ClientPicker, OwedInvoicePicker } from "../components/client-picker";
 import { overpaymentThousandths } from "../lib/payment-overpay";
@@ -387,6 +388,7 @@ export function PaymentsPage() {
   const createCreditNote = useCreateResource("creditNotes");
   const qc = useQueryClient();
   const deleteCreditNote = useDeleteResource("creditNotes");
+  const creditBulk = useCreditBulkActions();
   const updateCreditNote = useUpdateResource("creditNotes");
 
   // ?new=other-income / ?new=credit-note (the dashboard's Create New… menu) opens that form.
@@ -1025,11 +1027,14 @@ export function PaymentsPage() {
             amount={r.amount}
             currency={r.currencyCode || baseCurrency}
             status={bal.label}
-            subtext={
+            subtext={[
+              creditSentStatus(r),
               bal.label === "Partially Applied"
                 ? `${money(thousandthsToAmount(bal.remainingCents), r.currencyCode || baseCurrency)} remaining`
-                : undefined
-            }
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           />
         );
       },
@@ -1759,28 +1764,8 @@ export function PaymentsPage() {
                   }
                 }
           }
-          onBulkDelete={
-            !canDeleteCredits
-              ? undefined
-              : async (rows) => {
-                  if (
-                    !window.confirm(
-                      `Delete ${rows.length} credit note(s)? You can restore them from the deleted view.`,
-                    )
-                  )
-                    return;
-                  const results = await Promise.allSettled(
-                    rows.map((r) => deleteCreditNote.mutateAsync(r.sourceId)),
-                  );
-                  const failed = results.filter((r) => r.status === "rejected").length;
-                  if (failed)
-                    toast(
-                      `Deleted ${rows.length - failed} credit note(s); ${failed} failed`,
-                      "error",
-                    );
-                  else toast(`Deleted ${rows.length} credit note(s)`, "success");
-                }
-          }
+          bulkActions={creditBulk.bulkActions}
+          onBulkDelete={creditBulk.deleteCredits}
           onRestoreRow={canEditCredits ? (r) => void restoreCreditNotes([r]) : undefined}
           onBulkRestore={canEditCredits ? (rows) => void restoreCreditNotes(rows) : undefined}
           moreRowActions={[

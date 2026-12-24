@@ -1715,7 +1715,7 @@ export const ACTION_RESOURCES: Record<string, readonly string[]> = {
   // Documents the app emails, as POST /api/emails/send does for them.
   send_by_email: ["invoices", "estimates", "creditNotes"],
   share_link: ["invoices", "estimates"],
-  mark_sent: ["invoices", "estimates"],
+  mark_sent: ["invoices", "estimates", "creditNotes"],
   accept: ["estimates"],
   decline: ["estimates"],
   convert_to_invoice: ["estimates"],
@@ -2115,12 +2115,16 @@ export const action = defineOp({
         (input.action === "resolve_duplicate" &&
           Boolean(body.archive ?? body.resolution === "archive"))) &&
       Number((existing as Record<string, unknown> | undefined)?.visibilityState ?? 0) === 1;
+    // A credit is in the books as soon as it's made, unless it's a draft: sending any other one
+    // changes nothing there.
+    const postsDraft =
+      (resource === "invoices" || resource === "creditNotes") &&
+      isDraftInvoice(existing as Parameters<typeof isDraftInvoice>[0]);
+    const creditSent = resource === "creditNotes" && input.action === "mark_sent";
     if (
-      LOCKED_PERIOD_ACTIONS.has(input.action) ||
+      (LOCKED_PERIOD_ACTIONS.has(input.action) && !(creditSent && !postsDraft)) ||
       archivesDeleted ||
-      (DRAFT_POSTING_ACTIONS.has(input.action) &&
-        resource === "invoices" &&
-        isDraftInvoice(existing as Parameters<typeof isDraftInvoice>[0]))
+      (DRAFT_POSTING_ACTIONS.has(input.action) && postsDraft)
     )
       assertTransactionUnlocked(ctx.db, resource, input.sourceId);
     // The document's attachments go with the email, like FreshBooks includes them with the PDF.

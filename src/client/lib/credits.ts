@@ -3,9 +3,13 @@ import type { GenericRow } from "./api";
 import { apiSend } from "./api";
 import { fromThousandths } from "../../shared/money";
 import { creditRemainingThousandths } from "../pages/ops/clients";
-import { creditTypeLabel, overpaymentInvoiceSourceId } from "../../shared/credits";
+import {
+  creditSentStatus,
+  creditTypeLabel,
+  overpaymentInvoiceSourceId,
+} from "../../shared/credits";
 
-export { creditTypeLabel, overpaymentInvoiceSourceId };
+export { creditSentStatus, creditTypeLabel, overpaymentInvoiceSourceId };
 
 const vis = (c: GenericRow) =>
   (c as unknown as { visibilityState?: number | null }).visibilityState ?? 0;

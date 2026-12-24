@@ -94,6 +94,19 @@ export function creditRefunds(rawJson: unknown): CreditRefund[] {
     .filter((r) => r.id !== "");
 }
 
+/** "Sent" or "Viewed" for a credit the client was sent (FreshBooks' credit statuses), else null. */
+export function creditSentStatus(credit: {
+  displayStatus?: unknown;
+  v3Status?: unknown;
+  status?: unknown;
+}): "Sent" | "Viewed" | null {
+  const of = [credit.displayStatus, credit.v3Status, credit.status].map((s) =>
+    String(s ?? "").toLowerCase(),
+  );
+  if (of.includes("viewed")) return "Viewed";
+  return of.includes("sent") ? "Sent" : null;
+}
+
 /** Label for a credit's type, as FreshBooks shows it. */
 export function creditTypeLabel(type: unknown): string {
   if (isOverpaymentCreditType(type)) return "Overpayment";

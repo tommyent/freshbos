@@ -168,6 +168,7 @@ import {
 import type { PaymentSchedule } from "../../shared/payment-schedule";
 import {
   creditRefunds,
+  creditSentStatus,
   isMoneyOnAccountCreditType,
   isOverpaymentCreditType,
   isPrepaymentCreditType,
@@ -6173,6 +6174,24 @@ function linkTimeEntriesToInvoice(
     if (te.projectSourceId) touched.add(te.projectSourceId);
   }
   return touched;
+}
+
+/** Records that a credit was sent. One the client has viewed stays Viewed. False when it's gone. */
+function markCreditSent(db: DatabaseClient, sourceId: string): boolean {
+  const credit = db.select().from(creditNotes).where(eq(creditNotes.sourceId, sourceId)).get();
+  if (!credit) return false;
+  if (creditSentStatus(credit)) return true;
+  const raw = isRecord(credit.rawJson) ? credit.rawJson : {};
+  db.update(creditNotes)
+    .set({
+      status: "sent",
+      displayStatus: "sent",
+      v3Status: "sent",
+      rawJson: { ...raw, status: "sent", display_status: "sent" },
+    })
+    .where(eq(creditNotes.sourceId, sourceId))
+    .run();
+  return true;
 }
 
 const DOCUMENT_NAMES: Partial<Record<ResourceName, string>> = {
@@ -14936,7 +14955,7 @@ async function executeAsyncResourceAction(
             .run();
           return { ok: true, data: getResource(db, "estimates", sourceId), email: sentRecord };
         }
-      }
+      } else if (resource === "creditNotes") markCreditSent(db, sourceId);
 
       return { ok: true, data: getResource(db, resource, sourceId), email: sentRecord };
     }
@@ -15270,6 +15289,10 @@ function executeSyncResourceAction(
 
   switch (action) {
     case "mark_sent": {
+      if (resource === "creditNotes") {
+        if (!markCreditSent(db, sourceId)) return { ok: false, error: "Credit not found" };
+        return { ok: true, data: getResource(db, "creditNotes", sourceId) };
+      }
       if (resource === "invoices") {
         const inv = db.select().from(invoices).where(eq(invoices.sourceId, sourceId)).get();
         if (!inv) return { ok: false, error: "Invoice not found" };
