@@ -28,7 +28,8 @@ test("recurring templates: archive, restore and delete the ticked rows", async (
       description,
       frequency: "m",
       nextDate: "2099-01-01",
-      lines: [{ name: "Design", qty: 1, unitCost: 100 }],
+      // The list shows the lines, the client's tab the description.
+      lines: [{ name: description, qty: 1, unitCost: 100 }],
     });
     ids.push(template.sourceId);
   }
@@ -131,6 +132,7 @@ test("time: apply the ticked entries to the client's retainer", async ({ page })
 
   // No retainer yet: it says why, and nothing changes.
   await page.goto("/time-tracking");
+  await page.getByRole("tab", { name: "All" }).click();
   await tick(page, notes);
   await openMenu(page);
   await item(page, "Apply to Retainer").click();
@@ -145,6 +147,7 @@ test("time: apply the ticked entries to the client's retainer", async ({ page })
   });
   expect(await retainerOf(ids[0])).toBeNull();
   await page.goto("/time-tracking");
+  await page.getByRole("tab", { name: "All" }).click();
   await tick(page, notes);
   await openMenu(page);
   await item(page, "Apply to Retainer").click();
