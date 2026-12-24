@@ -3166,8 +3166,14 @@ function drawRichTextSection(
   pdf.ensureSpace(60);
   pdf.drawRect(48, pdf.y, 516, pt(2), R.accent);
   pdf.y -= pt(28);
-  pdf.drawText(heading, 48, pdf.y, { fontSize: pt(15), bold: true, color: R.accent, tag: "H2" });
-  pdf.y -= 19;
+  const fontSize = pt(15);
+  pdf.tag("H2", () => {
+    for (const line of wrapPdfText(heading, 516, fontSize, true)) {
+      pdf.ensureSpace(19);
+      pdf.drawText(line, 48, pdf.y, { fontSize, bold: true, color: R.accent, maxWidth: 516 });
+      pdf.y -= 19;
+    }
+  });
   drawRichTextBody(pdf, content, images, hexToRgb("#334155"));
   pdf.y -= pt(10);
 }

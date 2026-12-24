@@ -292,18 +292,26 @@ describe("PDF text fitting", () => {
     const t = await setup("en");
     const longWord = `https://example.com/${"0123456789abcdef".repeat(16)}?END`;
     const midWord = "X".repeat(65);
+    const title =
+      "Phase 1: Planning, discovery and development of the replacement invoicing and scheduling system for all staff in the new office";
     t.db
       .update(estimates)
       .set({
         rawJson: {
           lines: [],
           documentType: "proposal",
-          proposalSections: [{ title: "Rich", content: `<h3>${longWord}</h3><h3>${midWord}</h3>` }],
+          proposalSections: [{ title, content: `<h3>${longWord}</h3><h3>${midWord}</h3>` }],
         },
       })
       .where(eq(estimates.sourceId, "e2"))
       .run();
     const proposal = check(generateEstimatePdfBuffer(t.db, "e2"), "proposal");
+    expect(
+      proposal
+        .filter((b) => b.bold)
+        .map((b) => b.text)
+        .join(" "),
+    ).toContain(title);
     for (const b of proposal) expect(b.x + b.width, `proposal: ${b.text}`).toBeLessThanOrEqual(565);
     for (const [label, title] of [
       ["long", longWord],
