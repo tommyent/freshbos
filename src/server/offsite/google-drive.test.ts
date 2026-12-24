@@ -18,6 +18,7 @@ import {
 } from "./google-drive";
 import { offsiteRestorePendingAt, runOffsiteRestoreStep } from "./restore";
 import { offsiteBackupPendingAt, runOffsiteBackupStep } from "./run";
+import { FILES_PER_RUN, OFFSITE_SUBREQUEST_BUDGET } from "./subrequests";
 import {
   listCopiedKeys,
   readOffsiteConfig,
@@ -1021,6 +1022,67 @@ describe("Google Drive scheduled backups, invalid_grant, retention, pruning, and
     expect(disc.json.config.googleConnected).toBe(false);
     expect(disc.json.config.enabled).toBe(false);
     expect(readOffsiteConfig(t.sqlite)?.googleRefreshTokenSet).toBe(false);
+  });
+
+  it("copies a first backup of 60 files in batches, each run under Workers Free's 50 subrequests (#1369)", async () => {
+    const drive = fakeGoogleDrive();
+    const t = await setUp(drive);
+    await connectGoogleDrive(t);
+    await t.request("PUT", "/api/backups/offsite", {
+      password: TEST_OWNER.password,
+      config: {
+        provider: "google_drive",
+        pathPrefix: "",
+        enabled: true,
+        passphrase: PASS,
+        schedule: "daily",
+        keepCopies: 2,
+      },
+    });
+    for (let n = 0; n < 60; n++)
+      await addStoredFile(
+        t,
+        `b/biz-1/receipts/${String(n).padStart(2, "0")}.pdf`,
+        new TextEncoder().encode(`receipt ${n}`),
+      );
+
+    let subrequests = 0;
+    const fetch = async (input: string, init?: RequestInit) => {
+      subrequests++;
+      return drive.fetch(input, init);
+    };
+    let clock = Date.parse("2026-12-20T02:00:00.000Z");
+    const perRun: Array<{ subrequests: number; files: number }> = [];
+    for (let run = 0; run < 20; run++) {
+      subrequests = 0;
+      const before = listCopiedKeys(t.sqlite).length;
+      const next = await runOffsiteBackupStep({
+        sqlite: t.sqlite,
+        storage: t.backend.services.storage,
+        fetch,
+        env: t.backend.services.env,
+        recordEvent: () => {},
+        mirrorForBackup: () => t.backend.services.identity.mirrorForBackup(),
+        source: "https://books.example.com",
+        appVersion: "test",
+        now: () => clock,
+      });
+      perRun.push({ subrequests, files: listCopiedKeys(t.sqlite).length - before });
+      const state = readOffsiteState(t.sqlite);
+      expect(state.lastFailureMessage).toBeNull();
+      if (state.runFolder === null) break;
+      expect(state.lastSuccessAt).toBeNull();
+      expect(next).toBe(clock);
+      clock += 1000;
+    }
+    expect(perRun.length).toBeGreaterThanOrEqual(6);
+    for (const r of perRun) {
+      expect(r.files).toBeLessThanOrEqual(FILES_PER_RUN);
+      expect(r.subrequests).toBeLessThanOrEqual(OFFSITE_SUBREQUEST_BUDGET);
+    }
+    expect(readOffsiteState(t.sqlite).lastSuccessFiles).toBe(60);
+    const paths = [...drive.allFilePaths().keys()];
+    expect(paths.filter((p) => p.startsWith("BosBooks Backups/files/"))).toHaveLength(60);
   });
 
   it("leaves automatic backups off on first connect, and on a reconnect if the owner had them off", async () => {

@@ -2140,6 +2140,12 @@ a {
   color: var(--text);
   min-width: 0;
 }
+/* A text box, inside a Field or not: room above its text, and resized only in height. */
+textarea.input {
+  height: auto;
+  padding: 10px 12px;
+  resize: vertical;
+}
 .input:disabled,
 .select:disabled {
   background: var(--surface-subtle);
@@ -4964,7 +4970,8 @@ input[data-refused]:focus {
   gap: 4px 12px;
   margin-top: 4px;
 }
-.ui-paper-client-actions button {
+.ui-paper-client-actions button,
+.ui-paper-edit-business {
   border: none;
   background: transparent;
   padding: 0;
@@ -4977,15 +4984,6 @@ input[data-refused]:focus {
 .ui-paper-client-actions button:hover,
 .ui-paper-edit-business:hover {
   text-decoration: underline;
-}
-.ui-paper-edit-business {
-  display: inline-block;
-  min-height: 24px;
-  line-height: 24px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--accent);
-  text-decoration: none;
 }
 /* Reordering lines (#518): the drag handle, the line being dragged and where it will land. */
 .ui-paper-line-action {

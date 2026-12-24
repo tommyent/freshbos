@@ -13,6 +13,7 @@ import {
   runOffsiteBackupStep,
 } from "./run";
 import { createS3Client } from "./s3-client";
+import { FILES_PER_RUN, OFFSITE_SUBREQUEST_BUDGET } from "./subrequests";
 import {
   DAY_MS,
   listCopiedKeys,
@@ -377,6 +378,68 @@ describe("off-site backup runs", () => {
       "p/backups/bosbooks-2026-12-04T00-00-00-000Z/database.sql.enc",
       "p/backups/freshbos-2026-12-03T00-00-00-000Z/database.sql.enc",
     ]);
+  });
+  it("copies files in capped batches so a run stays under the Worker's subrequest limit (#1369)", async () => {
+    const t = await setUp();
+    const s3 = fakeS3();
+    for (let n = 0; n < 60; n++)
+      await addStoredFile(t, `receipts/${String(n).padStart(2, "0")}.pdf`, new Uint8Array([n]));
+    configure(t);
+    let clock = Date.parse("2026-12-20T02:00:00Z");
+    let fetches = 0;
+    const counted = async (input: string, init?: RequestInit) => {
+      fetches++;
+      return s3.fetch(input, init);
+    };
+    const perRun: Array<{ fetches: number; files: number }> = [];
+    for (let run = 0; run < 20; run++) {
+      fetches = 0;
+      const before = listCopiedKeys(t.sqlite).length;
+      const next = await step(t, { ...s3, fetch: counted }, clock);
+      perRun.push({ fetches, files: listCopiedKeys(t.sqlite).length - before });
+      if (readOffsiteState(t.sqlite).runFolder === null) break;
+      // Not done yet: not reported as a success, and the next alarm is due straight away.
+      expect(readOffsiteState(t.sqlite).lastSuccessAt).toBeNull();
+      expect(next.next).toBe(clock);
+      clock += 1000;
+    }
+    expect(perRun.length).toBeGreaterThanOrEqual(6);
+    for (const r of perRun) {
+      expect(r.files).toBeLessThanOrEqual(FILES_PER_RUN);
+      expect(r.fetches).toBeLessThanOrEqual(OFFSITE_SUBREQUEST_BUDGET);
+    }
+    const state = readOffsiteState(t.sqlite);
+    expect(state.lastSuccessAt).toBe(new Date(clock).toISOString());
+    expect(state.lastSuccessFiles).toBe(60);
+    expect(listCopiedKeys(t.sqlite)).toHaveLength(60);
+    expect([...s3.objects.keys()].filter((k) => k.startsWith("freshbos/files/"))).toHaveLength(60);
+    // One backup folder, not one per run.
+    expect(folders(s3)).toHaveLength(1);
+  });
+
+  it("stops before a run would pass its subrequest budget, and finishes later", async () => {
+    const t = await setUp();
+    const s3 = fakeS3();
+    for (let n = 0; n < 5; n++) await addStoredFile(t, `receipts/${n}.pdf`, new Uint8Array([n]));
+    configure(t);
+    let clock = Date.parse("2026-12-20T02:00:00Z");
+    let fetches = 0;
+    const counted = async (input: string, init?: RequestInit) => {
+      fetches++;
+      return s3.fetch(input, init);
+    };
+    let runs = 0;
+    while (readOffsiteState(t.sqlite).lastSuccessAt === null && runs < 20) {
+      fetches = 0;
+      await step(t, { ...s3, fetch: counted }, clock, { subrequestBudget: 3 });
+      runs++;
+      clock += 1000;
+      // The first request of a run always goes; after that, never past the budget.
+      expect(fetches).toBeLessThanOrEqual(3);
+    }
+    expect(runs).toBeGreaterThan(2);
+    expect(readOffsiteState(t.sqlite).lastSuccessFiles).toBe(5);
+    expect([...s3.objects.keys()].filter((k) => k.startsWith("freshbos/files/"))).toHaveLength(5);
   });
 });
 

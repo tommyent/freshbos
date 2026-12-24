@@ -120,20 +120,37 @@ test("Expenses keep their Advanced Search and search through Back", async ({ pag
   await expect(billable).toHaveValue("billable");
 });
 
-test("the selection bar has no Edit where a click on the row already edits", async ({ page }) => {
+test("the selection bar never offers Edit or Duplicate: each row has its own", async ({ page }) => {
+  const client = await createClient(page);
+  await createInvoice(page, client.sourceId, 100);
+  await create(page, "expenses", { amount: "10.00", date: "2026-03-02", vendor: uniq("Vendor") });
+  await create(page, "billVendors", { name: uniq("Vendor") });
   const bar = page.locator(".ui-bulk-bar");
-  await page.goto("/team-members");
-  await page.getByRole("checkbox", { name: "Select row 1", exact: true }).check();
-  await expect(bar.getByRole("button", { name: "Archive" })).toBeVisible();
-  await expect(bar.getByRole("button", { name: "Edit" })).toHaveCount(0);
+  for (const path of ["/invoices", "/expenses", "/vendors", "/clients", "/team-members"]) {
+    await page.goto(path);
+    const box = page.getByRole("checkbox", { name: "Select row 1", exact: true });
+    await box.check();
+    await expect(
+      bar
+        .getByRole("button", { name: "More" })
+        .or(bar.getByRole("button", { name: "Archive" }))
+        .first(),
+      path,
+    ).toBeVisible();
+    const more = bar.getByRole("button", { name: "More" });
+    if (await more.count()) {
+      await more.click();
+      await expect(page.getByRole("menu"), path).toBeVisible();
+    }
+    await expect(bar.getByText(/^(Edit|Duplicate)$/), path).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: /^(Edit|Duplicate)$/ }), path).toHaveCount(0);
+    const row = page.locator("tbody tr").filter({ has: box });
+    await expect(row.getByTitle("Edit", { exact: true }), path).toHaveCount(1);
+    if (path === "/invoices" || path === "/expenses")
+      await expect(row.getByTitle("Duplicate", { exact: true }), path).toHaveCount(1);
+  }
   await page.locator("tbody tr").first().click();
   await expect(page.getByRole("dialog")).toBeVisible();
-
-  // A vendor's row opens the vendor, so Edit stays there.
-  await create(page, "billVendors", { name: uniq("Vendor") });
-  await page.goto("/vendors");
-  await page.getByRole("checkbox", { name: "Select row 1", exact: true }).check();
-  await expect(bar.getByRole("button", { name: "Edit" })).toBeVisible();
 });
 
 test("Team Members has one way to view roles even with the introduction open", async ({ page }) => {

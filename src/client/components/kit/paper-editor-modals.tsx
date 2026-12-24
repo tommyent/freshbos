@@ -1,12 +1,15 @@
 /**
  * Dialogs the invoice/estimate editor opens without leaving the document (#519, FreshBooks parity):
- * Edit Client on the chosen client, and Create Tax from a line's tax picker.
+ * Edit Client on the chosen client, Edit Business Details, and Create Tax from a line's tax picker.
  */
 import { useState } from "react";
-import { DecimalField, Modal, TextField } from "../form-bits";
+import { useQueryClient } from "@tanstack/react-query";
+import { DecimalField, Field, Modal, TextField, useLockWhileSaving } from "../form-bits";
+import { Select } from "../inputs";
 import type { PaperClientInfo, TaxOption } from "./PaperDocument";
-import { isValidEmail } from "../../pages/settings/options";
-import { useCreateResource } from "../../lib/api";
+import { countryOptions, isValidEmail, normalizeCountry } from "../../pages/settings/options";
+import { useCreateResource, useSaveSettings } from "../../lib/api";
+import type { BusinessProfile } from "../../../shared/business";
 import type { GenericRow } from "../../lib/api";
 import { useCanRequest } from "../../lib/can";
 import { changedFields } from "../../lib/changed-fields";
@@ -118,6 +121,120 @@ export function EditClientModal({
         <TextField label="Province / State" value={v.province} onChange={set("province")} />
         <TextField label="Postal / Zip Code" value={v.postalCode} onChange={set("postalCode")} />
         <TextField label="Country" value={v.country} onChange={set("country")} />
+      </div>
+      {error ? (
+        <p role="alert" className="field-error">
+          {error}
+        </p>
+      ) : null}
+    </Modal>
+  );
+}
+
+/** The business details a document shows, saved to Settings → Business. */
+export function EditBusinessModal({
+  business,
+  onClose,
+}: {
+  business: BusinessProfile;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const saveBusiness = useSaveSettings("business");
+  const [v, setV] = useState({
+    name: business.name ?? "",
+    email: business.email ?? "",
+    businessPhone: business.phone ?? "",
+    address1: business.address1 ?? "",
+    address2: business.address2 ?? "",
+    city: business.city ?? "",
+    province: business.province ?? "",
+    postalCode: business.postalCode ?? "",
+    country: normalizeCountry(business.country ?? ""),
+  });
+  const [opened] = useState(v);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const lock = useLockWhileSaving(saving);
+  const set = (key: keyof typeof v) => (value: string) => setV((p) => ({ ...p, [key]: value }));
+  const save = async () => {
+    // The same rule as Settings → Business.
+    if (v.email.trim() && !isValidEmail(v.email.trim())) {
+      setError("Enter a valid email address, like jane@example.com.");
+      return;
+    }
+    setError("");
+    setSaving(true);
+    try {
+      const changed = changedFields(opened, v);
+      if (Object.keys(changed).length) {
+        await saveBusiness.mutateAsync(changed);
+        await Promise.all(
+          ["settings", "business-profile", "auth-session"].map((key) =>
+            qc.invalidateQueries({ queryKey: [key] }),
+          ),
+        );
+      }
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save the business details.");
+      setSaving(false);
+    }
+  };
+  return (
+    <Modal
+      title="Edit Business Details"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => void save()}
+          >
+            {saving ? "Saving…" : "Save Business"}
+          </button>
+        </>
+      }
+    >
+      <p className="muted" style={{ marginTop: 0 }}>
+        Changes are saved to Settings → Business and shown on all your documents.
+      </p>
+      <div {...lock} style={{ display: "contents" }}>
+        <TextField label="Business Name" value={v.name} onChange={set("name")} />
+        <div className="form-grid">
+          <TextField label="Contact Email" type="email" value={v.email} onChange={set("email")} />
+          <TextField
+            label="Business Phone"
+            type="tel"
+            value={v.businessPhone}
+            onChange={set("businessPhone")}
+          />
+        </div>
+        <TextField label="Street Address Line 1" value={v.address1} onChange={set("address1")} />
+        <TextField label="Street Address Line 2" value={v.address2} onChange={set("address2")} />
+        <div className="form-grid">
+          <TextField label="City" value={v.city} onChange={set("city")} />
+          <TextField
+            label="Province / State / Region"
+            value={v.province}
+            onChange={set("province")}
+          />
+          <TextField label="Postal / Zip Code" value={v.postalCode} onChange={set("postalCode")} />
+          <Field label="Country">
+            <Select
+              value={v.country}
+              options={countryOptions(v.country)}
+              onChange={set("country")}
+              placeholder="Select a country…"
+              searchable
+            />
+          </Field>
+        </div>
       </div>
       {error ? (
         <p role="alert" className="field-error">

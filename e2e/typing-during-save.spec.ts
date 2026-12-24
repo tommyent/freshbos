@@ -288,6 +288,24 @@ test("a client form takes no typing while it saves, and is as it was when the sa
   expect((await api(page, "GET", path)).data.organization).toBe(`${renamed} Ltd`);
 });
 
+test("business details take no typing while saving from an invoice", async ({ page }) => {
+  await page.goto("/invoices/new");
+  await page.getByRole("button", { name: "Edit business details" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Business Details" });
+  const street = dialog.getByLabel("Street Address Line 1");
+  await street.fill("10 Example Street");
+  const saving = holdSave(page, "PUT", "/api/settings/business");
+  await dialog.getByRole("button", { name: "Save Business" }).click();
+  const route = await saving;
+  await typeInto(page, street, "late");
+  const value = await street.inputValue();
+  await route.fulfill({ status: 500, json: { error: "Not now" } });
+  expect(value).toBe("10 Example Street");
+  await expect(dialog.getByRole("alert")).toContainText("Not now");
+  await typeInto(page, street, " West");
+  await expect(street).toHaveValue("10 Example Street West");
+});
+
 test("Settings takes no typing until the saved values are back in the form", async ({ page }) => {
   await page.goto("/settings/business");
   const phone = page.getByLabel(/phone/i).first();

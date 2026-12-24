@@ -181,7 +181,7 @@ export type BulkAction<T> = {
   icon?: ReactNode;
   danger?: boolean;
   onClick: (selectedRows: T[], clearSelection: () => void, selection: BulkSelection) => void;
-  /** Show the action only for these selections (e.g. Edit and Duplicate for one row). */
+  /** Show the action only for these selections (e.g. Restore for archived rows). */
   isVisible?: (selectedRows: T[]) => boolean;
 };
 
@@ -741,9 +741,7 @@ export function ListTable<T>({
       }));
     }
     const items: BulkBarAction[] = [];
-    // Not where a click on the row already does the same.
-    if (onEditRow && onEditRow !== onRowClick && selectedRows.length === 1)
-      items.push({ key: "edit", label: "Edit", icon: <Edit2 size={13} /> });
+    // No Edit or Duplicate: they take one row, and each row has its own buttons for them.
     if (onBulkMarkPaid)
       items.push({ key: "mark-paid", label: "Mark as Paid", icon: <CheckCircle2 size={13} /> });
     if (onBulkMarkSent)
@@ -765,10 +763,7 @@ export function ListTable<T>({
       if (ba) runSafely(() => runBulk((rows, sel) => ba.onClick(rows, clearSelection, sel)));
       return;
     }
-    if (key === "edit" && onEditRow) {
-      onEditRow(selectedRows[0]);
-      clearSelection();
-    } else if (key === "mark-paid" && onBulkMarkPaid) {
+    if (key === "mark-paid" && onBulkMarkPaid) {
       runSafely(() =>
         runBulk((rows) => {
           onBulkMarkPaid(rows);

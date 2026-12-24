@@ -73,7 +73,7 @@ export function invoiceMoreActions(s: InvoiceMoreActionsState): InvoiceMoreActio
       [pay, "addPayment"],
       [pay && owed, "markPaid"],
       [s.canChargeCard && !draft && owed, "chargeCard"],
-      [pay, "applyCredit"],
+      [pay && owed, "applyCredit"],
       [s.can.create, "duplicate"],
       [s.can.edit && !s.archived, "assignProject"],
       [true, "auditLog"],

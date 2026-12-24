@@ -12,7 +12,6 @@ import {
   Trash2,
   Check,
   CheckCircle2,
-  Copy,
   Download,
   Eye,
   FileText,
@@ -1948,26 +1947,7 @@ export function ExpensesPage({ openExpenseId }: { openExpenseId?: string } = {})
               setBillPayment({ rows, clear });
             },
           },
-          // A custom bar replaces ListTable's default one, so Edit, Duplicate, Archive and Delete
-          // are listed here (#276).
-          {
-            label: "Edit",
-            icon: <Pencil size={13} />,
-            isVisible: (rows) => rows.length === 1,
-            onClick: (rows, clear) => {
-              setActiveExpenseId(expId(rows[0]));
-              clear();
-            },
-          },
-          {
-            label: "Duplicate",
-            icon: <Copy size={13} />,
-            isVisible: (rows) => rows.length === 1,
-            onClick: (rows, clear) => {
-              clear();
-              void duplicateRow(rows[0]);
-            },
-          },
+          // A custom bar replaces ListTable's default one, so Archive and Delete are listed here (#276).
           {
             label: "Archive",
             icon: <Archive size={13} />,

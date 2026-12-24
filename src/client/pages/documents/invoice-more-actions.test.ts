@@ -78,20 +78,19 @@ describe("invoice More Actions (#1018)", () => {
     ]);
   });
 
-  it("a paid invoice has no Mark as Paid, Charge Card, reminder or bad debt", () => {
+  it("a paid invoice has no Mark as Paid, Charge Card, Apply Credit, reminder or bad debt", () => {
     const items = invoiceMoreActions(
       state({ status: "Paid", outstanding: 0, canRemind: false, canChargeCard: true }),
     );
     expect(items).toContain("addPayment");
-    expect(items).toContain("applyCredit");
-    for (const item of ["markPaid", "chargeCard", "sendReminder", "badDebt"])
+    for (const item of ["markPaid", "chargeCard", "applyCredit", "sendReminder", "badDebt"])
       expect(items).not.toContain(item);
   });
 
-  it("a partly paid invoice can be marked paid", () => {
-    expect(invoiceMoreActions(state({ status: "Partially Paid", outstanding: 40 }))).toContain(
-      "markPaid",
-    );
+  it("a partly paid invoice can be marked paid, or take a credit", () => {
+    const items = invoiceMoreActions(state({ status: "Partially Paid", outstanding: 40 }));
+    expect(items).toContain("markPaid");
+    expect(items).toContain("applyCredit");
   });
 
   it("an archived invoice offers Unarchive and keeps payments", () => {

@@ -39,6 +39,12 @@ The backup runs in the background (the Durable Object's alarm). The first one co
 and may take a few runs for a large business; Settings → Backups shows its progress, the last
 good backup and the last failure.
 
+Each run copies at most 10 files, for at most five minutes, and stops before it would make more
+than 40 requests to the destination, so it fits the Workers Free limit of 50 subrequests per
+invocation (Google Drive takes a few requests per file). The next run starts straight away and
+carries on where the last one stopped. A backup counts as done, and shows as the last good backup,
+only once every file is copied.
+
 **When a backup fails**, the owner gets an email (and a notification) once, and BosBooks tries
 again after 1, 3, 6, 12 and then every 24 hours. If the last good backup is older than the
 schedule plus a margin (a day for daily backups, two for weekly), the owner sees a warning when

@@ -87,7 +87,9 @@ test("Mark as Paid records the balance in one click, once", async ({ page }) => 
   // The fixture accepts every confirm; note what it asked.
   page.on("dialog", (d) => questions.push(d.message()));
 
+  const applyCredit = page.getByRole("main").getByRole("button", { name: "Apply Credit" });
   await page.goto(`/invoices/${invoice.sourceId}`);
+  await expect(applyCredit).toBeVisible();
   await page.getByRole("button", { name: "More Actions" }).first().click();
   await page.getByRole("menu").getByRole("menuitem", { name: "Mark as Paid" }).click();
   // No Add a Payment dialog: a confirm naming the amount, the date and the method.
@@ -110,11 +112,13 @@ test("Mark as Paid records the balance in one click, once", async ({ page }) => 
   expect(mine).toHaveLength(1);
   expect(mine[0]).toMatchObject({ amount: "7.00", type: "Bank Transfer" });
 
-  // Paid: Mark as Paid is gone, Add a Payment stays (an overpayment becomes credit).
+  // Paid: Mark as Paid and Apply Credit are gone, Add a Payment stays (an overpayment becomes credit).
   await page.reload();
   const items = await menuItems(page);
   expect(items).not.toContain("Mark as Paid");
+  expect(items).not.toContain("Apply Credit");
   expect(items).toContain("Add a Payment");
+  await expect(applyCredit).toHaveCount(0);
 });
 
 test("the API refuses a payment on a draft", async ({ page }) => {

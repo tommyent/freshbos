@@ -9,9 +9,10 @@
  *
  * Memory stays small whatever the size of the books: the database is written as it is read, one
  * export page at a time, and uploaded in 8 MiB multipart parts; each file is streamed the same way.
- * A run copies files for at most RUN_BUDGET_MS, then carries on at the next alarm. Copies beyond
- * the number to keep are deleted, and copied files no kept backup needs any more are pruned in
- * batches within the same budget. A failure is retried with backoff and emails the owner once per
+ * A run copies at most FILES_PER_RUN files, for at most RUN_BUDGET_MS, and within the Worker's
+ * subrequest limit (./subrequests.ts), then carries on at the next alarm. Copies beyond the number
+ * to keep are deleted, and copied files no kept backup needs any more are pruned in batches within
+ * the same limits. The backup counts as done only once every file is copied and pruning finished. A failure is retried with backoff and emails the owner once per
  * run of failures (`backups.offsite_failed`).
  */
 import { BACKUP_FOLDER_PREFIXES, backupFolderFor, compareBackupFolders } from "./folders";
@@ -50,10 +51,11 @@ import {
   updateGoogleRefreshToken,
 } from "./store";
 import type { OffsiteConfig } from "./store";
+import { FILES_PER_RUN, SubrequestBudget } from "./subrequests";
 
 /** File copying and pruning stop after this long and carry on at the next alarm. */
 export const RUN_BUDGET_MS = 5 * 60 * 1000;
-/** Maximum orphaned files deleted in one alarm run (stays well under Worker subrequest limits). */
+/** Maximum orphaned files deleted in one alarm run (the subrequest budget usually stops it sooner). */
 export const PRUNE_BATCH_SIZE = 100;
 /** Waits before trying again after 1, 2, 3, ... failures in a row. */
 const RETRY_AFTER_MS = [1, 3, 6, 12, 24].map((h) => h * 60 * 60 * 1000);
@@ -79,6 +81,10 @@ export type OffsiteRunDeps = {
   budgetMs?: number;
   partBytes?: number;
   pruneBatchSize?: number;
+  /** Files copied per run at most (FILES_PER_RUN). */
+  filesPerRun?: number;
+  /** External subrequests one run may make (OFFSITE_SUBREQUEST_BUDGET). */
+  subrequestBudget?: number;
 };
 
 /** Whether everything needed to back up is set (the secrets may still be unreadable). */
@@ -268,13 +274,22 @@ async function retainBackupFolders(
   client: OffsiteDestination,
   prefix: string,
   keep: number,
-): Promise<{ deleted: number; kept: string[] }> {
+  budget?: SubrequestBudget,
+): Promise<{ deleted: number; kept: string[]; done: boolean }> {
+  if (budget && !budget.allows(budget.listCost(`${prefix}${BACKUPS_FOLDER}`)))
+    return { deleted: 0, kept: [], done: false };
   const folders = await listBackupFolders(client, prefix);
   const dropCount = Math.max(0, folders.length - Math.max(1, keep));
   const old = folders.slice(0, dropCount);
   const kept = folders.slice(dropCount);
-  for (const folder of old) await client.deleteFolder(folder);
-  return { deleted: old.length, kept };
+  let deleted = 0;
+  for (const folder of old) {
+    // Out of subrequests: the rest go at the next alarm.
+    if (budget && !budget.allows(budget.deleteFolderCost())) return { deleted, kept, done: false };
+    await client.deleteFolder(folder);
+    deleted++;
+  }
+  return { deleted, kept, done: true };
 }
 
 /** Deletes the oldest backup folders beyond `keep`. Returns how many were deleted. */
@@ -318,6 +333,8 @@ export type PruneUnusedFilesOptions = {
   started?: number;
   budgetMs?: number;
   maxDeletes?: number;
+  /** Stops (done: false) before a request that wouldn't fit this run's subrequest budget. */
+  subrequests?: SubrequestBudget;
 };
 
 /**
@@ -333,6 +350,7 @@ export async function pruneUnusedFiles(options: PruneUnusedFilesOptions): Promis
   const started = options.started ?? now();
   const budget = options.budgetMs ?? RUN_BUDGET_MS;
   const maxDeletes = Math.max(1, options.maxDeletes ?? PRUNE_BATCH_SIZE);
+  const fits = (cost: () => number) => !options.subrequests || options.subrequests.allows(cost());
 
   const live = liveFileKeys(options.sqlite);
   const candidates = listCopiedKeys(options.sqlite).filter((key) => !live.has(key));
@@ -341,6 +359,8 @@ export async function pruneUnusedFiles(options: PruneUnusedFilesOptions): Promis
   let keptFolders = options.keptFolders;
   if (!keptFolders) {
     if (now() - started > budget) return { deleted: 0, done: false };
+    const backups = `${options.prefix}${BACKUPS_FOLDER}`;
+    if (!fits(() => options.subrequests!.listCost(backups))) return { deleted: 0, done: false };
     try {
       keptFolders = await listBackupFolders(options.client, options.prefix);
     } catch {
@@ -352,9 +372,11 @@ export async function pruneUnusedFiles(options: PruneUnusedFilesOptions): Promis
   const needed = new Set<string>(live);
   for (const folder of keptFolders) {
     if (now() - started > budget) return { deleted: 0, done: false };
+    const manifestKey = `${folder}manifest.json.enc`;
+    if (!fits(() => options.subrequests!.readCost(manifestKey))) return { deleted: 0, done: false };
     let plain: Uint8Array;
     try {
-      const encrypted = await options.client.getObject(`${folder}manifest.json.enc`);
+      const encrypted = await options.client.getObject(manifestKey);
       plain = await decryptBytes(options.passphrase, encrypted, {
         expect: backupFileLabel({ kind: "manifest", folder: backupFolderName(folder) }),
       });
@@ -369,11 +391,16 @@ export async function pruneUnusedFiles(options: PruneUnusedFilesOptions): Promis
   const orphaned = candidates.filter((key) => !needed.has(key));
   let deleted = 0;
   for (const key of orphaned) {
-    if (deleted >= maxDeletes || now() - started > budget) {
+    const copyKey = `${options.prefix}${FILES_FOLDER}${key}.enc`;
+    if (
+      deleted >= maxDeletes ||
+      now() - started > budget ||
+      !fits(() => options.subrequests!.deleteCost(copyKey))
+    ) {
       return { deleted, done: false };
     }
     try {
-      await options.client.delete(`${options.prefix}${FILES_FOLDER}${key}.enc`);
+      await options.client.delete(copyKey);
     } catch (err) {
       // Already gone from storage: still remove the tracking row.
       if (!isNotFoundError(err)) {
@@ -401,9 +428,11 @@ export async function runOffsiteBackupStep(deps: OffsiteRunDeps): Promise<number
       throw new Error(
         "The saved backup passphrase can't be read (was SETTINGS_ENCRYPTION_KEY changed?). Enter it again in Settings → Backups.",
       );
+    // Every request to the destination is counted against the Worker's subrequest limit (#1369).
+    const subrequests = new SubrequestBudget(config.provider, deps.subrequestBudget);
     const client = destinationFor(config, {
-      fetch: deps.fetch,
-      resolve: deps.resolve,
+      fetch: subrequests.countFetch(deps.fetch ?? ((input, init) => fetch(input, init))),
+      resolve: subrequests.countResolve(deps.resolve),
       env: deps.env,
       now,
       onRefreshToken: (token) => updateGoogleRefreshToken(deps.sqlite, token, new Date(now())),
@@ -476,8 +505,14 @@ export async function runOffsiteBackupStep(deps: OffsiteRunDeps): Promise<number
     // The files, as many as fit in this run; the next alarm carries on.
     const backupKey = await newBackupKey(config.passphrase, unbase64(state.runSalt ?? ""));
     const budget = deps.budgetMs ?? RUN_BUDGET_MS;
+    const filesPerRun = Math.max(1, deps.filesPerRun ?? FILES_PER_RUN);
     let copied = state.runFiles ?? 0;
     let bytes = state.runBytes ?? 0;
+    let copiedThisRun = 0;
+    const carryOn = () => {
+      patchOffsiteState(deps.sqlite, { run_files: copied, run_bytes: bytes });
+      return now();
+    };
     for (const file of bucketFiles(deps.sqlite)) {
       let size = file.size === null ? null : Number(file.size);
       let etag = file.sha256;
@@ -487,10 +522,7 @@ export async function runOffsiteBackupStep(deps: OffsiteRunDeps): Promise<number
         alreadyCopied(deps.sqlite, file.key, size, etag ?? undefined)
       )
         continue;
-      if (now() - started > budget) {
-        patchOffsiteState(deps.sqlite, { run_files: copied, run_bytes: bytes });
-        return now();
-      }
+      if (now() - started > budget || copiedThisRun >= filesPerRun) return carryOn();
       if (size === null || etag === null) {
         const head = await deps.storage.head?.(file.key);
         if (!head) continue;
@@ -498,12 +530,14 @@ export async function runOffsiteBackupStep(deps: OffsiteRunDeps): Promise<number
         etag ??= head.etag ?? null;
         if (alreadyCopied(deps.sqlite, file.key, size, etag)) continue;
       }
+      const copyKey = `${config.pathPrefix}${FILES_FOLDER}${file.key}.enc`;
+      if (!subrequests.allows(subrequests.copyCost(copyKey, size, partBytes))) return carryOn();
       const object = await deps.storage.get(file.key);
       // A file record whose object is gone: nothing to copy (the backup can't fix that).
       if (!object) continue;
       bytes += await uploadEncrypted(
         client,
-        `${config.pathPrefix}${FILES_FOLDER}${file.key}.enc`,
+        copyKey,
         backupKey,
         streamOf(object.body),
         partBytes,
@@ -511,9 +545,17 @@ export async function runOffsiteBackupStep(deps: OffsiteRunDeps): Promise<number
       );
       markCopied(deps.sqlite, file.key, size, etag, new Date(now()).toISOString());
       copied++;
+      copiedThisRun++;
     }
 
-    const { kept } = await retainBackupFolders(client, config.pathPrefix, config.keepCopies);
+    const retained = await retainBackupFolders(
+      client,
+      config.pathPrefix,
+      config.keepCopies,
+      subrequests,
+    );
+    if (!retained.done) return carryOn();
+    const { kept } = retained;
     const pruned = await pruneUnusedFiles({
       sqlite: deps.sqlite,
       client,
@@ -524,11 +566,9 @@ export async function runOffsiteBackupStep(deps: OffsiteRunDeps): Promise<number
       started,
       budgetMs: budget,
       maxDeletes: deps.pruneBatchSize,
+      subrequests,
     });
-    if (!pruned.done) {
-      patchOffsiteState(deps.sqlite, { run_files: copied, run_bytes: bytes });
-      return now();
-    }
+    if (!pruned.done) return carryOn();
     const recovered = state.consecutiveFailures > 0;
     patchOffsiteState(deps.sqlite, {
       last_success_at: new Date(now()).toISOString(),

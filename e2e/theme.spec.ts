@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page, TestInfo } from "@playwright/test";
+import { expectNoSeriousViolations } from "./axe-helpers";
 import { api, create, createClient, createInvoice, expect, test, today, uniq } from "./helpers";
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -284,3 +285,42 @@ for (const scheme of ["light", "dark"] as const) {
     expect(Math.min(...ratios), `contrast ${ratios.join(", ")}`).toBeGreaterThanOrEqual(4.5);
   });
 }
+
+test("every section of an editor's settings sidebar is readable in dark mode", async ({
+  page,
+}, testInfo) => {
+  const invoice = await createInvoice(page, (await createClient(page)).sourceId, 450, {
+    createDate: today(-120),
+    dueDate: today(-90),
+  });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const panel = page.locator(".ui-settings-panel");
+  const open = (title: string) => panel.locator(".ui-settings-item", { hasText: title }).click();
+  const check = (label: string) =>
+    expectNoSeriousViolations(page, label, testInfo, ".ui-settings-panel");
+
+  await page.goto(`/invoices/${invoice.sourceId}/edit`);
+  // The style section starts open.
+  await expect(panel.getByText("Template Style")).toBeVisible();
+  await check("invoice: Customize Invoice Style");
+  await open("Currency");
+  await check("invoice: Currency");
+  await open("Payment Reminders");
+  await panel.getByText("Reminder 1", { exact: true }).click();
+  // A text box outside a Field: room above its text, and it can't be dragged wider than the panel.
+  const message = panel.getByLabel("Reminder 1: personal message");
+  await expect(message).toHaveCSS("padding-top", "10px");
+  await expect(message).toHaveCSS("resize", "vertical");
+  await check("invoice: Payment Reminders");
+
+  // A late fee whose date has passed also shows its warning.
+  await open("Late Fees");
+  await panel.getByText("Charge a late fee").click();
+  await panel.getByLabel("Late fee %", { exact: true }).fill("5");
+  await expect(panel.getByRole("alert")).toContainText("has already passed");
+  await check("invoice: Late Fees");
+
+  await page.goto("/estimates/new");
+  await open("Currency");
+  await check("estimate: Currency");
+});

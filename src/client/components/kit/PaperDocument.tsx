@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useEstimateWording } from "../../lib/estimate-wording";
-import { useCanRead } from "../../lib/can";
+import { useCanRead, useCanRequest } from "../../lib/can";
 import { useDebouncedValue } from "../../lib/use-debounced-value";
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -93,7 +93,12 @@ import { useLockWhileSaving } from "../form-bits";
 import { stopForRefusedAmount } from "../../lib/refused-amount";
 import { useToast } from "../toast";
 import { UnsavedChangesGuard } from "../unsaved-changes";
-import { CREATE_TAX, CreateTaxModal, EditClientModal } from "./paper-editor-modals";
+import {
+  CREATE_TAX,
+  CreateTaxModal,
+  EditBusinessModal,
+  EditClientModal,
+} from "./paper-editor-modals";
 import type { EditedClient, NewTax } from "./paper-editor-modals";
 
 /**
@@ -375,11 +380,11 @@ export function CompanyLogo({
 /** Sender block (top right of the sheet). Only configured fields are shown. */
 function CompanySender({
   company,
-  editable = false,
+  onEdit,
 }: {
   company: PaperCompanyInfo;
-  /** The editor: a link to edit the business details (Settings → Business, #519). */
-  editable?: boolean;
+  /** The editor, for members who can change the business details (#519). */
+  onEdit?: () => void;
 }) {
   return (
     <div className="ui-paper-sender">
@@ -391,10 +396,10 @@ function CompanySender({
       {company.cityProvincePostal ? <div>{company.cityProvincePostal}</div> : null}
       {company.country ? <div>{company.country}</div> : null}
       {company.taxNumber ? <div>Tax # {company.taxNumber}</div> : null}
-      {editable ? (
-        <a className="ui-paper-edit-business" href="/settings/business">
+      {onEdit ? (
+        <button type="button" className="ui-paper-edit-business" onClick={onEdit}>
           Edit business details
-        </a>
+        </button>
       ) : null}
     </div>
   );
@@ -1332,7 +1337,11 @@ export function PaperDocumentEditor({
     }
   };
   // Payment terms (#735): the business's (Settings → Invoices), or the chosen client's own.
-  const businessTermsDays = useBusinessProfile().paymentTermsDays;
+  const business = useBusinessProfile();
+  const businessTermsDays = business.paymentTermsDays;
+  const [editingBusiness, setEditingBusiness] = useState(false);
+  const canEditBusiness =
+    useCanRequest()("PUT", "/api/settings/business") && !business.isLoading && !business.error;
   const defaultDueIso = useMemo(
     () => defaultInvoiceDueDate(todayIso, normalizePaymentTermsDays(businessTermsDays) ?? 30),
     [todayIso, businessTermsDays],
@@ -1889,7 +1898,8 @@ export function PaperDocumentEditor({
 
   // Unsaved changes (#523): the document as it was when the person first touched the editor (after
   // the client, currency and settings have loaded in), compared with the document now.
-  const docKey = JSON.stringify([buildPayload(), settingsValue]);
+  // The business details are saved on their own (EditBusinessModal), not with the document.
+  const docKey = JSON.stringify([{ ...buildPayload(), company: undefined }, settingsValue]);
   useEffect(() => {
     currentKey.current = docKey;
   }, [docKey]);
@@ -1931,6 +1941,9 @@ export function PaperDocumentEditor({
               : `Leave this page? Your changes to this ${recurringTemplate ? "recurring template" : labels.title.toLowerCase()} haven't been saved.`
         }
       />
+      {editingBusiness ? (
+        <EditBusinessModal business={business} onClose={() => setEditingBusiness(false)} />
+      ) : null}
       {editingClient && selectedClient && onUpdateClient ? (
         <EditClientModal
           client={selectedClient}
@@ -2006,7 +2019,10 @@ export function PaperDocumentEditor({
           {/* Top Row: Logo & Company Address */}
           <div className="ui-paper-top">
             <CompanyLogo logoUrl={company.logoUrl} name={company.name} />
-            <CompanySender company={company} editable />
+            <CompanySender
+              company={company}
+              onEdit={canEditBusiness ? () => setEditingBusiness(true) : undefined}
+            />
           </div>
 
           {/* Metadata Row: Client Picker | Dates | Document Number & PO | Amount Due */}
@@ -3712,7 +3728,7 @@ export function PaperDocumentEditor({
               <div
                 style={{
                   padding: "12px 18px 16px",
-                  background: "#f8fafc",
+                  background: "var(--surface-subtle)",
                   display: "grid",
                   // minmax(0, 1fr): a long currency name must not widen the panel (#12).
                   gridTemplateColumns: "minmax(0, 1fr)",
@@ -3721,7 +3737,12 @@ export function PaperDocumentEditor({
               >
                 <div style={{ minWidth: 0 }}>
                   <div
-                    style={{ fontSize: 11.5, fontWeight: 600, color: "#475569", marginBottom: 4 }}
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: "var(--text-secondary)",
+                      marginBottom: 4,
+                    }}
                   >
                     Currency
                   </div>
@@ -3746,7 +3767,7 @@ export function PaperDocumentEditor({
                   {currencyLockedReason ? (
                     <div
                       id="ui-paper-currency-locked"
-                      style={{ fontSize: 11.5, color: "#475569", marginTop: 4 }}
+                      style={{ fontSize: 11.5, color: "var(--text-secondary)", marginTop: 4 }}
                     >
                       {currencyLockedReason}
                     </div>
@@ -3779,7 +3800,7 @@ export function PaperDocumentEditor({
                   </span>
                 </div>
                 {openSettingAccordion === "reminders" ? (
-                  <div style={{ padding: "12px 18px 16px", background: "#f8fafc" }}>
+                  <div style={{ padding: "12px 18px 16px", background: "var(--surface-subtle)" }}>
                     <ReminderRowsEditor
                       showMessages
                       value={effectiveReminders}
@@ -3811,7 +3832,7 @@ export function PaperDocumentEditor({
                   </span>
                 </div>
                 {openSettingAccordion === "latefee" ? (
-                  <div style={{ padding: "12px 18px 16px", background: "#f8fafc" }}>
+                  <div style={{ padding: "12px 18px 16px", background: "var(--surface-subtle)" }}>
                     <LateFeeEditor
                       value={effectiveLateFee}
                       currencyCode={currencyCode}
@@ -3836,13 +3857,16 @@ export function PaperDocumentEditor({
                     isIsoDate(dueDate) &&
                     lateFeeDate(dueDate, effectiveLateFee!) < todayIso ? (
                       // FreshBooks only lets a late fee be changed while its date is still ahead.
-                      <div role="alert" style={{ fontSize: 11.5, color: "#b45309", marginTop: 8 }}>
+                      <div
+                        role="alert"
+                        style={{ fontSize: 11.5, color: "var(--amber)", marginTop: 8 }}
+                      >
                         This late fee's date, {formatDate(lateFeeDate(dueDate, effectiveLateFee!))},
                         has already passed. A fee more than {REMINDER_GRACE_DAYS} days late isn't
                         added: set more days after the due date to charge it on a later day.
                       </div>
                     ) : null}
-                    <div style={{ fontSize: 11.5, color: "#64748b", marginTop: 8 }}>
+                    <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 8 }}>
                       Also saved as this client's late fee for their future invoices.
                     </div>
                   </div>
