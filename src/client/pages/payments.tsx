@@ -68,7 +68,7 @@ import type { PaymentListRow } from "../../shared/payment-list";
 import { paymentGatewayInfo, paymentNote } from "../../shared/payment-list";
 import { Dropdown, EmptyState, Loading, PageHeader, rowKeys, StatusBadge } from "../components/ui";
 import { DatePicker, FileButton } from "../components/inputs";
-import { creditLabel } from "../lib/credits";
+import { creditFigures, creditLabel } from "../lib/credits";
 import { useClientsByIds, usePickedClient } from "../lib/client-picker";
 import { ClientPicker, OwedInvoicePicker } from "../components/client-picker";
 import { overpaymentThousandths } from "../lib/payment-overpay";
@@ -1025,7 +1025,7 @@ export function PaymentsPage() {
             currency={r.currencyCode || baseCurrency}
             status={bal.label}
             subtext={
-              bal.label === "Partially Applied"
+              bal.remainingCents > 0 && bal.remainingCents < bal.totalCents
                 ? `${money(thousandthsToAmount(bal.remainingCents), r.currencyCode || baseCurrency)} remaining`
                 : undefined
             }
@@ -1958,11 +1958,7 @@ export function PaymentsPage() {
  * Credit note balance from the server-maintained columns (amount, remainingAmount/balance).
  * The server recomputes the remaining credit from payments applied from the note.
  */
-function creditNoteBalance(r: GenericRow): {
-  totalCents: number;
-  remainingCents: number;
-  label: "Available" | "Partially Applied" | "Applied";
-} {
+function creditNoteBalance(r: GenericRow) {
   const raw = parseMaybeJson(r.rawJson) ?? {};
   const totalCents = toThousandths(
     (r.amount ?? (raw.amount as Raw | undefined)?.amount ?? 0) as string | number,
@@ -1973,12 +1969,7 @@ function creditNoteBalance(r: GenericRow): {
     stored === null || stored === undefined || stored === ""
       ? totalCents
       : Math.max(0, toThousandths(stored as string | number));
-  const label =
-    remainingCents <= 0 && totalCents > 0
-      ? "Applied"
-      : remainingCents < totalCents
-        ? "Partially Applied"
-        : "Available";
+  const { label } = creditFigures(totalCents, remainingCents, raw);
   return { totalCents, remainingCents, label };
 }
 
@@ -2106,7 +2097,7 @@ function CreditNotePreviewModal({
               <DocumentStatusBanner
                 status={(() => {
                   const l = creditNoteBalance(creditNote).label;
-                  return l === "Applied" ? "paid" : l === "Partially Applied" ? "partial" : "sent";
+                  return l === "Applied" ? "paid" : l === "Available" ? "sent" : l;
                 })()}
                 message={`Credit Note #${cnNumber} (${cType}): ${money(amt, currency)} total credit, ${money(
                   thousandthsToAmount(creditNoteBalance(creditNote).remainingCents),

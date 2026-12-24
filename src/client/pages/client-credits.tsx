@@ -8,12 +8,12 @@ import { Link } from "@tanstack/react-router";
 import { apiSend, invalidateFinancialViews } from "../lib/api";
 import type { GenericRow, InvoiceRow } from "../lib/api";
 import {
+  creditFigures,
   creditLabel,
   creditTypeLabel,
   overpaymentInvoiceSourceId,
   refundCredit,
 } from "../lib/credits";
-import { creditRefunds } from "../../shared/credits";
 import {
   fromThousandths,
   applyCreditAmountProblem,
@@ -43,15 +43,6 @@ const vis = (c: GenericRow) =>
 const typeOf = (c: GenericRow) =>
   (c as unknown as { creditType?: string | null }).creditType ??
   (c.rawJson?.credit_type as string | undefined);
-
-/** Applied to invoices / refunded / left, in thousandths. */
-function creditFigures(c: GenericRow) {
-  const total = toThousandths(c.amount);
-  const refunded = creditRefunds(c.rawJson).reduce((acc, r) => acc + toThousandths(r.amount), 0);
-  const remaining = creditRemainingThousandths(c);
-  const applied = Math.max(0, total - remaining - refunded);
-  return { total, applied, refunded, remaining };
-}
 
 export function useInvalidateCredits() {
   const qc = useQueryClient();
@@ -193,17 +184,12 @@ export function ClientCreditsPanel({
             <tbody>
               {mine.map((c) => {
                 const cur = (c.currencyCode || defaultCurrency).toUpperCase();
-                const f = creditFigures(c);
+                const f = creditFigures(
+                  toThousandths(c.amount),
+                  creditRemainingThousandths(c),
+                  c.rawJson,
+                );
                 const fromInvoice = overpaymentInvoiceSourceId(c);
-                const refunds = creditRefunds(c.rawJson);
-                const label =
-                  f.remaining <= 0
-                    ? f.refunded > 0 && f.applied === 0
-                      ? "Refunded"
-                      : "Applied"
-                    : f.remaining < f.total
-                      ? "Partially Applied"
-                      : "Available";
                 return (
                   <tr key={c.sourceId}>
                     <td style={{ fontWeight: 600 }}>{c.sourceNumber || c.sourceId}</td>
@@ -224,7 +210,7 @@ export function ClientCreditsPanel({
                       ) : (
                         (c.rawJson?.description as string) || c.title || "Credit"
                       )}
-                      {refunds.map((r) => (
+                      {f.refunds.map((r) => (
                         <div key={r.id} className="cell-sub">
                           Refunded {money(r.amount, cur)} on {formatDate(r.date)}
                           {r.method ? ` (${r.method})` : ""}{" "}
@@ -247,7 +233,7 @@ export function ClientCreditsPanel({
                       <strong>{money(thousandthsToAmount(f.remaining), cur)}</strong>
                     </td>
                     <td>
-                      <StatusBadge status={label} />
+                      <StatusBadge status={f.label} />
                     </td>
                     <td style={{ whiteSpace: "nowrap" }}>
                       {f.remaining > 0 ? (

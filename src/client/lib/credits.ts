@@ -1,11 +1,21 @@
 // Client credit (credit notes and overpayments) helpers for the browser.
 import type { GenericRow } from "./api";
 import { apiSend } from "./api";
-import { fromThousandths } from "../../shared/money";
+import { fromThousandths, toThousandths } from "../../shared/money";
 import { creditRemainingThousandths } from "../pages/ops/clients";
-import { creditTypeLabel, overpaymentInvoiceSourceId } from "../../shared/credits";
+import { creditRefunds, creditTypeLabel, overpaymentInvoiceSourceId } from "../../shared/credits";
 
 export { creditTypeLabel, overpaymentInvoiceSourceId };
+
+/** A refund reduces the credit left just like an application to an invoice. Amounts in thousandths. */
+export function creditFigures(total: number, remaining: number, rawJson: unknown) {
+  const refunds = creditRefunds(rawJson);
+  const refunded = refunds.reduce((sum, r) => sum + toThousandths(r.amount), 0);
+  const applied = Math.max(0, total - remaining - refunded);
+  const usedAs = refunded > 0 && applied === 0 ? "Refunded" : "Applied";
+  const label = remaining <= 0 ? usedAs : remaining < total ? `Partially ${usedAs}` : "Available";
+  return { total, remaining, refunds, refunded, applied, label };
+}
 
 const vis = (c: GenericRow) =>
   (c as unknown as { visibilityState?: number | null }).visibilityState ?? 0;
