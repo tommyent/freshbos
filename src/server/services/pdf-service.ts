@@ -785,10 +785,10 @@ function buildPaperDocumentHtml(opts: {
     /* The templates, as documents.css has them. */
     .tpl-classic .paper { border-top: 8px solid var(--accent); }
     .tpl-classic .accent-rule { border-top-width: 1px; }
-    .tpl-classic .meta-label, .tpl-classic table.line-table thead th, .tpl-classic .footer-heading { text-transform: uppercase; letter-spacing: 0.06em; font-size: 11.5px; }
+    .tpl-classic .meta-label, .tpl-classic table.line-table:not(.schedule) thead th, .tpl-classic .footer-heading { text-transform: uppercase; letter-spacing: 0.06em; font-size: 11.5px; }
     .tpl-classic .sender-info .company-name { color: var(--accent); }
     .tpl-simple .accent-rule { border-top: 1px solid #cbd5e1; }
-    .tpl-simple .meta-label, .tpl-simple table.line-table thead th, .tpl-simple .footer-heading, .tpl-simple .amount-due-row td.label { color: #475569 !important; }
+    .tpl-simple .meta-label, .tpl-simple table.line-table:not(.schedule) thead th, .tpl-simple .footer-heading, .tpl-simple .amount-due-row td.label { color: #475569 !important; }
     .sheet + .sheet { margin-top: 24px; }
     @media print {
       body {
@@ -1091,11 +1091,16 @@ function invoicePaperParts(db: DatabaseClient, sourceId: string): PaperParts | n
     </div>
 
     ${(() => {
-      const rows = scheduleTextRows(db, inv, currency).map((cells) => cells.join(" · "));
+      const rows = scheduleTextRows(db, inv, currency);
       return rows.length
         ? `<div class="footer-section">
             <div class="footer-heading">${esc(R.t("paymentSchedule"))}</div>
-            <div class="footer-text">${rows.map(esc).join("\n")}</div>
+            <table class="line-table schedule">
+              <thead><tr>${scheduleHeaders()
+                .map((text) => `<th>${esc(text)}</th>`)
+                .join("")}</tr></thead>
+              <tbody>${rows.map((cells) => `<tr>${cells.map((text) => `<td>${esc(text)}</td>`).join("")}</tr>`).join("")}</tbody>
+            </table>
           </div>`
         : "";
     })()}
@@ -3355,6 +3360,10 @@ function taxRows(
   }));
 }
 
+function scheduleHeaders() {
+  return [R.t("installment"), R.t("dueDate"), R.t("amount"), R.t("status")];
+}
+
 /** The payment schedule under the totals: installment, due date, amount and status. */
 function drawSchedule(pdf: PdfDocumentBuilder, rows: string[][]) {
   if (!rows.length) return;
@@ -3371,8 +3380,10 @@ function drawSchedule(pdf: PdfDocumentBuilder, rows: string[][]) {
   pdf.drawText(labelText(R.t("paymentSchedule")), 48, pdf.y, { ...labelStyle(), tag: "H2" });
   pdf.y -= pt(33);
   const header = () => {
-    row([R.t("installment"), R.t("dueDate"), R.t("amount"), R.t("status")].map(labelText), {
-      ...labelStyle(),
+    // The sheet uses ui-paper-table, whose headings keep the accent and case in every template.
+    row(scheduleHeaders(), {
+      fontSize: pt(12.5),
+      color: R.accent,
       tag: "TH",
       attrs: thScope("Column"),
     });

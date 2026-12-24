@@ -55,6 +55,34 @@ function setup() {
 }
 
 describe("pdf-service", () => {
+  it("keeps the sheet's payment schedule columns and heading case in print and PDF", () => {
+    const db = setup();
+    db.update(invoices)
+      .set({
+        rawJson: {
+          templateStyle: "classic",
+          styleOverride: true,
+          paymentSchedule: {
+            mode: "amount",
+            installments: [
+              { dueDate: "2026-02-01", value: "50" },
+              { dueDate: "2026-03-01", value: "50" },
+            ],
+          },
+        },
+      })
+      .run();
+    const html = renderInvoicePdfHtml(db, "inv-1")!;
+    expect(html).toContain("<th>Installment</th><th>Due Date</th><th>Amount</th><th>Status</th>");
+    expect(html).toContain("<td>1 of 2</td>");
+    const boxes = pdfTextBoxes(generateInvoicePdfBuffer(db, "inv-1")!);
+    expect(boxes.some((b) => b.text === "PAYMENT SCHEDULE")).toBe(true);
+    expect(boxes.find((b) => b.text === "Installment")).toMatchObject({
+      bold: false,
+      fontSize: 8.6,
+    });
+  });
+
   it("moves the line headings past the page break when proposal text fills the page", () => {
     const db = setup();
     const content =
