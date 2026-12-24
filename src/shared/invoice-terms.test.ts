@@ -3,6 +3,7 @@ import {
   clientPaymentTermsDays,
   defaultInvoiceDueDate,
   effectivePaymentTermsDays,
+  invoiceTermsDays,
   normalizePaymentTermsDays,
   paymentTermsLabel,
 } from "./invoice-terms";
@@ -13,6 +14,15 @@ describe("defaultInvoiceDueDate", () => {
     expect(defaultInvoiceDueDate("2026-12-18")).toBe("2027-01-17");
     expect(defaultInvoiceDueDate("2026-12-18", 0)).toBe("2026-12-18");
     expect(defaultInvoiceDueDate("2026-12-18", 15)).toBe("2027-01-02");
+  });
+});
+
+describe("invoiceTermsDays", () => {
+  it("counts the days from the issue date to the due date, across a clock change", () => {
+    expect(invoiceTermsDays("2026-10-15", "2026-11-14")).toBe(30);
+    expect(invoiceTermsDays("2026-10-15", "2026-10-15")).toBe(0);
+    expect(invoiceTermsDays("2026-10-15", null)).toBeNull();
+    expect(invoiceTermsDays("2026-10-15", "2026-10-01")).toBeNull();
   });
 });
 

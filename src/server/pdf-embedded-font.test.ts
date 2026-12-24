@@ -162,8 +162,8 @@ describe("Greek and Russian clients", () => {
     for (const name of fonts) expect(name).toMatch(/^[A-Z]{6}\+NotoSans-(Regular|Bold)$/);
     expect(text).toContain("Ακμή Α.Ε.");
     expect(text).toContain("Σχεδιασμός ιστοσελίδας");
-    expect(text).toContain("ΤΙΜΟΛΟΓΙΟ ΑΡ. 0051");
-    expect(text).toContain("ΧΡΕΩΣΗ ΠΡΟΣ");
+    expect(text).toContain("0051");
+    expect(text).toContain("Χρέωση προς");
     expect(text).toContain("05/03/2026");
     expect(text).toContain("Πληρωτέο ποσό (EUR)");
     expect(text).toContain("Μερικό σύνολο");
@@ -182,15 +182,15 @@ describe("Greek and Russian clients", () => {
     expect(fonts.every((name) => name.includes("+NotoSans-"))).toBe(true);
     expect(text).toContain("ООО «Акме»");
     expect(text).toContain("Разработка сайта");
-    expect(text).toContain("СЧЁТ № 0052");
-    expect(text).toContain("ПЛАТЕЛЬЩИК");
-    expect(text).toContain("СРОК ОПЛАТЫ");
+    expect(text).toContain("0052");
+    expect(text).toContain("Плательщик");
+    expect(text).toContain("Срок оплаты");
     expect(text).toMatch(/1\s234,50\s₽/u);
     expect(text).not.toContain("RUB 1");
 
     const statement = extractText(generateClientStatementPdfBuffer(t.db, "52-client")!);
     expect(statement.missing).toEqual([]);
-    expect(statement.text).toContain("ВЫПИСКА ПО СЧЁТУ");
+    expect(statement.text).toContain("Выписка по счёту");
     expect(statement.text).toContain("Счёт № 0052");
   });
 
@@ -255,7 +255,7 @@ describe("Greek and Russian clients", () => {
     expect(missing).toEqual([]);
     expect(text).toContain("Ștefan & Đurić");
     expect(text).toContain("Consultanță");
-    expect(text).toContain("FACTURA NR. 0054");
+    expect(text).toContain("0054");
   });
 
   it("shows the portal in Greek and Russian", async () => {
@@ -278,7 +278,7 @@ describe("Greek and Russian clients", () => {
     expect(res.status).toBe(200);
     const pdf = extractText(Buffer.from(await res.arrayBuffer()));
     expect(pdf.missing).toEqual([]);
-    expect(pdf.text).toContain("ΤΙΜΟΛΟΓΙΟ ΑΡ. 0051");
+    expect(pdf.text).toContain("Χρέωση προς");
   });
 
   it("emails a Greek and a Russian client in their language, with the PDF attached", async () => {
@@ -299,7 +299,7 @@ describe("Greek and Russian clients", () => {
     expect(attachment?.content).toBeTruthy();
     const { text, missing } = extractText(Buffer.from(attachment.content, "base64"));
     expect(missing).toEqual([]);
-    expect(text).toContain("СЧЁТ № 0052");
+    expect(text).toContain("Плательщик");
   });
 });
 

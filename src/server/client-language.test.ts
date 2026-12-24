@@ -90,12 +90,12 @@ describe("client language", () => {
     expect(html).not.toContain("Billed To");
 
     const pdf = readablePdf(generateInvoicePdfBuffer(t.db, "41")!);
-    expect(pdf).toContain("FACTURÉ À");
-    expect(pdf).toContain("DATE D'ÉCHÉANCE");
+    expect(pdf).toContain("Facturé à");
+    expect(pdf).toContain("Date d'échéance");
     expect(pdf).toContain(String.raw`Montant dû \(EUR\)`);
     // French separators are (non-breaking) spaces.
     expect(pdf).toMatch(/1\s234,50\s€/u);
-    expect(pdf).not.toContain("BILLED TO");
+    expect(pdf).not.toContain("Billed To");
   });
 
   it("keeps English documents for an English client of the same business", async () => {
@@ -104,7 +104,7 @@ describe("client language", () => {
     expect(html).toContain("Billed To");
     expect(html).toContain("€1,234.50");
     const pdf = readablePdf(generateInvoicePdfBuffer(t.db, "42")!);
-    expect(pdf).toContain("BILLED TO");
+    expect(pdf).toContain("Billed To");
   });
 
   it("translates estimates and statements too", async () => {
@@ -123,8 +123,8 @@ describe("client language", () => {
       })
       .run();
     const pdf = readablePdf(generateEstimatePdfBuffer(t.db, "e1")!);
-    expect(pdf).toContain("ANGEBOT NR. 0007");
-    expect(pdf).toContain("ERSTELLT FÜR");
+    expect(pdf).toContain("(0007)");
+    expect(pdf).toContain("Erstellt für");
     const statement = renderClientStatementHtml(t.db, "fr-client") ?? "";
     expect(statement).toContain("Kontoauszug für");
     expect(statement).toContain("Rechnung Nr. 0041");

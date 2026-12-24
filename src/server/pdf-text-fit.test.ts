@@ -17,7 +17,7 @@ import {
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "./test-utils";
 import { overlappingTextBoxes, pdfTextBoxes } from "./pdf-test-text";
 import type { PdfTextBox } from "./pdf-test-text";
-import { DOCUMENT_LANGUAGES } from "../shared/document-i18n";
+import { DOCUMENT_LANGUAGES, documentTranslator } from "../shared/document-i18n";
 
 let t: ReturnType<typeof createTestApp> | undefined;
 afterEach(() => {
@@ -189,21 +189,47 @@ describe("PDF text fitting", () => {
         ["proposal", proposal],
         ["statement", statement],
       ] as const) {
-        // The labels: the bold capitals (no digits) at the top of the first page.
-        const labels = boxes.filter(
-          (b) =>
-            b.page === 1 &&
-            b.bold &&
-            b.y > 560 &&
-            b.fontSize < 10 &&
-            !/\d/.test(b.text) &&
-            b.text === b.text.toLocaleUpperCase(),
-        );
-        expect(labels.length, what).toBeGreaterThanOrEqual(5);
-        for (const l of labels) expect(l.fontSize, `${what}: ${l.text}`).toBe(8.5);
+        // The labels at the top of the first page, up to the lines: every word of each at full size.
+        const T = documentTranslator(language);
+        const keys = {
+          invoice: ["billedTo", "dateOfIssue", "dueDate", "paymentTermsLabel", "invoiceNumber"],
+          proposal: ["preparedFor", "dateOfIssue", "validUntil", "proposalNumber", "proposalTotal"],
+          statement: ["statementFor", "statementDate", "totalInvoiced", "totalPaid", "balanceDue"],
+        } as const;
+        const labels = boxes.filter((b) => b.page === 1 && !b.bold && b.fontSize === 8.6);
+        const text = labels.map((l) => l.text).join(" ");
+        for (const key of keys[what])
+          for (const word of T(key).split(/[\s-]+/))
+            expect(text, `${what}: ${key}`).toContain(word);
       }
     });
   }
+
+  it.each([
+    ["modern", "Fälligkeitsdatum"],
+    ["classic", "FÄLLIGKEITSDATUM"],
+    ["simple", "Fälligkeitsdatum"],
+  ])("draws the labels as the %s page does: %s, regular weight", async (templateStyle, label) => {
+    const t = await setup("de");
+    const raw = t.db.select().from(invoices).get()!.rawJson as object;
+    const style = { templateStyle, styleOverride: true };
+    t.db
+      .update(invoices)
+      .set({ rawJson: { ...raw, ...style }, notes: "Danke!", terms: "30 Tage" })
+      .run();
+    const boxes = check(generateInvoicePdfBuffer(t.db, "i1"), templateStyle);
+    const labels = boxes.filter((b) => b.text === label);
+    expect(labels).toHaveLength(1);
+    expect(labels[0].bold).toBe(false);
+    // The amount at the top is larger and regular; the one at the bottom is bold.
+    const amounts = boxes.filter((b) => b.text.includes("999.999.999,99"));
+    expect(amounts.find((b) => b.fontSize > 10)?.bold).toBe(false);
+    expect(amounts.at(-1)?.bold).toBe(true);
+    // Notes and terms stand side by side, as on the page.
+    const [notes, terms] = ["Danke!", "30 Tage"].map((s) => boxes.find((b) => b.text === s)!);
+    expect(terms.y).toBe(notes.y);
+    expect(terms.x).toBeGreaterThan(notes.x + 200);
+  });
 
   it("breaks a long unbroken line description (a pasted link) inside its column, losing none of it", async () => {
     const t = await setup("en");
@@ -217,8 +243,8 @@ describe("PDF text fitting", () => {
     ] as const) {
       const pieces = check(bytes, what).filter((b) => b.text.length > 8 && link.includes(b.text));
       expect(pieces.map((b) => b.text).join(""), what).toBe(link);
-      // The description column: 270pt from x = 48.
-      for (const b of pieces) expect(b.x + b.width, `${what}: ${b.text}`).toBeLessThanOrEqual(318);
+      // The description column: 278pt from x = 48.
+      for (const b of pieces) expect(b.x + b.width, `${what}: ${b.text}`).toBeLessThanOrEqual(326);
     }
   });
 

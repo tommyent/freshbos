@@ -82,7 +82,7 @@ describe("pdf-service", () => {
       .run();
     const html = renderInvoicePdfHtml(db, "inv-over") ?? "";
     const row = (label: string) =>
-      html.match(new RegExp(`${label}</td>\\s*<td class="val">([^<]+)</td>`))?.[1];
+      html.match(new RegExp(`${label}</td>\\s*<td class="val"[^>]*>([^<]+)</td>`))?.[1];
     expect(row("Amount Paid")).toBe("$200.00");
     expect(row("Overpaid")).toBe("$50.00");
     // A partly paid invoice has no Overpaid row.
@@ -141,9 +141,9 @@ describe("pdf-service", () => {
     expect(html).toContain("Build the &lt;thing&gt;");
     expect(html).toContain("Deposit requested (25%)");
     const pdf = readablePdf(generateEstimatePdfBuffer(db, "est-1")!);
-    expect(pdf).toContain("VALID UNTIL");
+    expect(pdf).toContain("Valid Until");
     expect(pdf).toContain("PO-4711");
-    expect(pdf).toContain("SCOPE");
+    expect(pdf).toContain("Scope");
     expect(pdf).toContain(String.raw`Deposit requested \(25%\)`);
   });
 
@@ -178,8 +178,8 @@ describe("pdf-service", () => {
     expect(html).toContain("Mon calendrier");
     expect(html).not.toMatch(/>Overview<|>Scope</);
     const pdf = readablePdf(generateEstimatePdfBuffer(db, "est-fr")!);
-    expect(pdf).not.toContain("OVERVIEW");
-    expect(pdf).not.toContain("(SCOPE)");
+    expect(pdf).not.toContain("(Overview)");
+    expect(pdf).not.toContain("(Scope)");
   });
 
   it("repeats the header and numbers pages on long invoices", () => {
@@ -203,7 +203,7 @@ describe("pdf-service", () => {
     const pdf = readablePdf(generateInvoicePdfBuffer(db, "inv-long")!);
     expect(pdf).toContain(String.raw`Invoice #0002 \(continued\)`);
     expect(pdf).toMatch(/Page 1 of [2-9]/);
-    expect((pdf.match(/\(LINE TOTAL\)/g) ?? []).length).toBeGreaterThan(1);
+    expect((pdf.match(/\(Line Total\)/g) ?? []).length).toBeGreaterThan(1);
   });
 
   it("prints the client's full address everywhere: line 2 and postal code included", () => {

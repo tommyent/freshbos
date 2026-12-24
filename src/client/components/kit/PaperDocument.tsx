@@ -9,7 +9,11 @@ import { fetchBusinessProfile, useBusinessProfile, useToday } from "../../lib/bu
 import type { BusinessProfile } from "../../../shared/business";
 import { countryDisplayName } from "../../../shared/countries";
 import { addressLines } from "../../../shared/address";
-import { defaultInvoiceDueDate, normalizePaymentTermsDays } from "../../../shared/invoice-terms";
+import {
+  defaultInvoiceDueDate,
+  invoiceTermsDays,
+  normalizePaymentTermsDays,
+} from "../../../shared/invoice-terms";
 import {
   DEFAULT_DOCUMENT_BRAND,
   DOCUMENT_ACCENT_SWATCHES,
@@ -684,6 +688,7 @@ export function PaperDocumentSheet({
   }, [data.amountDue, total, amountPaid, type]);
 
   const fontStack = documentFontStack(style.fontFamily);
+  const termsDays = type === "invoice" ? invoiceTermsDays(data.issueDate, data.dueDate) : null;
 
   return (
     <div className={className}>
@@ -746,6 +751,16 @@ export function PaperDocumentSheet({
                 </div>
               </div>
             ) : null}
+            {termsDays !== null ? (
+              <div style={{ marginTop: 18 }}>
+                <div className="ui-paper-label">{t("paymentTermsLabel")}</div>
+                <div className="ui-paper-value">
+                  {termsDays === 0
+                    ? t("paymentTermsDueOnReceipt")
+                    : t("paymentTermsNet", { days: termsDays })}
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div>
@@ -778,7 +793,7 @@ export function PaperDocumentSheet({
         {type === "proposal" && data.proposalSections && data.proposalSections.length > 0 ? (
           <div
             className="ui-paper-proposal-sections"
-            style={{ margin: "0 0 28px", display: "grid", gap: 20 }}
+            style={{ margin: "34px 0 28px", display: "grid", gap: 20 }}
           >
             {data.proposalSections.map((sec) => (
               <div

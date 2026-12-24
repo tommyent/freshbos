@@ -357,13 +357,12 @@ describe("tagged PDFs (#413)", () => {
     const top = pdf.doc.kids as Elem[];
     expect(top.map((k) => k.type)).toEqual([
       "Figure",
-      "H1",
       "P", // sender address
       "P", // billed to
       "P", // date of issue
       "P", // due date
       "P", // payment terms (#834)
-      "P", // invoice number
+      "H1", // invoice number
       "P", // amount due
       "Table", // line items
       "Table", // totals
@@ -371,26 +370,26 @@ describe("tagged PDFs (#413)", () => {
       "P", // notes
     ]);
     expect(top[0].alt).toBe("Acme Inc.");
-    expect(pdf.textOf(top[1])).toBe("INVOICE #0042");
-    expect(pdf.textOf(top[3])).toBe("BILLED TO Client Co Jane Doe France");
-    expect(pdf.textOf(top[5])).toBe("DUE DATE 04/04/2026");
-    expect(pdf.textOf(top[6])).toBe("PAYMENT TERMS Net 30");
-    expect(pdf.textOf(top[8])).toBe("AMOUNT DUE (EUR) €1,234.50");
-    expect(tableRows(pdf, top[9])).toEqual([
-      ["TH DESCRIPTION", "TH RATE", "TH QTY", "TH LINE TOTAL"],
+    expect(pdf.textOf(top[2])).toBe("Billed To Client Co Jane Doe France jane@example.com");
+    expect(pdf.textOf(top[4])).toBe("Due Date 04/04/2026");
+    expect(pdf.textOf(top[5])).toBe("Payment Terms Net 30");
+    expect(pdf.textOf(top[6])).toBe("Invoice Number 0042");
+    expect(pdf.textOf(top[7])).toBe("Amount Due (EUR) €1,234.50");
+    expect(tableRows(pdf, top[8])).toEqual([
+      ["TH Description", "TH Rate", "TH Qty", "TH Line Total"],
       ["TD Website design Home page and two landing pages", "TD €600.00", "TD 2", "TD €1,200.00"],
       ["TD Hosting", "TD €34.50", "TD 1", "TD €34.50"],
     ]);
-    const headerCells = (top[9].kids[0] as Elem).kids as Elem[];
+    const headerCells = (top[8].kids[0] as Elem).kids as Elem[];
     expect(headerCells.every((c) => c.attrs === "<< /O /Table /Scope /Column >>")).toBe(true);
-    expect(tableRows(pdf, top[10])).toEqual([
+    expect(tableRows(pdf, top[9])).toEqual([
       ["TH Subtotal", "TD €1,234.50"],
       ["TH Total", "TD €1,234.50"],
       ["TH Amount Paid", "TD €0.00"],
       ["TH Amount Due (EUR)", "TD €1,234.50"],
     ]);
-    expect(pdf.textOf(top[11])).toBe("NOTES");
-    expect(pdf.textOf(top[12])).toBe("Thank you for your business.");
+    expect(pdf.textOf(top[10])).toBe("Notes");
+    expect(pdf.textOf(top[11])).toBe("Thank you for your business.");
   });
 
   it("keeps a long invoice's table whole across pages, with running headers and page numbers as artifacts", async () => {
@@ -461,7 +460,7 @@ describe("tagged PDFs (#413)", () => {
       const T = documentTranslator(lang);
       expect(pdf.infoTitle).toBe(`${T("invoiceNo", { number: `00${id}` })} — Acme Inc.`);
       const text = pdf.outline().join("\n");
-      expect(text).toContain(`P: ${T("billedTo").toLocaleUpperCase(lang)} ${org} Jane Doe`);
+      expect(text).toContain(`P: ${T("billedTo")} ${org} Jane Doe`);
       expect(text).toContain(`TD: ${line}`);
       expect(text).toContain(`TH: ${T("amountDue")} (EUR)`);
     }
@@ -479,12 +478,10 @@ describe("tagged PDFs (#413)", () => {
       expect(pdf.lang).toBe(lang);
       const T = documentTranslator(lang);
       const text = pdf.outline().join("\n");
-      expect(text).toContain(
-        `H1: ${T("invoiceNo", { number: `00l-${lang}` }).toLocaleUpperCase(lang)}`,
-      );
+      expect(text).toContain(`H1: ${T("invoiceNumber")} 00l-${lang}`);
       expect(text).toContain(`TH: ${T("subtotal")}`);
       expect(text).toContain(`TH: ${T("amountDue")} (EUR)`);
-      expect(text).toContain(`H2: ${T("notes").toLocaleUpperCase(lang)}`);
+      expect(text).toContain(`H2: ${T("notes")}`);
     }
   });
 
@@ -522,9 +519,9 @@ describe("tagged PDFs (#413)", () => {
     expectTagged(pdf);
     expect(pdf.infoTitle).toBe("Proposal #0007 — Acme Inc.");
     const outline = pdf.outline();
-    const from = outline.indexOf("H2: SCOPE");
+    const from = outline.indexOf("H2: Scope");
     expect(outline.slice(from, from + 7)).toEqual([
-      "H2: SCOPE",
+      "H2: Scope",
       "H3: Phase one",
       "P: We start with research.",
       "Lbl: •",
@@ -542,12 +539,12 @@ describe("tagged PDFs (#413)", () => {
     const [activity, balance] = st.all().filter((el) => el.type === "Table");
     const rows = tableRows(st, activity);
     expect(rows[0]).toEqual([
-      "TH DATE",
-      "TH DOCUMENT",
-      "TH INVOICE DUE",
-      "TH AMOUNT",
-      "TH PAYMENT",
-      "TH BALANCE",
+      "TH Date",
+      "TH Document",
+      "TH Invoice Due",
+      "TH Amount",
+      "TH Payment",
+      "TH Balance",
     ]);
     expect(rows[1][1]).toBe("TD Invoice #0044");
     expect(rows[1][3]).toBe("TD €10.00");

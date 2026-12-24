@@ -87,14 +87,19 @@ export function pdfTextBoxes(bytes: Uint8Array): PdfTextBox[] {
   for (const body of objects.values()) {
     if (!/\nstream\n/.test(body) || !body.includes(" Td <")) continue;
     pageNo += 1;
+    let spacing = 0;
     for (const m of body.matchAll(
-      /BT \/(F\d) ([\d.]+) Tf ([\d.]+ [\d.]+ [\d.]+) rg (-?[\d.]+) (-?[\d.]+) Td <([0-9a-fA-F]*)> Tj ET/g,
+      /([\d.]+) Tc|BT \/(F\d) ([\d.]+) Tf ([\d.]+ [\d.]+ [\d.]+) rg (-?[\d.]+) (-?[\d.]+) Td <([0-9a-fA-F]*)> Tj ET/g,
     )) {
-      const font = fonts.get(m[1]);
-      const fontSize = Number(m[2]);
+      if (m[1]) {
+        spacing = Number(m[1]);
+        continue;
+      }
+      const font = fonts.get(m[2]);
+      const fontSize = Number(m[3]);
       let units = 0;
       let text = "";
-      for (const h of m[6].match(/.{4}/g) ?? []) {
+      for (const h of m[7].match(/.{4}/g) ?? []) {
         const cid = Number.parseInt(h, 16);
         units += cid >= 1 ? (font?.widths[cid - 1] ?? font?.dw ?? 0) : (font?.dw ?? 0);
         text += font?.text.get(cid) ?? "�";
@@ -102,12 +107,12 @@ export function pdfTextBoxes(bytes: Uint8Array): PdfTextBox[] {
       out.push({
         page: pageNo,
         text,
-        x: Number(m[4]),
-        y: Number(m[5]),
-        width: (units / 1000) * fontSize,
+        x: Number(m[5]),
+        y: Number(m[6]),
+        width: (units / 1000) * fontSize + spacing * (m[7].length / 4 - 1),
         fontSize,
-        bold: m[1] === "F2",
-        color: m[3],
+        bold: m[2] === "F2",
+        color: m[4],
       });
     }
   }

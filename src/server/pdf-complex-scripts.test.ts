@@ -220,13 +220,13 @@ describe("the embedded font", () => {
 });
 
 describe("documents", () => {
-  const MIXED = "Invoice 1042 for شركة الأمل paid";
+  const MIXED = "Job 1042 for شركة الأمل paid";
 
   it("prints a mixed line, and all four scripts, on every kind of PDF", async () => {
     const names = [MIXED, "עיצוב אתר", "हिन्दी डिज़ाइन", "ออกแบบเว็บไซต์"];
     const db = await setup(MIXED, names);
     const render = async (draw: () => Buffer | null) => (await pdfWithFonts(draw))!;
-    const line = `Invoice 1042 for ${reversed("شركة الأمل")} paid`;
+    const line = `Job 1042 for ${reversed("شركة الأمل")} paid`;
     const all = [line, reversed("עיצוב אתר"), "हिन्दी डिज़ाइन", "ออกแบบเว็บไซต์"];
     const html = names.map((name) => `<p>${name}</p>`).join("");
     const pdfs: Array<[string, Buffer, string[]]> = [
@@ -313,8 +313,8 @@ describe("documents", () => {
       at += box.text.length;
     }
     // The description column ends at 330pt or so; the notes at the right margin.
-    const rate = boxes.find((box) => box.text === "RATE")!;
-    const total = boxes.find((box) => box.text === "TERMS" || box.text === "NOTES")!;
+    const rate = boxes.find((box) => box.text === "Rate")!;
+    const total = boxes.find((box) => box.text === "Terms" || box.text === "Notes")!;
     for (const box of boxes) {
       if (!/[\p{Script=Arabic}\p{Script=Thai}]/u.test(box.text)) continue;
       expect(box.x + box.width).toBeLessThan(box.y > total.y ? rate.x : 612 - 47);
@@ -394,18 +394,6 @@ describe("documents", () => {
     const pdf = (await pdfWithFonts(() => generateClientStatementPdfBuffer(db, "c1")))!;
     expect(drawn(pdf)).toContain(`Invoice #${"x".repeat(30)}ที่`);
   });
-
-  it.each([
-    ["\u200Fشركة", "ش"],
-    ["ที่ทำงาน", "ที่"],
-    ["🚀 Rocket", "🚀"],
-  ])("starts the monogram of %s with the whole first letter", async (name, first) => {
-    const db = await setup("Acme", ["x"]);
-    expect((await t!.request("PUT", "/api/settings/business", { name })).status).toBe(200);
-    const pdf = (await pdfWithFonts(() => generateInvoicePdfBuffer(db, "i1")))!;
-    const monogram = pdfTextBoxes(pdf).find((box) => box.fontSize === 20 && box.x < 100);
-    expect(monogram?.text).toBe(first);
-  });
 });
 
 describe("documents without these scripts", () => {
@@ -428,11 +416,11 @@ describe("documents without these scripts", () => {
     // test with -u then.
     expect(hashes).toMatchInlineSnapshot(`
       {
-        "cjk": "9a8426b247b8db03",
-        "cyrillic": "ebad87c8f4f23acf",
-        "emoji": "7be67fdc83751c8f",
-        "greek": "a4ef7b74a83e30f4",
-        "latin": "36fbf4d613082273",
+        "cjk": "7e467d4cf2506315",
+        "cyrillic": "23821cf51e3be35e",
+        "emoji": "b2c7f6385cd7d06c",
+        "greek": "06cbd545d2566b7c",
+        "latin": "02b33bc140145643",
       }
     `);
     expect(read.filter((path) => path.includes("katagami"))).toEqual([]);

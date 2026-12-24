@@ -31,6 +31,17 @@ export function paymentTermsLabel(days: number): string {
   return days === 0 ? "Due on receipt" : `Net ${days}`;
 }
 
+/**
+ * The days an issued invoice gave to pay, from its issue and due dates, which its document prints
+ * under the due date as FreshBooks does (#735, #834). Null without a due date.
+ */
+export function invoiceTermsDays(issueDate: unknown, dueDate: unknown): number | null {
+  const issued = Date.parse(String(issueDate ?? "").slice(0, 10));
+  const due = Date.parse(String(dueDate ?? "").slice(0, 10));
+  if (!Number.isFinite(issued) || !Number.isFinite(due)) return null;
+  return normalizePaymentTermsDays(Math.round((due - issued) / 86_400_000));
+}
+
 /** A client's own terms, from their raw record, or null when they use the business's. */
 export function clientPaymentTermsDays(clientRaw: unknown): number | null {
   if (typeof clientRaw !== "object" || clientRaw === null) return null;
