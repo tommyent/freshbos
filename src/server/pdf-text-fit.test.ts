@@ -17,6 +17,8 @@ import {
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "./test-utils";
 import { overlappingTextBoxes, pdfTextBoxes } from "./pdf-test-text";
 import type { PdfTextBox } from "./pdf-test-text";
+import { encodePngRgb } from "./services/document-logo";
+import { parsePng } from "./services/pdf-image";
 import { DOCUMENT_LANGUAGES, documentTranslator } from "../shared/document-i18n";
 
 let t: ReturnType<typeof createTestApp> | undefined;
@@ -122,6 +124,29 @@ function check(bytes: Uint8Array | Buffer | null, what: string): PdfTextBox[] {
 }
 
 describe("PDF text fitting", () => {
+  it("keeps payment terms on the page with a Modern banner and a full billing address", async () => {
+    const t = await setup("en");
+    const brand = await t.request("PUT", "/api/settings/brand", { template: "band", font: "mono" });
+    expect(brand.status).toBe(200);
+    t.db
+      .update(clients)
+      .set({
+        pStreet2: "Accounts Payable Department, Building West",
+        pProvince: "Hessen",
+        pCode: "60311",
+        phone: "+49 69 555 0100",
+        vatNumber: "DE123456789",
+        email: "accounts.payable.department@example.com",
+      })
+      .run();
+    const banner = await parsePng(
+      await encodePngRgb({ width: 4, height: 1, rgb: new Uint8Array(12) }),
+    );
+    expect(banner).toBeTruthy();
+    const boxes = check(generateInvoicePdfBuffer(t.db, "i1", { banner }), "Modern with banner");
+    expect(boxes.find((b) => b.text === "Net 92")?.y).toBeGreaterThanOrEqual(64);
+  });
+
   it("shows a time line's quantity to four decimals, without repricing it", async () => {
     const t = await setup("en");
     const lines = [

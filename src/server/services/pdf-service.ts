@@ -3076,9 +3076,9 @@ function drawDetails(
   const top = pdf.y;
   if (R.template === "classic") {
     pdf.y = drawClassicDetails(pdf, top, party, rows, amount) - pt(20);
-  } else if (R.template === "band" && sideColumn) {
-    drawSideDetails(pdf, top, party, rows, amount);
   } else {
+    if (R.template === "band" && sideColumn && drawSideDetails(pdf, top, party, rows, amount))
+      return;
     const left = drawMetaParty(pdf, top, party.label, party.lines, party.email);
     pdf.y = Math.min(left, drawMetaGrid(pdf, top, rows, amount)) - pt(20);
   }
@@ -3139,21 +3139,38 @@ function drawSideDetails(
   // As on the sheet: a column of 190px, 24px inside its dotted line, 28px from the lines.
   const edge = 564 - pt(190);
   const width = pt(166);
+  const right = { ...BODY_TEXT, align: "right" as const, lineHeight: pt(20.25) };
+  const size = Math.min(pt(36), width / (Math.max(8, amount.value.length) * 0.62));
+  const amountOffset = size * 0.92 - pt(13);
+  const gap = pt(17);
+  const cells = detailCells(rows);
+  const labelLines = (label: string) => wrapPdfLabel(label, width, labelStyle().fontSize, true);
+  // A tall billing address below a banner can push the due date off the page. Use the statement grid then.
+  const partyLineCount =
+    party.lines
+      .filter(Boolean)
+      .flatMap((line, i) => wrapPdfText(line, width, right.fontSize, i === 0)).length +
+    (party.email ? wrapPdfText(party.email, width, SMALL_TEXT.fontSize).length : 0);
+  const labelHeight = [amount, party, ...cells].reduce(
+    (height, c) => height + pt(22) + (labelLines(c.label).length - 1) * META_LABEL_LEAD,
+    0,
+  );
+  const valueHeight =
+    amountOffset + pt(18) + (partyLineCount + cells.length - 1) * right.lineHeight;
+  if (top - labelHeight - valueHeight - (1 + cells.length) * gap < 64) return false;
   let y = top;
   const cell = (label: string, tag: string, value: () => void) =>
     pdf.tag(tag, () => {
-      for (const line of wrapPdfLabel(label, width, labelStyle().fontSize, true)) {
+      for (const line of labelLines(label)) {
         pdf.drawText(line, 564, y, { ...labelStyle(), align: "right", maxWidth: width });
         y -= META_LABEL_LEAD;
       }
       y -= pt(22) - META_LABEL_LEAD;
       value();
-      y -= pt(17);
+      y -= gap;
     });
-  const right = { ...BODY_TEXT, align: "right" as const, lineHeight: pt(20.25) };
   cell(amount.label, "P", () => {
-    const size = Math.min(pt(36), width / (Math.max(8, amount.value.length) * 0.62));
-    y -= size * 0.92 - pt(13);
+    y -= amountOffset;
     pdf.drawText(amount.value, 564, y, {
       fontSize: size,
       color: [0, 0, 0],
@@ -3167,7 +3184,7 @@ function drawSideDetails(
       y = pdf.drawWrapped(line, 564, y, width, { ...right, bold: i === 0 });
     if (party.email) y = pdf.drawWrapped(party.email, 564, y, width, { ...right, ...SMALL_TEXT });
   });
-  for (const c of detailCells(rows)) {
+  for (const c of cells) {
     cell(c.label, c.heading ? "H1" : "P", () => {
       pdf.drawText(c.value, 564, y, { ...BODY_TEXT, align: "right", maxWidth: width });
       y -= right.lineHeight;
@@ -3175,6 +3192,7 @@ function drawSideDetails(
   }
   pdf.drawLine(edge, top + pt(14), edge, 64, pt(1), hexToRgb("#94a3b8"), [pt(1), pt(2.5)]);
   R.right = edge - pt(28);
+  return true;
 }
 
 /**
