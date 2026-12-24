@@ -254,7 +254,7 @@ test("credits: print, mark as sent and email the ticked rows, on a client and in
   // Payments has both: Restore for deleted credits, Delete for the rest.
   await page.goto("/payments");
   await page.getByRole("tab", { name: /^Credit Notes/ }).click();
-  await page.getByRole("button", { name: "View deleted credit notes" }).click();
+  await page.getByRole("button", { name: "deleted", exact: true }).click();
   await tick(page, names);
   await openMenu(page);
   await expect(item(page, "Send by Email")).toHaveCount(0);
