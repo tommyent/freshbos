@@ -1658,6 +1658,15 @@ a {
   flex: none;
 }
 
+/* In a widget's header, beside its title. */
+.ui-seg-wrap.compact {
+  margin: 0;
+}
+.ui-seg-wrap.compact .ui-seg-btn {
+  font-size: 12.5px;
+  padding: 4px 14px;
+}
+
 /* ---------- FolderSubTabs ---------- */
 .ui-folder-tabs-wrap {
   position: relative;

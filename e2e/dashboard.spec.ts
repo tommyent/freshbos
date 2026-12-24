@@ -62,3 +62,24 @@ test("dashboard chart tooltips stay open beside a still pointer and move no card
     await page.mouse.move(0, 0);
   }
 });
+
+test("one switch turns the Profit and Loss card to cash, and its report link follows", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const card = page.getByRole("region", { name: "Profit and Loss" });
+  const accrual = card.getByRole("tab", { name: "Accrual" });
+  const cash = card.getByRole("tab", { name: "Cash" });
+  // The report link and the total both open the report on the method the card shows.
+  const links = card.getByRole("link");
+  await expect(accrual).toHaveAttribute("aria-selected", "true");
+  await expect(card.getByText("Total Profit (Accrual)")).toBeVisible();
+  await expect(card.locator("a[href*='method=accrual']")).toHaveCount(2);
+  await expect(links).toHaveCount(2);
+
+  await cash.click();
+  await expect(cash).toHaveAttribute("aria-selected", "true");
+  await expect(card.getByText("Total Profit (Cash)")).toBeVisible();
+  await expect(card.locator("a[href*='method=cash']")).toHaveCount(2);
+  await expect(links).toHaveCount(2);
+});

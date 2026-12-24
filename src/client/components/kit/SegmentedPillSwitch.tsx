@@ -15,6 +15,8 @@ export interface SegmentedPillSwitchProps<T extends string = string> {
   /** Render the full-width horizontal rule behind the centered pill (default: true). */
   withLine?: boolean;
   className?: string;
+  /** What the switch chooses, for screen readers. */
+  label?: string;
 }
 
 /**
@@ -27,6 +29,7 @@ export function SegmentedPillSwitch<T extends string = string>({
   onChange,
   withLine = true,
   className = "",
+  label,
 }: SegmentedPillSwitchProps<T>) {
   const normalized: SegmentedOption<T>[] = options.map((opt) =>
     typeof opt === "string" ? { value: opt, label: opt } : opt,
@@ -38,6 +41,7 @@ export function SegmentedPillSwitch<T extends string = string>({
     <div
       className={`ui-seg-wrap ${withLine ? "with-line" : ""} ${className}`.trim()}
       role="tablist"
+      aria-label={label}
       onKeyDown={onTabListKeyDown}
     >
       <div className="ui-seg-pill">

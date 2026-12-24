@@ -27,6 +27,7 @@ import { useCanRead, useCanRequest } from "../lib/can";
 import { useSession } from "../lib/session";
 import type { DashboardWidgets } from "../lib/api";
 import { Dropdown, LoadError, Loading } from "../components/ui";
+import { SegmentedPillSwitch } from "../components/kit";
 import {
   defaultCurrency,
   defaultLocale,
@@ -1278,7 +1279,6 @@ function ProfitAndLossCard({
             <span>
               {periodText(period, today, fiscalStart)} ({currency})
               {group === "quarter" ? " · By Quarter" : ""}
-              {method === "cash" ? " · Cash-Based" : ""}
             </span>
             <ChevronDown size={14} />
           </button>
@@ -1321,18 +1321,6 @@ function ProfitAndLossCard({
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="pl-method">Accounting Method</label>
-                <select
-                  id="pl-method"
-                  className="select"
-                  value={method}
-                  onChange={(e) => onMethodChange(e.target.value as "accrual" | "cash")}
-                >
-                  <option value="accrual">Accrual (Billed)</option>
-                  <option value="cash">Cash (Collected)</option>
-                </select>
-              </div>
-              <div className="field">
                 <label htmlFor="pl-currency">Currency</label>
                 <select
                   id="pl-currency"
@@ -1360,18 +1348,31 @@ function ProfitAndLossCard({
           )}
         </div>
 
-        <Link
-          to="/reports/$reportId"
-          params={{ reportId: "profit-loss" }}
-          search={reportSearch(range, currency, method)}
-          style={{
-            color: "var(--accent)",
-            fontSize: 13,
-            fontWeight: 500,
-          }}
-        >
-          View Profit and Loss Report
-        </Link>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px 14px" }}>
+          <SegmentedPillSwitch
+            label="Accounting Method"
+            withLine={false}
+            className="compact"
+            options={[
+              { value: "accrual", label: "Accrual" },
+              { value: "cash", label: "Cash" },
+            ]}
+            value={method}
+            onChange={onMethodChange}
+          />
+          <Link
+            to="/reports/$reportId"
+            params={{ reportId: "profit-loss" }}
+            search={reportSearch(range, currency, method)}
+            style={{
+              color: "var(--accent)",
+              fontSize: 13,
+              fontWeight: 500,
+            }}
+          >
+            View Profit and Loss Report
+          </Link>
+        </div>
       </div>
 
       {/* Card Body: Left 70% SVG Combo Chart + Right 30% Total Profit & Breakdown */}
@@ -1667,57 +1668,9 @@ function ProfitAndLossCard({
                   />
                 </div>
               </div>
-
-              <div
-                style={{ paddingTop: 6, borderTop: "1px solid var(--border)", textAlign: "right" }}
-              >
-                <Link
-                  to="/reports/$reportId"
-                  params={{ reportId: "profit-loss" }}
-                  search={reportSearch(range, currency, method === "cash" ? "accrual" : "cash")}
-                  style={{ fontSize: 12.5, color: "var(--accent)", fontWeight: 600 }}
-                >
-                  View {method === "cash" ? "Accrual" : "Cash"}-Based Profit and Loss →
-                </Link>
-              </div>
             </div>
           </div>
         )}
-      </div>
-
-      {/* Bottom Callout Banner (cash-flow toggle) */}
-      <div
-        style={{
-          marginTop: 10,
-          fontSize: 12.5,
-          color: "var(--text-muted)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 8,
-        }}
-      >
-        <div>
-          Want to check your cash flow?{" "}
-          <button
-            type="button"
-            onClick={() => onMethodChange(method === "accrual" ? "cash" : "accrual")}
-            style={{
-              border: 0,
-              background: "transparent",
-              color: "var(--accent)",
-              textDecoration: "underline",
-              cursor: "pointer",
-              padding: 0,
-              fontWeight: 600,
-              fontSize: 12.5,
-            }}
-          >
-            Switch this graph to see {method === "accrual" ? "cash-based" : "accrual-based"} Profit
-            and Loss.
-          </button>
-        </div>
       </div>
     </section>
   );
