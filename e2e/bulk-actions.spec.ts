@@ -160,7 +160,9 @@ test("services: add the ticked rows to all new projects", async ({ page }) => {
 
   // New Project starts with them ticked, without a reload.
   await page.locator('a[href$="/projects"]:visible').first().click();
-  await page.getByRole("button", { name: "New Project" }).first().click();
+  await expect(page.getByRole("heading", { name: "Projects", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Create New…" }).click();
+  await page.getByText("Hourly Project", { exact: true }).click();
   for (const name of names) await expect(page.getByLabel(name, { exact: true })).toBeChecked();
 
   // The service's own form shows it, and turns it off for that service alone.

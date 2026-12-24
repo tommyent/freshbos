@@ -672,7 +672,7 @@ export function ItemsPage() {
       key: "name",
       header: "Name",
       sortable: true,
-      width: "28%",
+      width: "26%",
       sortValue: (s) => extractService(s).name.toLowerCase(),
       render: (s) => {
         const info = extractService(s);
@@ -692,7 +692,7 @@ export function ItemsPage() {
       key: "description",
       header: "Description",
       sortable: true,
-      width: "28%",
+      width: "20%",
       sortValue: (s) => extractService(s).description.toLowerCase(),
       render: (s) => {
         const info = extractService(s);
@@ -707,7 +707,7 @@ export function ItemsPage() {
       key: "billable",
       header: "Billable",
       sortable: true,
-      width: "14%",
+      width: "13%",
       sortValue: (s) => (extractService(s).billable ? 1 : 0),
       render: (s) => {
         const { billable } = extractService(s);
@@ -725,7 +725,7 @@ export function ItemsPage() {
     {
       key: "taxes",
       header: "Taxes",
-      width: "14%",
+      width: "11%",
       render: (s) => {
         const { taxesText } = extractService(s);
         return taxesText === "—" ? (
