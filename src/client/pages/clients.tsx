@@ -2606,6 +2606,8 @@ export function ClientDetailPage() {
           title={`Recurring Templates for ${name}`}
           rows={clientRecurring}
           bulkActions={templateBulkActions}
+          // Archived templates are listed with the rest: the table would hide them.
+          getVisibilityState={() => 0}
           columns={[
             {
               key: "title",
