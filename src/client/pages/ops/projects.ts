@@ -158,6 +158,18 @@ export function entryIsBilled(e: GenericRow): boolean {
   return Boolean(ecols(e).billed ?? raw(e).billed) || e.status === "billed";
 }
 
+/** Time applied to a retainer: billed by the retainer's fee, not on an invoice, so still editable. */
+export function entryOnRetainer(e: GenericRow): boolean {
+  const r = raw(e);
+  const row = e as Raw;
+  return Boolean(row.retainerId ?? r.retainer_id) && !(row.invoiceSourceId ?? r.invoice_id);
+}
+
+/** Billed on an invoice (or by hand): locked against edits and deletes. */
+export function entryIsLocked(e: GenericRow): boolean {
+  return entryIsBilled(e) && !entryOnRetainer(e);
+}
+
 export function entryIsBillable(e: GenericRow): boolean {
   const b = ecols(e).billable ?? raw(e).billable;
   return b !== false && b !== 0 && e.status !== "non-billable";

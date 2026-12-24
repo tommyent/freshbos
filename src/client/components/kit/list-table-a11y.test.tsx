@@ -54,6 +54,18 @@ describe("ListTable accessibility", () => {
     expect(html).not.toContain("No matching records found.");
   });
 
+  it("has checkboxes only when there is something to do to the ticked rows (#1390)", () => {
+    expect(render()).not.toContain('type="checkbox"');
+    expect(render({ bulkActions: [] })).not.toContain('type="checkbox"');
+    expect(render({ onEditRow: () => {} })).not.toContain('type="checkbox"');
+    expect(render({ bulkActions: [{ label: "Send", onClick: () => {} }] })).toContain(
+      'type="checkbox"',
+    );
+    expect(render({ onBulkArchive: () => {} })).toContain('type="checkbox"');
+    expect(render({ onDeleteRow: () => {} })).toContain('type="checkbox"');
+    expect(render({ onDeleteRow: () => {}, selectable: false })).not.toContain('type="checkbox"');
+  });
+
   it("shows the empty state when the load worked", () => {
     expect(render({ rows: [] })).toContain("No matching records found.");
   });

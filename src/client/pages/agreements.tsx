@@ -390,6 +390,7 @@ export function AgreementsPage() {
                     })
                   }
                   emptyMessage="No agreements yet. Create one, or start from a template."
+                  newestFirstBy="sent"
                   columns={[
                     {
                       key: "number",
@@ -430,7 +431,8 @@ export function AgreementsPage() {
                       key: "sent",
                       header: "Sent",
                       sortable: true,
-                      sortValue: (r) => r.sentAt ?? "",
+                      // One not sent yet goes by when it was made, so a new draft is on top.
+                      sortValue: (r) => r.sentAt ?? r.createdAt,
                       render: (r) => (r.sentAt ? formatDate(r.sentAt) : "—"),
                     },
                   ]}

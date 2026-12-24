@@ -378,15 +378,18 @@ export function DataTable<T>({
   onRowClick,
   rowKey,
   emptyMessage,
+  newestFirstBy,
 }: {
   columns: Column<T>[];
   rows: T[];
   onRowClick?: (row: T) => void;
   rowKey: (row: T, i: number) => string;
   emptyMessage?: string;
+  /** The date column the table opens sorted by, newest first. */
+  newestFirstBy?: string;
 }) {
-  const [sortKey, setSortKey] = useState<string | null>(null);
-  const [dir, setDir] = useState<1 | -1>(1);
+  const [sortKey, setSortKey] = useState<string | null>(newestFirstBy ?? null);
+  const [dir, setDir] = useState<1 | -1>(newestFirstBy ? -1 : 1);
 
   if (rows.length === 0) return <EmptyState message={emptyMessage} />;
 

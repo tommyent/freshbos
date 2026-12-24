@@ -57,6 +57,7 @@ import { useCanRequest } from "../lib/can";
 import { formatDate, formatDuration, money, titleCase } from "../lib/format";
 import { useBusinessProfile, useToday } from "../lib/business";
 import { GenerateInvoiceModal, useCanReviewTimeInvoice } from "./ops/generate-invoice-modal";
+import { useProjectListActions } from "./ops/project-list-actions";
 import {
   memberDisplayName,
   timeEntryRights,
@@ -337,29 +338,7 @@ export function ProjectsPage() {
     }
   };
 
-  const archiveProject = async (p: GenericRow) => {
-    try {
-      await updateProject.mutateAsync({ sourceId: p.sourceId, body: { visibilityState: 2 } });
-      toast(`Archived "${p.title}"`, "success");
-    } catch (err) {
-      toast(
-        `Could not archive project: ${err instanceof Error ? err.message : String(err)}`,
-        "error",
-      );
-    }
-  };
-
-  const restoreProject = async (p: GenericRow) => {
-    try {
-      await updateProject.mutateAsync({ sourceId: p.sourceId, body: { visibilityState: 0 } });
-      toast(`Restored "${p.title}"`, "success");
-    } catch (err) {
-      toast(
-        `Could not restore project: ${err instanceof Error ? err.message : String(err)}`,
-        "error",
-      );
-    }
-  };
+  const { archiveProject, restoreProject, deleteProjects } = useProjectListActions();
 
   const generateInvoice = async (p: GenericRow) => {
     if (canReviewInvoice && projectClientId(p) && !projectIsInternal(p)) {
@@ -771,25 +750,7 @@ export function ProjectsPage() {
               }
             : undefined
         }
-        onBulkDelete={
-          canAddProject
-            ? async (rows) => {
-                if (
-                  !window.confirm(
-                    `Delete ${rows.length} project(s)? You can restore them later from the deleted view.`,
-                  )
-                )
-                  return;
-                const results = await Promise.allSettled(
-                  rows.map((p) => delProject.mutateAsync(p.sourceId)),
-                );
-                const failed = results.filter((r) => r.status === "rejected").length;
-                if (failed)
-                  toast(`Deleted ${rows.length - failed} project(s); ${failed} failed`, "error");
-                else toast(`Deleted ${rows.length} project(s)`, "success");
-              }
-            : undefined
-        }
+        onBulkDelete={canAddProject ? deleteProjects : undefined}
         getVisibilityState={projectTableVisibility}
         onBulkRestore={
           canAddProject

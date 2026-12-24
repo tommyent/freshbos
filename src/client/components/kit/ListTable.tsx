@@ -354,7 +354,7 @@ export function ListTable<T>({
   filterFields,
   advancedSearchContent,
   headerRightExtra,
-  selectable = true,
+  selectable: wantsSelection = true,
   bulkActions,
   onBulkArchive,
   onBulkDelete,
@@ -727,6 +727,18 @@ export function ListTable<T>({
 
   const canArchive = Boolean(onBulkArchive || onArchiveRow);
   const canRestore = Boolean(onBulkRestore || onRestoreRow);
+  // No checkboxes on a list with nothing to do to the ticked rows (#1390).
+  const selectable =
+    wantsSelection &&
+    Boolean(
+      bulkActions?.length ||
+      onBulkMarkPaid ||
+      onBulkMarkSent ||
+      canArchive ||
+      canRestore ||
+      onBulkDelete ||
+      onDeleteRow,
+    );
 
   /** The bulk bar's actions for this selection, in order: the page's own or the default set. */
   const bulkBarActions = (): BulkBarAction[] => {

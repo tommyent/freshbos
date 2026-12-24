@@ -60,6 +60,7 @@ import { ConvertToProjectModal } from "./documents/convert-to-project";
 import { CreateFromRecentModal, downloadEstimatePdf } from "./documents/recent-estimates";
 import { useEstimateWording } from "../lib/estimate-wording";
 import { fetchShareLink } from "./documents/share-link";
+import { useEstimateBulkActions } from "./documents/estimate-bulk-actions";
 import { useDocumentLifecycle } from "./documents/lifecycle";
 import type { HiddenView } from "./documents/lifecycle";
 import {
@@ -219,7 +220,6 @@ export function EstimatesPage() {
 
   // Modals
   const [emailModalEst, setEmailModalEst] = useState<EstimateRow | null>(null);
-  const [projectModalEst, setProjectModalEst] = useState<EstimateRow | null>(null);
   const [fromRecentOpen, setFromRecentOpen] = useState(false);
 
   // The list is filtered, sorted and paged on the server (src/server/ops/domain-list-pages-documents.ts),
@@ -295,117 +295,9 @@ export function EstimatesPage() {
       toast(w(`Estimate ${e.estimateNumber ?? e.sourceId} marked as Accepted`), "success");
     }, w("Couldn't mark the estimate as accepted"));
 
-  const bulkActions: BulkAction<EstimateRow>[] = [
-    {
-      label: "Mark as Sent",
-      icon: <Send size={13} />,
-      onClick: async (selectedRows, clearSelection) => {
-        let done = 0;
-        // Accepted and converted estimates keep their status (#509).
-        const markable = selectedRows.filter(canMarkEstimateSent);
-        const skipped = selectedRows.length - markable.length;
-        try {
-          for (const e of markable) {
-            await updateEstimate.mutateAsync({
-              sourceId: e.sourceId,
-              body: { status: "sent", uiStatus: "sent" },
-            });
-            done++;
-          }
-          toast(
-            w(
-              `Marked ${markable.length} estimate(s) as sent${skipped ? `; ${skipped} accepted or invoiced left as they are` : ""}`,
-            ),
-            "success",
-          );
-          clearSelection();
-        } catch (err) {
-          toast(
-            `Marked ${done} of ${markable.length} as sent, then failed: ${errorMessage(err)}`,
-            "error",
-          );
-        }
-        qc.invalidateQueries({ queryKey: ["resources", "estimates"] });
-      },
-    },
-    {
-      label: "Mark as Accepted",
-      icon: <CheckCircle size={13} />,
-      onClick: async (selectedRows, clearSelection) => {
-        let done = 0;
-        // Accepted and converted estimates keep their status (#690).
-        const markable = selectedRows.filter(canMarkEstimateAccepted);
-        const skipped = selectedRows.length - markable.length;
-        try {
-          for (const e of markable) {
-            await postResourceAction("estimates", e.sourceId, "accept", staffAcceptBody);
-            done++;
-          }
-          toast(
-            w(
-              `Marked ${markable.length} estimate(s) as accepted${skipped ? `; ${skipped} accepted or invoiced left as they are` : ""}`,
-            ),
-            "success",
-          );
-          clearSelection();
-        } catch (err) {
-          toast(
-            `Marked ${done} of ${markable.length} as accepted, then failed: ${errorMessage(err)}`,
-            "error",
-          );
-        }
-        qc.invalidateQueries({ queryKey: ["resources", "estimates"] });
-      },
-    },
-    // FreshBooks: tick one estimate, then Convert to Project from the checkbox actions (#343).
-    ...(showArchived
-      ? []
-      : [
-          {
-            label: "Convert to Project",
-            icon: <FolderPlus size={13} />,
-            isVisible: (selectedRows: EstimateRow[]) => selectedRows.length === 1,
-            onClick: (selectedRows: EstimateRow[], clearSelection: () => void) => {
-              const e = selectedRows[0];
-              if (!e) return;
-              clearSelection();
-              if (e.projectSourceId)
-                navigate({
-                  to: "/projects/$projectId",
-                  params: (p) => ({ ...p, projectId: String(e.projectSourceId) }),
-                });
-              else setProjectModalEst(e);
-            },
-          },
-        ]),
-    ...(showArchived
-      ? [
-          {
-            label: "Restore",
-            icon: <RotateCcw size={13} />,
-            onClick: async (selectedRows: EstimateRow[], clearSelection: () => void) => {
-              if (await lifecycle.restore(selectedRows)) clearSelection();
-            },
-          },
-        ]
-      : [
-          {
-            label: "Archive",
-            icon: <Archive size={13} />,
-            onClick: async (selectedRows: EstimateRow[], clearSelection: () => void) => {
-              if (await lifecycle.archive(selectedRows)) clearSelection();
-            },
-          },
-        ]),
-    {
-      label: "Delete",
-      icon: <Trash2 size={13} />,
-      danger: true,
-      onClick: async (selectedRows, clearSelection) => {
-        if (await lifecycle.remove(selectedRows)) clearSelection();
-      },
-    },
-  ];
+  const { bulkActions, bulkDialogs, convertToProject } = useEstimateBulkActions({
+    list: showArchived ? "hidden" : "active",
+  });
 
   const columns: ListColumn<EstimateRow>[] = [
     {
@@ -759,13 +651,7 @@ export function EstimatesPage() {
                     {
                       label: "Convert to Project",
                       icon: <FolderPlus size={14} />,
-                      onClick: (e) =>
-                        e.projectSourceId
-                          ? navigate({
-                              to: "/projects/$projectId",
-                              params: (p) => ({ ...p, projectId: String(e.projectSourceId) }),
-                            })
-                          : setProjectModalEst(e),
+                      onClick: convertToProject,
                     },
                     {
                       label: "Mark as Accepted",
@@ -814,12 +700,7 @@ export function EstimatesPage() {
           onPick={(e) => navigate({ to: "/estimates/new", search: { from: e.sourceId } as never })}
         />
       ) : null}
-      {projectModalEst ? (
-        <ConvertToProjectModal
-          estimate={projectModalEst}
-          onClose={() => setProjectModalEst(null)}
-        />
-      ) : null}
+      {bulkDialogs}
       {emailModalEst && (
         <FbSendEmailModal
           open={true}
