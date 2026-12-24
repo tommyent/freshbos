@@ -248,6 +248,14 @@ describe("PDF text fitting", () => {
     }
   });
 
+  it("fits a payment link in the notes column without writing over the terms", async () => {
+    const t = await setup("en");
+    const notes = `https://example.com/pay/${"0123456789abcdef".repeat(3)}`;
+    t.db.update(invoices).set({ notes, terms: "Due in 30 days" }).run();
+    const boxes = check(generateInvoicePdfBuffer(t.db, "i1"), "invoice");
+    expect(boxes.find((b) => b.text === notes)).toBeDefined();
+  });
+
   it("keeps a long link in the notes or terms on the page, whether it shrinks or breaks", async () => {
     const t = await setup("en");
     // Too wide for the page at the notes' 9pt: the first fits at 6pt or more, the second doesn't.

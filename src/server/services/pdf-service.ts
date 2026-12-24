@@ -2372,6 +2372,7 @@ class PdfDocumentBuilder {
     lines: string[],
     x: number,
     opts: { fontSize: number; color: [number, number, number]; lineHeight: number },
+    maxWidth = this.pageWidth - 48 - x,
   ) {
     let drawn = 0;
     const startPages = this.pages.length;
@@ -2386,7 +2387,7 @@ class PdfDocumentBuilder {
         this.drawText(line, x, this.currentY, {
           fontSize: opts.fontSize,
           color: opts.color,
-          maxWidth: this.pageWidth - 48 - x,
+          maxWidth,
         });
       this.currentY -= opts.lineHeight;
       drawn += 1;
@@ -3147,7 +3148,7 @@ function drawFooter(pdf: PdfDocumentBuilder, notes?: string | null, terms?: stri
     pdf.y = top;
     pdf.drawText(labelText(s.heading), x, pdf.y, { ...labelStyle(), maxWidth: width, tag: "H2" });
     pdf.y -= pt(22);
-    pdf.tag("P", () => pdf.drawParagraph(columns[i], x, FOOTER_TEXT));
+    pdf.tag("P", () => pdf.drawParagraph(columns[i], x, FOOTER_TEXT, width));
   }
   pdf.y = top - pt(22) - height;
 }
