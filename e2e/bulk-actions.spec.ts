@@ -250,4 +250,53 @@ test("credits: print, mark as sent and email the ticked rows, on a client and in
   await item(page, "Delete").click();
   await expect(page.getByText("Deleted 2 credit note(s)")).toBeVisible();
   await expect(page.getByRole("row").filter({ hasText: names[0] })).toHaveCount(0);
+
+  // Payments has both: Restore for deleted credits, Delete for the rest.
+  await page.goto("/payments");
+  await page.getByRole("tab", { name: /^Credit Notes/ }).click();
+  await page.getByRole("button", { name: "View deleted credit notes" }).click();
+  await tick(page, names);
+  await openMenu(page);
+  await expect(item(page, "Send by Email")).toHaveCount(0);
+  await expect(item(page, "Delete")).toHaveCount(0);
+  await item(page, "Restore").click();
+  await expect(page.getByText("Restored 2 credit note(s)")).toBeVisible();
+  await page.goto("/payments");
+  await page.getByRole("tab", { name: /^Credit Notes/ }).click();
+  await tick(page, names);
+  await openMenu(page);
+  await item(page, "Delete").click();
+  await expect(page.getByText("Deleted 2 credit note(s)")).toBeVisible();
+});
+
+test("expenses: View Audit Log shows the ticked expense's changes alone", async ({ page }) => {
+  const vendors = [uniq("Paper Shop"), uniq("Print Shop")];
+  const ids: string[] = [];
+  for (const vendor of vendors) {
+    const expense = await create(page, "expenses", {
+      vendor,
+      amount: 20,
+      date: today(),
+      notes: `Bought at ${vendor}`,
+    });
+    ids.push(expense.sourceId);
+  }
+  for (const [i, id] of ids.entries())
+    await api(page, "PUT", `/api/expenses/${id}`, { notes: `Changed ${vendors[i]}` });
+
+  await page.goto("/expenses");
+  await tick(page, vendors);
+  await openMenu(page);
+  // It opens one record's changes, so it's there for one expense.
+  await expect(item(page, "Delete")).toBeVisible();
+  await expect(item(page, "View Audit Log")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+
+  await tick(page, [vendors[0]]);
+  await openMenu(page);
+  await item(page, "View Audit Log").click();
+  await expect(page).toHaveURL(new RegExp(`record=expenses(:|%3A)${ids[0]}`));
+  await expect(page.getByRole("main")).toContainText(`Changed ${vendors[0]}`);
+  await expect(page.getByRole("main")).not.toContainText(vendors[1]);
 });

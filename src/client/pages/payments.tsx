@@ -472,20 +472,6 @@ export function PaymentsPage() {
   const isDeletedPayment = (p: PaymentRowExtended) => Number(p.visibilityState ?? 0) === 1;
   // A deleted payment comes back with its invoice and credit, or the server says why it can't.
   /** Restore deleted credit notes (#342): the deleted view lists them, so it offers Restore. */
-  const restoreCreditNotes = async (rows: GenericRow[]) => {
-    const results = await Promise.allSettled(
-      rows.map((r) =>
-        updateCreditNote.mutateAsync({ sourceId: r.sourceId, body: { visibilityState: 0 } }),
-      ),
-    );
-    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
-    if (rejected.length)
-      toast(
-        `Restored ${rows.length - rejected.length} credit note(s); ${rejected.length} failed: ${(rejected[0].reason as Error)?.message ?? ""}`,
-        "error",
-      );
-    else toast(`Restored ${rows.length} credit note(s)`, "success");
-  };
   const restorePayment = async (p: PaymentRowExtended) => {
     try {
       await updatePayment.mutateAsync({ sourceId: p.sourceId, body: { visibilityState: 0 } });
@@ -1765,9 +1751,7 @@ export function PaymentsPage() {
                 }
           }
           bulkActions={creditBulk.bulkActions}
-          onBulkDelete={creditBulk.deleteCredits}
-          onRestoreRow={canEditCredits ? (r) => void restoreCreditNotes([r]) : undefined}
-          onBulkRestore={canEditCredits ? (rows) => void restoreCreditNotes(rows) : undefined}
+          onRestoreRow={canEditCredits ? (r) => void creditBulk.restoreCredits([r]) : undefined}
           moreRowActions={[
             {
               label: "View Credit Note Sheet",

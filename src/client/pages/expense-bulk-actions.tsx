@@ -8,6 +8,7 @@ import {
   CircleOff,
   CreditCard,
   FileText,
+  History,
   Percent,
   RotateCcw,
   Store,
@@ -133,7 +134,8 @@ export function useExpenseBulkActions() {
   const today = useToday();
   const updateExpense = useUpdateExpenseItem();
   const deleteExpenseItem = useDeleteExpenseItem();
-  const canPayBills = useCanRequest()("POST", "/api/resources/billPayments");
+  const can = useCanRequest();
+  const canPayBills = can("POST", "/api/resources/billPayments");
   const [bulkEdit, setBulkEdit] = useState<{ mode: BulkEditMode; picked: Picked } | null>(null);
   // Mark as Bill Payment (#303): the expenses, and how to clear the selection.
   const [billPayment, setBillPayment] = useState<Picked | null>(null);
@@ -248,6 +250,18 @@ export function useExpenseBulkActions() {
       icon: <CreditCard size={13} />,
       isVisible: (rows) => canPayBills && rows.every((r) => expenseTableVisibility(r) !== 1),
       onClick: markAsBillPayment,
+    },
+    {
+      // FreshBooks: the Audit Log report for this expense only.
+      label: "View Audit Log",
+      icon: <History size={13} />,
+      isVisible: (rows) => rows.length === 1 && can("GET", "/api/reports/audit-log"),
+      onClick: (rows) =>
+        void navigate({
+          to: "/reports/$reportId",
+          params: { reportId: "audit-log" },
+          search: { preset: "allTime", record: `expenses:${expId(rows[0])}` },
+        }),
     },
     // A custom bar replaces ListTable's default one, so Archive and Delete are listed here (#276).
     {

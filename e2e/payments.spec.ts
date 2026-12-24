@@ -97,7 +97,7 @@ test("credit note applied to an invoice", async ({ page }) => {
 
   await page.goto(`/clients/${client.sourceId}`);
   await page.getByText("Credits", { exact: true }).first().click();
-  await page.getByRole("button", { name: "+ New Credit" }).click();
+  await page.getByRole("button", { name: "New Credit" }).click();
   const newCredit = page.getByRole("dialog", { name: /^New Credit for / });
   await newCredit.getByLabel("Amount", { exact: true }).fill("50");
   await newCredit.getByRole("button", { name: "Save Credit" }).click();

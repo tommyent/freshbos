@@ -5,7 +5,6 @@
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Plus } from "lucide-react";
 import { apiSend, invalidateFinancialViews } from "../lib/api";
 import type { GenericRow, InvoiceRow } from "../lib/api";
 import {
@@ -136,7 +135,7 @@ export function ClientCreditsPanel({
   const [refunding, setRefunding] = useState<GenericRow | null>(null);
   const toast = useToast();
   const invalidate = useInvalidateCredits();
-  const { bulkActions, deleteCredits } = useCreditBulkActions();
+  const { bulkActions } = useCreditBulkActions();
   const mine = credits.filter((c) => c.clientSourceId === clientSourceId && vis(c) === 0);
   const invoiceNumber = new Map(invoices.map((i) => [i.sourceId, i.invoiceNumber ?? i.sourceId]));
 
@@ -292,13 +291,7 @@ export function ClientCreditsPanel({
         defaultSortKey="issued"
         onQuickAdd={onNewCredit}
         quickAddTitle="New Credit"
-        headerRightExtra={
-          <button type="button" className="btn primary sm" onClick={onNewCredit}>
-            <Plus size={14} /> + New Credit
-          </button>
-        }
         bulkActions={bulkActions}
-        onBulkDelete={deleteCredits}
         showArchivedToggle={false}
         resourceLabel="Credits"
         emptyMessage={`${clientName} has no credit. Overpayments on their invoices are added here automatically.`}

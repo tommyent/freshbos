@@ -1,7 +1,12 @@
 // The actions for ticked credits: Payments → Credit Notes and a client's Credits tab.
 import { useQueryClient } from "@tanstack/react-query";
-import { Mail, Printer, Send } from "lucide-react";
-import { apiSend, invalidateFinancialViews, useDeleteResource } from "../lib/api";
+import { Mail, Printer, RotateCcw, Send, Trash2 } from "lucide-react";
+import {
+  apiSend,
+  invalidateFinancialViews,
+  useDeleteResource,
+  useUpdateResource,
+} from "../lib/api";
 import type { GenericRow } from "../lib/api";
 import { useCanRequest } from "../lib/can";
 import { creditSentStatus } from "../lib/credits";
@@ -11,8 +16,10 @@ import type { BulkAction } from "../components/kit";
 import { useToast } from "../components/toast";
 import { MAX_PRINT } from "./documents/invoice-list";
 
-const isDeleted = (c: GenericRow) =>
-  Number((c as unknown as { visibilityState?: number | null }).visibilityState ?? 0) === 1;
+/** 0 active, 1 deleted, 2 archived. */
+const visibility = (c: GenericRow) =>
+  Number((c as unknown as { visibilityState?: number | null }).visibilityState ?? 0);
+const isDeleted = (c: GenericRow) => visibility(c) === 1;
 const some = (n: number) => `${n} ${n === 1 ? "credit" : "credits"}`;
 
 export function useCreditBulkActions() {
@@ -20,6 +27,7 @@ export function useCreditBulkActions() {
   const qc = useQueryClient();
   const can = useCanRequest();
   const deleteCredit = useDeleteResource("creditNotes");
+  const updateCredit = useUpdateResource("creditNotes");
 
   /** Runs one action on each credit in turn. A credit that fails is named; the others still run. */
   const runOnEach = async (
@@ -52,6 +60,36 @@ export function useCreditBulkActions() {
     void invalidateFinancialViews(qc);
   };
 
+  const restoreCredits = async (rows: GenericRow[]) => {
+    const results = await Promise.allSettled(
+      rows.map((r) =>
+        updateCredit.mutateAsync({ sourceId: r.sourceId, body: { visibilityState: 0 } }),
+      ),
+    );
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (rejected.length)
+      toast(
+        `Restored ${rows.length - rejected.length} credit note(s); ${rejected.length} failed: ${(rejected[0].reason as Error)?.message ?? ""}`,
+        "error",
+      );
+    else toast(`Restored ${rows.length} credit note(s)`, "success");
+  };
+
+  const deleteCredits = async (rows: GenericRow[], clear: () => void) => {
+    if (
+      !window.confirm(
+        `Delete ${rows.length} credit note(s)? You can restore them from the deleted view.`,
+      )
+    )
+      return;
+    const results = await Promise.allSettled(rows.map((r) => deleteCredit.mutateAsync(r.sourceId)));
+    const failed = results.filter((r) => r.status === "rejected").length;
+    clear();
+    if (failed) toast(`Deleted ${rows.length - failed} credit note(s); ${failed} failed`, "error");
+    else toast(`Deleted ${rows.length} credit note(s)`, "success");
+  };
+
+  // A list with its own menu doesn't get ListTable's Restore and Delete, so they're here too.
   const bulkActions: BulkAction<GenericRow>[] = [
     {
       label: "Print",
@@ -98,23 +136,30 @@ export function useCreditBulkActions() {
           },
         ] satisfies BulkAction<GenericRow>[])
       : []),
+    ...(can("PUT", "/api/resources/creditNotes/_")
+      ? [
+          {
+            label: "Restore",
+            icon: <RotateCcw size={13} />,
+            isVisible: (selected: GenericRow[]) => selected.every((c) => visibility(c) !== 0),
+            onClick: (selected: GenericRow[], clear: () => void) =>
+              void restoreCredits(selected).then(clear),
+          },
+        ]
+      : []),
+    ...(can("DELETE", "/api/resources/creditNotes/_")
+      ? [
+          {
+            label: "Delete",
+            icon: <Trash2 size={13} />,
+            danger: true,
+            isVisible: (selected: GenericRow[]) => !selected.some(isDeleted),
+            onClick: (selected: GenericRow[], clear: () => void) =>
+              void deleteCredits(selected, clear),
+          },
+        ]
+      : []),
   ];
 
-  const deleteCredits = async (rows: GenericRow[]) => {
-    if (
-      !window.confirm(
-        `Delete ${rows.length} credit note(s)? You can restore them from the deleted view.`,
-      )
-    )
-      return;
-    const results = await Promise.allSettled(rows.map((r) => deleteCredit.mutateAsync(r.sourceId)));
-    const failed = results.filter((r) => r.status === "rejected").length;
-    if (failed) toast(`Deleted ${rows.length - failed} credit note(s); ${failed} failed`, "error");
-    else toast(`Deleted ${rows.length} credit note(s)`, "success");
-  };
-
-  return {
-    bulkActions,
-    deleteCredits: can("DELETE", "/api/resources/creditNotes/x") ? deleteCredits : undefined,
-  };
+  return { bulkActions, restoreCredits };
 }
