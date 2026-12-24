@@ -3,7 +3,7 @@
  * Templates create an expense on each date of their schedule (src/server/recurring/recurring-expenses.ts).
  */
 import { useNavigate } from "@tanstack/react-router";
-import { Pause, Play, Plus } from "lucide-react";
+import { Pause, Play, Plus, Trash2 } from "lucide-react";
 import { FolderSubTabs, ListTable as DataTable, NarrowRowSummary } from "../components/kit";
 import type { BulkAction, ListColumn } from "../components/kit";
 import { PageHeader, StatusBadge } from "../components/ui";
@@ -165,6 +165,7 @@ export function RecurringExpensesPage() {
   const bulkActions: BulkAction<RecurringExpense>[] = [
     {
       label: "Delete",
+      icon: <Trash2 size={13} />,
       danger: true,
       onClick: async (selected, clear) => {
         if (

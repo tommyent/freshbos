@@ -2,7 +2,19 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Archive, FileText, RotateCcw, Tag, Trash2 } from "lucide-react";
+import {
+  Archive,
+  CircleDollarSign,
+  CircleOff,
+  CreditCard,
+  FileText,
+  Percent,
+  RotateCcw,
+  Store,
+  Tag,
+  Trash2,
+  User,
+} from "lucide-react";
 import { apiSend, invalidateFinancialViews, invalidateResource, useResourceList } from "../lib/api";
 import type { ExpenseRow, GenericRow } from "../lib/api";
 import { useToday } from "../lib/business";
@@ -203,22 +215,27 @@ export function useExpenseBulkActions() {
     },
     {
       label: "Change Merchant",
+      icon: <Store size={13} />,
       onClick: (rows, clear) => openBulkEdit("merchant", rows, clear),
     },
     {
       label: "Change Client/Project",
+      icon: <User size={13} />,
       onClick: (rows, clear) => openBulkEdit("client", rows, clear),
     },
     {
       label: "Change Taxes",
+      icon: <Percent size={13} />,
       onClick: (rows, clear) => openBulkEdit("taxes", rows, clear),
     },
     {
       label: "Mark Billable",
+      icon: <CircleDollarSign size={13} />,
       onClick: (rows, clear) => bulkSetBillable(rows, clear, true),
     },
     {
       label: "Mark Not Billable",
+      icon: <CircleOff size={13} />,
       onClick: (rows, clear) => bulkSetBillable(rows, clear, false),
     },
     {
@@ -228,6 +245,7 @@ export function useExpenseBulkActions() {
     },
     {
       label: "Mark as Bill Payment",
+      icon: <CreditCard size={13} />,
       isVisible: (rows) => canPayBills && rows.every((r) => expenseTableVisibility(r) !== 1),
       onClick: markAsBillPayment,
     },

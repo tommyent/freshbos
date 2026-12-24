@@ -403,7 +403,7 @@ export function ListTable<T>({
   // On narrow touch screens the last cell is off to the right, so the row's action pill goes under
   // the first cell instead, next to the amount and status (#542). Same query as styles.css.
   const pillInFirstCell = useMediaQuery(NARROW_TOUCH_QUERY);
-  const [bulkMoreOpen, setBulkMoreOpen] = useState(false);
+  const [bulkMenuOpen, setBulkMenuOpen] = useState(false);
   const [viewMode, setViewMode] = useState<"active" | "archived" | "deleted">(
     initialUrl.view ?? "active",
   );
@@ -768,7 +768,9 @@ export function ListTable<T>({
     return items;
   };
 
-  /** Run a bulk bar action picked from the bar or its "More" menu. */
+  const barActions = selectable && selectedTotal > 0 ? bulkBarActions() : [];
+
+  /** Run an action picked from the Bulk Actions menu. */
   const runBulkBarAction = (key: string) => {
     if (key.startsWith("page:")) {
       const ba = bulkActions?.find((a) => `page:${a.label}` === key);
@@ -1155,53 +1157,34 @@ export function ListTable<T>({
               {selectingAll ? "Selecting…" : `Select all ${total.toLocaleString()} matching`}
             </button>
           )}
-          {(() => {
-            const { inline, overflow } = splitBulkActions(bulkBarActions());
-            const renderInline = (item: BulkBarAction) => (
-              <button
-                key={item.key}
-                type="button"
-                className={`btn sm ${item.danger ? "danger" : ""}`}
-                onClick={() => runBulkBarAction(item.key)}
-              >
-                {item.icon}
-                {item.label}
-              </button>
-            );
-            return (
-              <>
-                {inline.map(renderInline)}
-                {overflow.length > 0 && (
-                  <MoreMenu
-                    open={bulkMoreOpen}
-                    onToggle={() => setBulkMoreOpen((o) => !o)}
-                    onClose={() => setBulkMoreOpen(false)}
-                    label="More Bulk Actions"
-                    triggerClassName="btn sm"
-                    triggerContent={
-                      <>
-                        <MoreHorizontal size={13} aria-hidden="true" /> More
-                      </>
-                    }
-                    menuStyle={{ left: 0, right: "auto" }}
-                  >
-                    {overflow.map((item) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        role="menuitem"
-                        style={item.danger ? { color: "var(--red)" } : undefined}
-                        onClick={() => runBulkBarAction(item.key)}
-                      >
-                        {item.icon}
-                        {item.label}
-                      </button>
-                    ))}
-                  </MoreMenu>
-                )}
-              </>
-            );
-          })()}
+          {barActions.length > 0 && (
+            <MoreMenu
+              open={bulkMenuOpen}
+              onToggle={() => setBulkMenuOpen((o) => !o)}
+              onClose={() => setBulkMenuOpen(false)}
+              label="Bulk Actions"
+              triggerClassName="btn sm"
+              triggerContent={
+                <>
+                  Bulk Actions <ChevronDown size={13} aria-hidden="true" />
+                </>
+              }
+              menuStyle={{ left: 0, right: "auto", width: "max-content" }}
+            >
+              {barActions.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="menuitem"
+                  style={item.danger ? { color: "var(--red)" } : undefined}
+                  onClick={() => runBulkBarAction(item.key)}
+                >
+                  {item.icon}
+                  {item.label}
+                </button>
+              ))}
+            </MoreMenu>
+          )}
           <button
             type="button"
             className="btn ghost sm"
@@ -1640,7 +1623,7 @@ export function ListTable<T>({
   );
 }
 
-/** One action in the bulk bar: a button, or an item in its "More" menu. */
+/** One item in the bulk bar's Bulk Actions menu. */
 export type BulkBarAction = {
   key: string;
   label: string;
@@ -1648,25 +1631,8 @@ export type BulkBarAction = {
   danger?: boolean;
 };
 
-/** How many bulk actions stay in view before the rest go into the "More" menu. */
-export const BULK_BAR_INLINE = 4;
-
 /**
- * Keep the bulk bar to a few buttons, as FreshBooks does, so nothing runs off the edge (#346):
- * with more than `max + 1` actions, the first `max` stay in view and the rest go into "More". The
- * danger action (Delete) is always last, in the menu when there is one.
- */
-export function splitBulkActions<A>(
-  items: A[],
-  max: number = BULK_BAR_INLINE,
-): { inline: A[]; overflow: A[] } {
-  if (items.length <= max + 1) return { inline: items, overflow: [] };
-  return { inline: items.slice(0, max), overflow: items.slice(max) };
-}
-
-/**
- * Restore comes first: in an archived or deleted view it's the action you came for, so it never
- * hides in the "More" menu.
+ * Restore comes first: in an archived or deleted view it's the action you came for.
  */
 export function pinRestore<A extends { label: string }>(items: A[]): A[] {
   return [

@@ -97,7 +97,8 @@ test("Select all in the deleted view selects deleted invoices, and Restore resto
   await page.getByRole("checkbox", { name: "Select all rows on page" }).check();
   await page.getByRole("button", { name: "Select all 16 matching" }).click();
   await expect(bulkCount(page)).toContainText("Selected: 16");
-  await page.locator(".ui-bulk-bar").getByRole("button", { name: "Restore" }).click();
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  await page.getByRole("menuitem", { name: "Restore" }).click();
   await expect(page.getByText("Restored 16 invoices")).toBeVisible();
   const deleted = await api<{ data: { total: number } }>(
     page,
@@ -130,18 +131,10 @@ test("the selection bar never offers Edit or Duplicate: each row has its own", a
     await page.goto(path);
     const box = page.getByRole("checkbox", { name: "Select row 1", exact: true });
     await box.check();
-    await expect(
-      bar
-        .getByRole("button", { name: "More" })
-        .or(bar.getByRole("button", { name: "Archive" }))
-        .first(),
-      path,
-    ).toBeVisible();
-    const more = bar.getByRole("button", { name: "More" });
-    if (await more.count()) {
-      await more.click();
-      await expect(page.getByRole("menu"), path).toBeVisible();
-    }
+    // One Bulk Actions menu on every list (#1390), and Clear.
+    await expect(bar.getByRole("button"), path).toHaveText(["Bulk Actions", "Clear"]);
+    await bar.getByRole("button", { name: "Bulk Actions" }).click();
+    await expect(page.getByRole("menu"), path).toBeVisible();
     await expect(bar.getByText(/^(Edit|Duplicate)$/), path).toHaveCount(0);
     await expect(page.getByRole("menuitem", { name: /^(Edit|Duplicate)$/ }), path).toHaveCount(0);
     const row = page.locator("tbody tr").filter({ has: box });

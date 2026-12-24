@@ -137,14 +137,8 @@ test("sending several drafts says which one the lock date holds back, and sends 
   await expect(table).toContainText(locked.invoiceNumber);
   await expect(table).toContainText(open.invoiceNumber);
   await page.getByRole("checkbox", { name: "Select all rows on page" }).check();
-  const inline = page.locator(".ui-bulk-bar").getByRole("button", { name: "Send by Email" });
-  const more = page.getByRole("button", { name: "More Bulk Actions" });
-  await expect(inline.or(more).first()).toBeVisible();
-  if (await inline.isVisible()) await inline.click();
-  else {
-    await more.click();
-    await page.getByRole("menuitem", { name: "Send by Email" }).click();
-  }
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  await page.getByRole("menuitem", { name: "Send by Email" }).click();
   await expect(page.locator(".toast-wrap")).toContainText(
     `Sent 1 of 2. Not sent: ${locked.invoiceNumber}: Your books are locked through 06/30/${LOCK_YEAR}`,
   );

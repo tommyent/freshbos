@@ -15,13 +15,10 @@ async function tick(page: Page, clientId: string, tab: string, texts: string[]) 
   );
 }
 
-/** Runs a bulk action, from the bar or its More menu. */
+/** Picks an action from the Bulk Actions menu. */
 async function act(page: Page, name: string) {
-  const bar = page.locator(".ui-bulk-bar");
-  const button = bar.getByRole("button", { name, exact: true });
-  if (await button.isVisible()) return button.click();
-  await bar.getByRole("button", { name: "More Bulk Actions" }).click();
-  await bar.getByRole("menuitem", { name, exact: true }).click();
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
 }
 
 const read = async (page: Page, resource: string, id: string) =>
@@ -50,15 +47,14 @@ test("a client's invoices: mark as sent, mark as paid, archive and restore", asy
   expect(Number((await read(page, "invoices", b.sourceId)).outstanding)).toBe(0);
 
   // The tab lists archived invoices too: each selection offers what fits it.
-  const bar = page.locator(".ui-bulk-bar");
   await tick(page, client.sourceId, "Invoices", [a.invoiceNumber]);
   await act(page, "Archive");
   const row = page.getByRole("row").filter({ hasText: a.invoiceNumber });
   await expect(row).toContainText("Archived");
   await row.getByRole("checkbox").check();
-  await expect(bar.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
-  await bar.getByRole("button", { name: "More Bulk Actions" }).click();
-  await expect(bar.getByRole("menuitem", { name: "Archive", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Bulk Actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Restore", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Archive", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await page.getByRole("row").filter({ hasText: b.invoiceNumber }).getByRole("checkbox").check();
   await act(page, "Restore");

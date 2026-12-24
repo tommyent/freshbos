@@ -486,14 +486,8 @@ test("a record from one business isn't found in another; downloads and print car
   await expect(tabB.getByRole("table")).toContainText("$432.10");
   await tabB.getByRole("checkbox", { name: "Select row 1", exact: true }).check();
   const printing = tabB.waitForEvent("popup");
-  const inline = tabB.getByRole("button", { name: "Print", exact: true });
-  const more = tabB.getByRole("button", { name: "More Bulk Actions" });
-  await expect(inline.or(more).first()).toBeVisible();
-  if (await inline.isVisible()) await inline.click();
-  else {
-    await more.click();
-    await tabB.getByRole("menuitem", { name: "Print" }).click();
-  }
+  await tabB.getByRole("button", { name: "Bulk Actions" }).click();
+  await tabB.getByRole("menuitem", { name: "Print" }).click();
   const popup = await printing;
   expect(new URL(popup.url()).searchParams.get("business")).toBe(beta);
   expect(new URL(popup.url()).pathname).toBe(`/api/invoices/${invoiceB.sourceId}/pdf`);
