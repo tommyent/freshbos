@@ -120,6 +120,7 @@ export function useTimeEntryBulkActions(refreshKey: number, clientId?: string) {
         } catch (err) {
           toast(err instanceof Error ? err.message : String(err), "error");
         } finally {
+          await qc.invalidateQueries({ queryKey: ["resource", "retainers"] });
           await qc.invalidateQueries({ queryKey: ["resources"] });
           await invalidateFinancialViews(qc);
         }

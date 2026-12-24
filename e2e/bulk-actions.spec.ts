@@ -142,13 +142,13 @@ test("services: change billable for the ticked rows, and new time follows it", a
 
 test("time: apply the ticked entries to the client's retainer", async ({ page }) => {
   const client = await createClient(page);
-  const notes = [uniq("Before the retainer"), uniq("Not billable")];
+  const notes = [uniq("Before the retainer"), uniq("Not billable"), uniq("Planning")];
   const ids: string[] = [];
   for (const [i, note] of notes.entries()) {
     const entry = await create(page, "timeEntries", {
       clientSourceId: client.sourceId,
       duration: 3600,
-      billable: i === 0,
+      billable: i !== 1,
       isLogged: true,
       note,
       startedAt: `${today()}T12:00:00`,
@@ -173,12 +173,23 @@ test("time: apply the ticked entries to the client's retainer", async ({ page })
     startDate: today(-1),
   });
   expect(await retainerOf(ids[0])).toBeNull();
-  await page.goto("/time-tracking");
+  await page.goto("/retainers");
+  const row = page.getByRole("row").filter({ hasText: client.organization });
+  await row.click();
+  const usage = page.getByRole("dialog");
+  await expect(usage).toContainText("0 of 10 hrs used");
+  await usage.getByRole("button", { name: "Close" }).first().click();
+  await page.locator('a[href$="/time-tracking"]:visible').first().click();
   await page.getByRole("tab", { name: "All" }).click();
   await tick(page, notes);
   await openMenu(page);
   await item(page, "Apply to Retainer").click();
-  await expect(page.getByText("Applied 1 time entry to the retainer. Skipped 1")).toBeVisible();
+  await expect(page.getByText("Applied 2 time entries to the retainer. Skipped 1")).toBeVisible();
   expect(await retainerOf(ids[0])).toBe(retainer.sourceId);
   expect(await retainerOf(ids[1])).toBeNull();
+  expect(await retainerOf(ids[2])).toBe(retainer.sourceId);
+  await page.goBack();
+  await expect(row).toContainText("2 of 10 hrs used");
+  await row.click();
+  await expect(usage).toContainText("2 of 10 hrs used");
 });
