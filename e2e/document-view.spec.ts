@@ -216,3 +216,53 @@ test("a long link in invoice terms wraps inside the client portal page", async (
     await context.close();
   }
 });
+
+test("a banner uploaded in Settings shows under Modern's band, with the details beside the lines", async ({
+  page,
+  browser,
+}) => {
+  const client = await createClient(page);
+  const doc = await create(page, "invoices", {
+    clientSourceId: client.sourceId,
+    lines: [{ name: "Consulting", qty: 1, unitCost: 10 }],
+    templateStyle: "band",
+    styleOverride: true,
+  });
+  const { url } = await api<{ url: string }>(
+    page,
+    "GET",
+    `/api/invoices/${doc.sourceId}/share-link`,
+  );
+  await page.goto("/settings/brand");
+  await page.getByRole("button", { name: "Modern", exact: true }).click();
+  await page.getByLabel("Banner file").setInputFiles({
+    name: "banner.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    await expect(page.getByText("Banner updated")).toBeVisible();
+    const portal = await context.newPage();
+    await portal.goto(url);
+    const box = async (selector: string) => (await portal.locator(selector).first().boundingBox())!;
+    await expect(portal.locator(".ui-paper-banner")).toBeVisible();
+    const [sheet, band, banner, lines, details] = [
+      await box(".ui-paper-sheet"),
+      await box(".ui-paper-top"),
+      await box(".ui-paper-banner"),
+      await box(".ui-paper-lines-table"),
+      await box(".ui-paper-meta-grid"),
+    ];
+    expect(banner.y).toBeCloseTo(band.y + band.height, 0);
+    expect(Math.abs(banner.width - sheet.width)).toBeLessThanOrEqual(2);
+    expect(lines.y).toBeGreaterThan(banner.y + banner.height);
+    expect(details.x).toBeGreaterThanOrEqual(lines.x + lines.width);
+  } finally {
+    await context.close();
+    await api(page, "PUT", "/api/settings/business", { bannerFileSourceId: "" });
+  }
+});
