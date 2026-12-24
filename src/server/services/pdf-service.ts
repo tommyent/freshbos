@@ -2737,6 +2737,8 @@ function labelStyle() {
 
 /** The rule above the lines: thick in Modern, thin in Classic, thin and grey in Simple. */
 function drawDivider(pdf: PdfDocumentBuilder) {
+  // A proposal can end just above the footer. Keep the divider, headings and a row together.
+  pdf.ensureSpace(pt(28) + TABLE_HEADER_GAP + 26);
   const height = pt(R.template === "modern" ? 3 : 1);
   pdf.drawRect(48, pdf.y, 516, height, R.template === "simple" ? RULE_RGB : R.accent);
   pdf.y -= pt(28);

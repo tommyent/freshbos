@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { createDatabase, WORKER_SCHEMA_DDL } from "../../../db/client";
 import { migrateDatabase } from "../../../db/migrations";
 import { clients, estimates, invoices, payments } from "../../../db/schema";
-import { readablePdf } from "../../../server/pdf-test-text";
+import { pdfTextBoxes, readablePdf } from "../../../server/pdf-test-text";
 import {
   generateClientStatementPdfBuffer,
   generateEstimatePdfBuffer,
@@ -55,6 +55,29 @@ function setup() {
 }
 
 describe("pdf-service", () => {
+  it("moves the line headings past the page break when proposal text fills the page", () => {
+    const db = setup();
+    const content =
+      "<ul><li>Research</li><li>Design</li></ul>" +
+      "<p>Each phase includes time for review and feedback.</p>".repeat(29);
+    db.insert(estimates)
+      .values({
+        sourceId: "proposal",
+        estimateNumber: "AN-1234",
+        currencyCode: "EUR",
+        amount: "100.00",
+        createDate: "2026-09-30",
+        rawJson: {
+          documentType: "proposal",
+          proposalSections: [{ title: "Timeline", content }],
+          lines: [{ name: "Design", qty: 1, unit_cost: 100, amount: 100 }],
+        },
+      })
+      .run();
+    const boxes = pdfTextBoxes(generateEstimatePdfBuffer(db, "proposal")!);
+    expect(boxes.filter((b) => b.text === "Line Total").map((b) => b.page)).toEqual([2]);
+  });
+
   it("escapes payment notes and types in the invoice HTML view", () => {
     const db = setup();
     const html = renderInvoicePdfHtml(db, "inv-1") ?? "";
