@@ -16203,7 +16203,8 @@ function executeSyncResourceAction(
       const touched = new Set<string>();
       let applied = 0;
       let already = 0;
-      for (const id of new Set(ids)) {
+      const selected = new Set(ids);
+      for (const id of selected) {
         const te = entry(id);
         if (!te) continue;
         if (isRetainerTime(te)) {
@@ -16221,9 +16222,10 @@ function executeSyncResourceAction(
       if (applied === 0)
         return {
           ok: false,
-          error: already
-            ? "The selected time is already applied to a retainer."
-            : "The selected time can't go on a retainer. It must be billable, unbilled, and for a client or project with a retainer active on that date.",
+          error:
+            already > 0 && already === selected.size
+              ? "The selected time is already applied to a retainer."
+              : "The selected time can't go on a retainer. It must be billable, unbilled, and for a client or project with a retainer active on that date.",
         };
       for (const pid of touched) recomputeProjectTotals(db, pid);
       return { ok: true, applied, already, data: getResource(db, "timeEntries", sourceId) };

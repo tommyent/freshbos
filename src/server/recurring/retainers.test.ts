@@ -449,6 +449,14 @@ describe("Apply to Retainer for several time entries", () => {
 
     const fits = time({ applyToRetainer: false });
     expect(await apply(deps.db, [fits.sourceId, ...ids])).toMatchObject({ ok: true, applied: 1 });
+    expect(await apply(deps.db, [fits.sourceId])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("already applied"),
+    });
+    expect(await apply(deps.db, [fits.sourceId, ...ids])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("can't go on"),
+    });
   });
 });
 
