@@ -24,6 +24,28 @@ async function expectDarkA11yClean(page: Page, label: string, testInfo: TestInfo
   expect.soft(failing.map(describe), `dark mode ${label} (${page.url()})`).toEqual([]);
 }
 
+test("the Settings and Reports icons have no light fills in dark mode", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  for (const [path, card] of [
+    ["/settings", "Brand Appearance"],
+    ["/reports", "Expense Report"],
+  ] as const) {
+    await page.goto(path);
+    const main = page.getByRole("main");
+    await expect(main.getByText(card, { exact: true })).toBeVisible();
+    const light = await main.locator("svg [fill]").evaluateAll((shapes) =>
+      shapes
+        .map((shape) => getComputedStyle(shape).fill)
+        .filter((fill) => {
+          const [r, g, b] = (fill.match(/[\d.]+/g) ?? []).map(Number);
+          // Pale fills, not the theme colors drawn as shapes.
+          return fill.startsWith("rgb(") && Math.min(r!, g!, b!) > 185;
+        }),
+    );
+    expect(light, path).toEqual([]);
+  }
+});
+
 test("dark theme follows system preference, persists manual overrides, keeps paper sheets light, and passes WCAG 2.2 AA", async ({
   page,
 }, testInfo) => {

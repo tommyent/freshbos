@@ -205,7 +205,7 @@ const SECTIONS: SettingsSectionMeta[] = [
           width="16"
           height="6"
           rx="1.5"
-          fill="#fff"
+          fill="var(--surface)"
           stroke="var(--accent)"
           strokeWidth="1.5"
         />
@@ -230,12 +230,12 @@ const SECTIONS: SettingsSectionMeta[] = [
           width="26"
           height="24"
           rx="3"
-          fill="#f3e8ff"
-          stroke="var(--purple)"
+          fill="var(--accent-soft)"
+          stroke="var(--accent)"
           strokeWidth="1.8"
         />
-        <circle cx="13" cy="14" r="3" fill="var(--purple)" />
-        <path d="M7 27l7-7 5 5 5-6 5 8H7z" fill="#c084fc" />
+        <circle cx="13" cy="14" r="3" fill="var(--accent)" />
+        <path d="M7 27l7-7 5 5 5-6 5 8H7z" fill="var(--accent)" />
       </svg>
     ),
   },
@@ -317,15 +317,22 @@ const SECTIONS: SettingsSectionMeta[] = [
     desc: "Email clients about unpaid invoices and charge late fees automatically",
     icon: (
       <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-        <circle cx="18" cy="19" r="12" fill="#fff4e5" stroke="#b45309" strokeWidth="1.8" />
+        <circle
+          cx="18"
+          cy="19"
+          r="12"
+          fill="var(--accent-soft)"
+          stroke="var(--accent)"
+          strokeWidth="1.8"
+        />
         <path
           d="M18 12v7l4.5 3"
-          stroke="#b45309"
+          stroke="var(--accent)"
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-        <circle cx="27" cy="9" r="3.5" fill="var(--accent)" />
+        <circle cx="27" cy="9" r="3.5" fill="#36a902" />
       </svg>
     ),
   },
@@ -514,13 +521,13 @@ const SECTIONS: SettingsSectionMeta[] = [
           width="28"
           height="24"
           rx="4"
-          fill="#f3e8ff"
-          stroke="var(--purple)"
+          fill="var(--accent-soft)"
+          stroke="var(--accent)"
           strokeWidth="1.8"
         />
         <path
           d="M18 11l1.8 4.2L24 17l-4.2 1.8L18 23l-1.8-4.2L12 17l4.2-1.8L18 11z"
-          fill="var(--purple)"
+          fill="var(--accent)"
         />
         <circle cx="26" cy="11" r="1.6" fill="#36a902" />
         <circle cx="10" cy="24" r="1.3" fill="var(--accent)" />
@@ -579,7 +586,7 @@ const SECTIONS: SettingsSectionMeta[] = [
           stroke="var(--accent)"
           strokeWidth="1.8"
         />
-        <circle cx="27" cy="25" r="4" fill="#fff" stroke="#36a902" strokeWidth="1.8" />
+        <circle cx="27" cy="25" r="4" fill="var(--surface)" stroke="#36a902" strokeWidth="1.8" />
         <path
           d="M16 13.5L11 21.5M20 13.5l5 8M13 25h10"
           stroke="var(--accent)"
@@ -634,7 +641,7 @@ const SECTIONS: SettingsSectionMeta[] = [
           strokeWidth="1.8"
         />
         <path d="M7 18c0 2.5 4.9 4.5 11 4.5s11-2 11-4.5" stroke="var(--accent)" strokeWidth="1.6" />
-        <circle cx="27" cy="27" r="5" fill="#fff" stroke="#36a902" strokeWidth="1.8" />
+        <circle cx="27" cy="27" r="5" fill="var(--surface)" stroke="#36a902" strokeWidth="1.8" />
         <path
           d="M27 24.5V27l1.8 1.2"
           stroke="#36a902"

@@ -442,7 +442,7 @@ function ReportSvgIcon({ kind, size = 28 }: { kind: ReportIconKind; size?: numbe
           <line x1="10" y1="9" x2="18" y2="9" />
           <line x1="10" y1="13" x2="18" y2="13" />
           <line x1="10" y1="17" x2="14" y2="17" />
-          <circle cx="21" cy="21" r="4.5" fill="#fff" />
+          <circle cx="21" cy="21" r="4.5" fill="var(--surface)" />
           <line x1="24.2" y1="24.2" x2="27.5" y2="27.5" />
         </svg>
       );
@@ -451,7 +451,7 @@ function ReportSvgIcon({ kind, size = 28 }: { kind: ReportIconKind; size?: numbe
         <svg {...common}>
           <circle cx="15" cy="17" r="9" fill="var(--accent-soft)" />
           <path d="M15 8V17H24" />
-          <path d="M18 5C22.5 5.8 26 9.5 26.5 14H18V5Z" fill="#bfdbfe" />
+          <path d="M18 5C22.5 5.8 26 9.5 26.5 14H18V5Z" fill="var(--accent)" fillOpacity="0.3" />
         </svg>
       );
     case "item-sales":
@@ -468,7 +468,7 @@ function ReportSvgIcon({ kind, size = 28 }: { kind: ReportIconKind; size?: numbe
         <svg {...common}>
           <path d="M5 13L7 6H25L27 13" fill="var(--accent-soft)" />
           <path d="M5 13C5 14.7 6.3 16 8 16C9.7 16 11 14.7 11 13C11 14.7 12.3 16 14 16C15.7 16 17 14.7 17 13C17 14.7 18.3 16 20 16C21.7 16 23 14.7 23 13C23 14.7 24.3 16 26 16" />
-          <rect x="7" y="16" width="18" height="10" fill="#fff" />
+          <rect x="7" y="16" width="18" height="10" fill="var(--surface)" />
           <line x1="16" y1="18.5" x2="16" y2="23.5" />
           <line x1="13.5" y1="21" x2="18.5" y2="21" />
         </svg>
@@ -567,8 +567,8 @@ function ReportSvgIcon({ kind, size = 28 }: { kind: ReportIconKind; size?: numbe
             fill="var(--accent-soft)"
           />
           <line x1="5" y1="21" x2="27" y2="21" />
-          <circle cx="10" cy="24" r="2" fill="#fff" />
-          <circle cx="22" cy="24" r="2" fill="#fff" />
+          <circle cx="10" cy="24" r="2" fill="var(--surface)" />
+          <circle cx="22" cy="24" r="2" fill="var(--surface)" />
         </svg>
       );
     case "time-entry-details":
