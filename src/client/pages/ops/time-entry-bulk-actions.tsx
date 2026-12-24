@@ -13,7 +13,7 @@ import { GenerateInvoiceModal } from "./generate-invoice-modal";
 import { entryIsBilled, entryIsLocked } from "./projects";
 import { timeEntryRights, useBaseCurrency, useMayDeleteTimeEntry } from "./shared";
 
-export function useTimeEntryBulkActions() {
+export function useTimeEntryBulkActions(refreshKey: number, clientId?: string) {
   const toast = useToast();
   const qc = useQueryClient();
   const can = useCanRequest();
@@ -158,6 +158,8 @@ export function useTimeEntryBulkActions() {
       onClose={() => setInvoiceIds(null)}
       baseCurrency={baseCurrency}
       selectedIds={invoiceIds}
+      clientId={clientId}
+      refreshKey={refreshKey}
     />
   ) : null;
 

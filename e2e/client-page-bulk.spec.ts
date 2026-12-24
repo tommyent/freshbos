@@ -116,6 +116,44 @@ test("a client's time: mark as billed and generate an invoice", async ({ page })
   await expect(page.getByRole("dialog")).toContainText("Invoice");
 });
 
+test("a time invoice preview reflects changes to the same selection", async ({ page }) => {
+  const client = await createClient(page);
+  const clientSourceId = client.sourceId;
+  const project = await create(page, "projects", {
+    title: uniq("Design"),
+    clientSourceId,
+    projectType: "hourly_rate",
+    billingMethod: "project_rate",
+    rateAmount: 90,
+  });
+  const note = uniq("Planning");
+  await create(page, "timeEntries", {
+    clientSourceId,
+    projectSourceId: project.sourceId,
+    isLogged: true,
+    note,
+    duration: 1800,
+    billable: true,
+    startedAt: `${today()}T12:00:00`,
+  });
+
+  await tick(page, clientSourceId, "Time Tracking", [note]);
+  await act(page, "Generate Invoice");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("$45.00");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  const row = page.getByRole("row").filter({ hasText: note });
+  await row.getByRole("checkbox").check();
+  await act(page, "Mark as Billed");
+  await expect(row).not.toContainText("Unbilled");
+  await expect(row.getByRole("checkbox")).not.toBeChecked();
+  await row.getByRole("checkbox").check();
+  await act(page, "Generate Invoice");
+  await expect(dialog).toContainText("already billed");
+  await expect(dialog.getByRole("button", { name: "Create Draft Invoice" })).toBeDisabled();
+});
+
 test("a client's estimates, projects and recurring templates", async ({ page }) => {
   const client = await createClient(page);
   const clientSourceId = client.sourceId;

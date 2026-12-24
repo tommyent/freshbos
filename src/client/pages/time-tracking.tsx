@@ -1703,7 +1703,10 @@ export function TimeTrackingPage() {
     }
     setShowGenerateModal(true);
   };
-  const { bulkActions, bulkDialogs } = useTimeEntryBulkActions();
+  const { bulkActions, bulkDialogs } = useTimeEntryBulkActions(
+    entriesQuery.dataUpdatedAt,
+    generateClientId,
+  );
 
   return (
     <>

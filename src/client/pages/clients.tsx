@@ -1481,7 +1481,7 @@ export function ClientDetailPage() {
   const invoiceBulk = useInvoiceBulkActions({ list: "mixed" });
   const estimateBulk = useEstimateBulkActions({ list: "active" });
   const expenseBulk = useExpenseBulkActions();
-  const timeBulk = useTimeEntryBulkActions();
+  const timeBulk = useTimeEntryBulkActions(timeEntriesQuery.dataUpdatedAt, clientId);
   const projectActions = useProjectListActions();
   const canEditProjects = can("POST", "/api/resources/projects");
   const deleteTemplates = useDeleteTemplates();
