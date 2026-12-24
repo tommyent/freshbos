@@ -9,6 +9,7 @@
  */
 import { DEFAULT_INVOICE_DUE_DAYS, normalizePaymentTermsDays } from "../shared/invoice-terms";
 import { moneyFractionDigits } from "../shared/money";
+import { recordVersion } from "../shared/record-version";
 import { eq } from "drizzle-orm";
 import type { DatabaseClient } from "../db/client";
 import { businessSettings, businesses } from "../db/schema";
@@ -604,12 +605,13 @@ function syncBusinessRow(db: DatabaseClient, businessBody: Record<string, unknow
 export function logoUrlFor(
   db: object,
   fileSourceId: string | null | undefined,
-  image: "logo" | "banner" = "logo",
+  image?: "logo" | "banner",
 ): string {
   if (!fileSourceId) return "";
   const business = nonPrimaryBusinessId(db);
   const query = new URLSearchParams({
-    ...(image === "banner" ? { image } : {}),
+    // Keep the original logo URL when omitted. Version document images so a replacement bypasses the cache.
+    ...(image ? { image, v: recordVersion(fileSourceId) } : {}),
     ...(business ? { business } : {}),
   }).toString();
   return `/api/public/logo${query ? `?${query}` : ""}`;

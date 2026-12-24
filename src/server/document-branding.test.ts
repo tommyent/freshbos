@@ -376,18 +376,25 @@ describe("Brand Appearance on documents", () => {
 
     await t!.request("PUT", "/api/settings/brand", { template: "band" });
     expect(await pdfText()).toContain("/Width 2 /Height 1");
-    const src = /<img class="banner" src="([^"]+)"/.exec(await htmlView())![1];
+    const src = /<img class="banner" src="([^"]+)"/
+      .exec(await htmlView())![1]
+      .replaceAll("&amp;", "&");
     // Another tab switched to a different business before the print window loaded its images.
     const request = new Request(new URL(src, "https://books.example.com"), {
       headers: { Cookie: "bosbooks_business=biz_abcdef0123" },
     });
     expect(requestedBusiness(request)).toBeNull();
     const { bannerUrl } = (await portal()).business;
-    expect(bannerUrl).toBe("/api/public/logo?image=banner");
+    expect(src).toBe(bannerUrl);
     const served = await t!.app.request(`https://books.example.com${bannerUrl}`);
     expect(served.headers.get("content-type")).toBe("image/png");
     // There is no logo: asking for it doesn't give the banner.
     expect((await t!.app.request("https://books.example.com/api/public/logo")).status).toBe(404);
+
+    // The public image can be cached for five minutes. A replacement needs a different URL.
+    await uploadLogo(await tinyPng());
+    expect((await save("logo-1")).status).toBe(200);
+    expect((await portal()).business.bannerUrl).not.toBe(bannerUrl);
 
     await save("");
     expect(await pdfText()).not.toContain("/Subtype /Image");

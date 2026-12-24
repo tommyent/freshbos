@@ -25,7 +25,7 @@ import {
 import type { DocumentFont, DocumentTemplate } from "../../shared/document-style";
 import { uniqueTaxesByName } from "../repositories/account-mapping";
 import { taxLabel, taxRegistrationNumbers } from "../../shared/document-style";
-import { getBusinessProfile } from "../settings-store";
+import { getBusinessProfile, logoUrlFor } from "../settings-store";
 import type { PdfImage } from "./pdf-image";
 import { richTextBlocks, sanitizeRichText } from "../../shared/rich-text";
 import {
@@ -281,7 +281,7 @@ function getSenderInfo(db: DatabaseClient) {
     primaryColor: brand.accentColor,
     font: brand.font as DocumentFont,
     template: brand.template as DocumentTemplate,
-    logoUrl: brand.showLogo ? profile.logoUrl : "",
+    logoUrl: brand.showLogo ? logoUrlFor(db, bs?.logoFileSourceId, "logo") : "",
     bannerUrl: profile.bannerUrl,
     /** The decoded logo and banner for the binary PDF (loadDocumentImages), when the caller loaded them. */
     logoImage: null as PdfImage | null,
