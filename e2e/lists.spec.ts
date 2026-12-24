@@ -227,3 +227,25 @@ test("Invoices, Estimates, Expenses and Sent Emails open sorted by date, newest 
   await page.goto(`/clients/${client.sourceId}`);
   await sortedBy(/^Issued Date/);
 });
+
+test("Agreements sort newest first by sent date or the draft's creation date", async ({ page }) => {
+  // The API lists by creation date. The oldest agreement was sent after the second draft.
+  const data = [
+    { title: "New draft", createdAt: "2026-06-09", sentAt: null },
+    { title: "Older draft", createdAt: "2026-06-02", sentAt: null },
+    { title: "Sent later", createdAt: "2026-06-01", sentAt: "2026-06-05" },
+  ].map((row, i) => ({
+    ...row,
+    sourceId: String(i + 1),
+    agreementNumber: `A-${i + 1}`,
+    status: row.sentAt ? "sent" : "draft",
+  }));
+  await page.route(/\/api\/agreements(\?.*)?$/, (route) => route.fulfill({ json: { data } }));
+  await page.goto("/agreements");
+  const sent = page.getByRole("columnheader", { name: "Sent" });
+  const titles = page.locator("tbody tr td:nth-child(2)");
+  await expect(sent).toHaveAttribute("aria-sort", "descending");
+  await expect(titles).toHaveText(["New draft", "Sent later", "Older draft"]);
+  await sent.getByRole("button").click();
+  await expect(titles).toHaveText(["Older draft", "Sent later", "New draft"]);
+});
