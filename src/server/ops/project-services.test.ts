@@ -112,6 +112,48 @@ describe("project services", () => {
   });
 });
 
+describe("a service added to all new projects", () => {
+  it("is the same list as Settings → Time Tracking's default services", async () => {
+    const t = await setup();
+    const put = (id: string, body: object) =>
+      t.request("PUT", `/api/resources/services/${id}`, body);
+    const defaults = async () =>
+      (await t.request("GET", "/api/settings/time-tracking")).json.defaultProjectServiceIds;
+    await t.request("PUT", "/api/settings/time-tracking", {
+      weekStart: "1",
+      defaultProjectServiceIds: ["svc-dev"],
+    });
+
+    const listed = await t.request("GET", "/api/resources/services");
+    expect(
+      listed.json.data.map((s: { sourceId: string; addToProjects: boolean }) => [
+        s.sourceId,
+        s.addToProjects,
+      ]),
+    ).toEqual([
+      ["svc-design", false],
+      ["svc-dev", true],
+    ]);
+
+    expect((await put("svc-design", { addToProjects: true })).json.data.addToProjects).toBe(true);
+    expect((await put("svc-dev", { addToProjects: false })).json.data.addToProjects).toBe(false);
+    const made = await t.request("POST", "/api/resources/services", {
+      name: "Support",
+      addToProjects: true,
+    });
+    const support = made.json.data.sourceId as string;
+    expect(await defaults()).toEqual(["svc-design", support]);
+
+    // Any other edit leaves it alone, and so does the rest of that settings page.
+    await put("svc-design", { name: "Web design" });
+    expect(await defaults()).toEqual(["svc-design", support]);
+    expect((await t.request("GET", "/api/settings/time-tracking")).json.weekStart).toBe("1");
+
+    const project = await t.request("POST", "/api/resources/projects", { title: "Website" });
+    expect(ids(project.json.data)).toEqual([support, "svc-design"].sort());
+  });
+});
+
 describe("a project's own reports", () => {
   it("narrows Time Entry Details and Project Profitability to one project", async () => {
     const t = await setup();

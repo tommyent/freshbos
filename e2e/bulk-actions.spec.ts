@@ -140,6 +140,40 @@ test("services: change billable for the ticked rows, and new time follows it", a
   );
 });
 
+test("services: add the ticked rows to all new projects", async ({ page }) => {
+  const names = [uniq("Strategy"), uniq("Support")];
+  for (const name of names) await create(page, "services", { name });
+  await page.goto("/items");
+  await page.getByRole("tab", { name: /^Services/ }).click();
+  const change = async (toast: string) => {
+    await tick(page, names);
+    await openMenu(page);
+    await item(page, "Change Add to Projects").click();
+    const dialog = page.getByRole("dialog", { name: "Change Add to Projects" });
+    await dialog.getByText("Automatically add these services to all new projects").click();
+    await dialog.getByRole("button", { name: "Update 2 Services" }).click();
+    await expect(page.getByText(toast)).toBeVisible();
+  };
+  await change("New projects will start with 2 service(s)");
+  for (const name of names)
+    await expect(page.getByRole("row").filter({ hasText: name })).toContainText("Always");
+
+  // New Project starts with them ticked, without a reload.
+  await page.locator('a[href$="/projects"]:visible').first().click();
+  await page.getByRole("button", { name: "New Project" }).first().click();
+  for (const name of names) await expect(page.getByLabel(name, { exact: true })).toBeChecked();
+
+  // The service's own form shows it, and turns it off for that service alone.
+  await page.goto("/items");
+  await page.getByRole("tab", { name: /^Services/ }).click();
+  await page.getByRole("cell", { name: names[0] }).click();
+  const form = page.getByRole("dialog");
+  await form.getByText("Automatically add this service to all new projects").click();
+  await form.getByRole("button", { name: "Save Service" }).click();
+  await expect(page.getByRole("row").filter({ hasText: names[0] })).not.toContainText("Always");
+  await expect(page.getByRole("row").filter({ hasText: names[1] })).toContainText("Always");
+});
+
 test("time: apply the ticked entries to the client's retainer", async ({ page }) => {
   const client = await createClient(page);
   const notes = [uniq("Before the retainer"), uniq("Not billable"), uniq("Planning")];
