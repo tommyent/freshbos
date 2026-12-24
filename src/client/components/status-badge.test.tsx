@@ -14,6 +14,8 @@ describe("status colors", () => {
     "Available",
     "Partially Applied",
     "Applied",
+    "Partially Refunded",
+    "Refunded",
     "Billed",
     "Partially Billed",
     "Unbilled",
