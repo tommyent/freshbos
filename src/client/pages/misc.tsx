@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ChevronDown,
+  CircleDollarSign,
   Download,
   FileSpreadsheet,
   Plus,
@@ -194,6 +195,11 @@ export function ItemsPage() {
     currentRate?: string;
     currentCurrency?: string;
     rateSourceId?: string;
+  } | null>(null);
+  /** The ticked services whose Billable setting is being changed. */
+  const [billableEdit, setBillableEdit] = useState<{
+    rows: ServiceRecord[];
+    clear: () => void;
   } | null>(null);
 
   // Archived and deleted rows too: the Archived / Deleted views filter them here.
@@ -789,11 +795,18 @@ export function ItemsPage() {
   const itemBulkActions = buildBulkActions<ItemRecord>("item", setItemVisibility, (id) =>
     deleteItem.mutateAsync(id),
   );
-  const serviceBulkActions = buildBulkActions<ServiceRecord>(
-    "service",
-    setServiceVisibility,
-    (id) => deleteService.mutateAsync(id),
-  );
+  const serviceBulkActions: BulkAction<ServiceRecord>[] = [
+    ...buildBulkActions<ServiceRecord>("service", setServiceVisibility, (id) =>
+      deleteService.mutateAsync(id),
+    ),
+  ];
+  // FreshBooks: More → Change Billable.
+  if (statusFilter !== "deleted")
+    serviceBulkActions.unshift({
+      label: "Change Billable",
+      icon: <CircleDollarSign size={13} />,
+      onClick: (rows, clear) => setBillableEdit({ rows, clear }),
+    });
 
   const handleExportCsv = () => {
     if (tab === "items") {
@@ -1202,6 +1215,31 @@ export function ItemsPage() {
         />
       )}
 
+      {billableEdit && (
+        <ChangeBillableModal
+          count={billableEdit.rows.length}
+          initial={extractService(billableEdit.rows[0]).billable}
+          onClose={() => setBillableEdit(null)}
+          onSave={async (billable) => {
+            const res = await forEachRow(billableEdit.rows, (s) =>
+              updateService.mutateAsync({ sourceId: s.sourceId, body: { billable } }),
+            );
+            if (res.ok)
+              toast(
+                `Marked ${res.ok} service(s) as ${billable ? "Billable" : "Non-Billable"}`,
+                "success",
+              );
+            if (res.failed)
+              toast(
+                `${res.failed} service(s) couldn't be changed: ${res.firstError ?? "unknown error"}`,
+                "error",
+              );
+            if (res.ok) billableEdit.clear();
+            setBillableEdit(null);
+          }}
+        />
+      )}
+
       {/* New / Edit Service Modal (persists to /api/resources/services AND /api/resources/serviceRates) */}
       {serviceModalState && (
         <ServiceFormModal
@@ -1256,6 +1294,55 @@ export function ItemsPage() {
         />
       )}
     </>
+  );
+}
+
+function ChangeBillableModal({
+  count,
+  initial,
+  onClose,
+  onSave,
+}: {
+  count: number;
+  initial: boolean;
+  onClose: () => void;
+  onSave: (billable: boolean) => Promise<void>;
+}) {
+  const [billable, setBillable] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const these = count === 1 ? "this service" : "these services";
+  return (
+    <Modal
+      title="Change Billable"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={saving}
+            onClick={() => {
+              setSaving(true);
+              void onSave(billable);
+            }}
+          >
+            {saving ? "Saving…" : `Update ${count} ${count === 1 ? "Service" : "Services"}`}
+          </button>
+        </>
+      }
+    >
+      <Toggle
+        checked={billable}
+        onChange={setBillable}
+        label={`Mark hours tracked against ${these} as billable to clients`}
+      />
+      <p className="muted" style={{ marginBottom: 0 }}>
+        This applies to new time. Hours already logged don't change.
+      </p>
+    </Modal>
   );
 }
 

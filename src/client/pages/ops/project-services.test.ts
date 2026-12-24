@@ -3,11 +3,27 @@ import type { GenericRow } from "../../lib/api";
 import {
   noServiceLabel,
   projectServiceIds,
+  serviceIsBillable,
   servicesForProject,
   timeByService,
 } from "./project-services";
 
 const services = [{ sourceId: "1" }, { sourceId: "2" }, { sourceId: "3" }];
+
+it("a service is billable unless it's set to Non-Billable", () => {
+  const list = [
+    { sourceId: "1", billable: false },
+    { sourceId: "2", billable: true },
+    { sourceId: "3", billable: null },
+  ];
+  expect(["1", "2", "3", ""].map((id) => serviceIsBillable(list, id))).toEqual([
+    false,
+    true,
+    true,
+    true,
+  ]);
+  expect(serviceIsBillable(undefined, "1")).toBe(true);
+});
 
 describe("projectServiceIds", () => {
   it("reads project_services rows and the raw services list", () => {

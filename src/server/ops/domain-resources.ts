@@ -1736,6 +1736,7 @@ export const ACTION_RESOURCES: Record<string, readonly string[]> = {
   generate_now: ["recurringProfiles"],
   invoice_excess: ["retainers"],
   mark_unbilled: ["timeEntries"],
+  apply_to_retainer: ["timeEntries"],
   copy_previous_week: ["timeEntries"],
   send_reminder: ["invoices"],
   link_bill: ["billPayments"],
@@ -1776,6 +1777,7 @@ export const KNOWN_ACTIONS = new Set([
   "generate_now",
   "invoice_excess",
   "mark_unbilled",
+  "apply_to_retainer",
   // Time Tracking → Week → Copy Previous Week (src/server/repositories/time-copy.ts).
   "copy_previous_week",
   // A one-off late-payment reminder (src/server/reminders).
@@ -1941,7 +1943,8 @@ export const action = defineOp({
     if (
       (input.action === "mark_billed" ||
         input.action === "generate_invoice" ||
-        input.action === "mark_unbilled") &&
+        input.action === "mark_unbilled" ||
+        input.action === "apply_to_retainer") &&
       Array.isArray(body.timeEntryIds ?? body.sourceIds)
     ) {
       // Time entry ids, whichever record the action is on (a project's generate_invoice too).

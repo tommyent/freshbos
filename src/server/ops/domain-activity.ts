@@ -621,6 +621,7 @@ const VERBS: Record<string, string> = {
   duplicate: "duplicated",
   mark_sent: "marked sent",
   mark_billed: "marked billed",
+  apply_to_retainer: "applied to a retainer",
   send_by_email: "emailed",
   share_link: "shared",
   accept: "accepted",

@@ -1,0 +1,154 @@
+import type { Page } from "@playwright/test";
+import { api, create, createClient, expect, test, today, uniq } from "./helpers";
+
+// Bulk actions FreshBooks has on its lists (#1391).
+
+/** Ticks the rows holding these texts on the page that's open. */
+async function tick(page: Page, texts: string[]) {
+  for (const text of texts)
+    await page.getByRole("row").filter({ hasText: text }).getByRole("checkbox").check();
+  await expect(page.getByRole("status").filter({ hasText: "Selected:" })).toHaveText(
+    `Selected: ${texts.length}`,
+  );
+}
+
+const openMenu = (page: Page) => page.getByRole("button", { name: "Bulk Actions" }).click();
+const item = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
+
+const read = async (page: Page, resource: string, id: string) =>
+  (await api(page, "GET", `/api/resources/${resource}/${id}`)).data;
+
+test("recurring templates: archive, restore and delete the ticked rows", async ({ page }) => {
+  const client = await createClient(page);
+  const names = [uniq("Hosting"), uniq("Support")];
+  const ids: string[] = [];
+  for (const description of names) {
+    const template = await create(page, "recurringProfiles", {
+      clientSourceId: client.sourceId,
+      description,
+      frequency: "m",
+      nextDate: "2099-01-01",
+      lines: [{ name: "Design", qty: 1, unitCost: 100 }],
+    });
+    ids.push(template.sourceId);
+  }
+  const states = async () => {
+    const rows = await Promise.all(ids.map((id) => read(page, "recurringProfiles", id)));
+    return rows.map((r) => r.visibilityState ?? 0);
+  };
+
+  await page.goto("/recurring-templates");
+  await tick(page, names);
+  await openMenu(page);
+  await expect(item(page, "Restore")).toHaveCount(0);
+  await item(page, "Archive").click();
+  await expect(page.getByText("Archived 2 recurring templates")).toBeVisible();
+  expect(await states()).toEqual([2, 2]);
+
+  await page.getByRole("button", { name: "View archived recurring templates" }).click();
+  await tick(page, names);
+  await openMenu(page);
+  await expect(item(page, "Archive")).toHaveCount(0);
+  await item(page, "Restore").click();
+  await expect(page.getByText("Restored 2 recurring templates")).toBeVisible();
+  expect(await states()).toEqual([0, 0]);
+
+  // A client's tab lists archived templates too, and offers the same actions.
+  await page.goto(`/clients/${client.sourceId}`);
+  await page.getByRole("tab", { name: "Recurring Templates", exact: true }).click();
+  await tick(page, [names[0]]);
+  await openMenu(page);
+  await item(page, "Archive").click();
+  await expect(page.getByText("Archived 1 recurring template", { exact: true })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: names[0] })).toContainText("Archived");
+  // Both kinds ticked: each action takes the rows it fits.
+  await tick(page, names);
+  await openMenu(page);
+  await expect(item(page, "Archive")).toBeVisible();
+  await item(page, "Restore").click();
+  await expect(page.getByText("Restored 1 recurring template", { exact: true })).toBeVisible();
+  expect(await states()).toEqual([0, 0]);
+
+  await page.goto("/recurring-templates");
+  await tick(page, names);
+  await openMenu(page);
+  await item(page, "Delete").click();
+  await expect(page.getByText("Deleted 2 recurring templates")).toBeVisible();
+  expect(await states()).toEqual([1, 1]);
+});
+
+test("services: change billable for the ticked rows, and new time follows it", async ({ page }) => {
+  const client = await createClient(page);
+  const names = [uniq("Travel"), uniq("Admin")];
+  const ids: string[] = [];
+  for (const name of names)
+    ids.push((await create(page, "services", { name, billable: true })).sourceId);
+
+  await page.goto("/items");
+  await page.getByRole("tab", { name: /^Services/ }).click();
+  await tick(page, names);
+  await openMenu(page);
+  await item(page, "Change Billable").click();
+  const dialog = page.getByRole("dialog", { name: "Change Billable" });
+  await dialog.getByText("Mark hours tracked against these services").click();
+  await dialog.getByRole("button", { name: "Update 2 Services" }).click();
+  await expect(page.getByText("Marked 2 service(s) as Non-Billable")).toBeVisible();
+  for (const [i, id] of ids.entries()) {
+    await expect(page.getByRole("row").filter({ hasText: names[i] })).toContainText("Non-Billable");
+    expect((await read(page, "services", id)).billable).toBe(false);
+  }
+
+  // Client time is billable until a Non-Billable service is picked.
+  await page.goto("/time-tracking");
+  await page.getByRole("button", { name: "New Entry" }).first().click();
+  await page.locator("#time-entry-client").click();
+  await page.getByRole("combobox", { name: "Search clients" }).fill(client.organization);
+  await page.getByRole("option", { name: client.organization }).click();
+  const billable = page.getByLabel("Billable", { exact: true });
+  await expect(billable).toBeChecked();
+  await page.locator("#time-entry-service").selectOption(ids[0]);
+  await expect(billable).not.toBeChecked();
+  await page.locator("#time-entry-service").selectOption("");
+  await expect(billable).toBeChecked();
+});
+
+test("time: apply the ticked entries to the client's retainer", async ({ page }) => {
+  const client = await createClient(page);
+  const notes = [uniq("Before the retainer"), uniq("Not billable")];
+  const ids: string[] = [];
+  for (const [i, note] of notes.entries()) {
+    const entry = await create(page, "timeEntries", {
+      clientSourceId: client.sourceId,
+      duration: 3600,
+      billable: i === 0,
+      isLogged: true,
+      note,
+      startedAt: `${today()}T12:00:00`,
+    });
+    ids.push(entry.sourceId);
+  }
+  const retainerOf = async (id: string) => (await read(page, "timeEntries", id)).retainerId ?? null;
+
+  // No retainer yet: it says why, and nothing changes.
+  await page.goto("/time-tracking");
+  await tick(page, notes);
+  await openMenu(page);
+  await item(page, "Apply to Retainer").click();
+  await expect(page.getByText("The selected time can't go on a retainer.")).toBeVisible();
+
+  const retainer = await create(page, "retainers", {
+    clientSourceId: client.sourceId,
+    title: uniq("Retainer"),
+    amount: 1000,
+    hoursBudget: 10,
+    startDate: today(-1),
+  });
+  expect(await retainerOf(ids[0])).toBeNull();
+  await page.goto("/time-tracking");
+  await tick(page, notes);
+  await openMenu(page);
+  await item(page, "Apply to Retainer").click();
+  await expect(page.getByText("Applied 1 time entry to the retainer. Skipped 1")).toBeVisible();
+  expect(await retainerOf(ids[0])).toBe(retainer.sourceId);
+  expect(await retainerOf(ids[1])).toBeNull();
+});

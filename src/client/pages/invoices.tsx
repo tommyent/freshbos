@@ -165,7 +165,7 @@ import {
 } from "./documents/line-taxes";
 import { storedDocumentTotals } from "./documents/totals";
 import { RECURRING_FREQUENCIES, frequencyCode } from "./documents/recurring-template";
-import { useDeleteTemplates } from "./documents/recurring-template-actions";
+import { useDeleteTemplates, useTemplateBulkActions } from "./documents/recurring-template-actions";
 import { frequencyLabel } from "./recurring-schedule";
 import { NotFoundState, errorMessage, useRunAction } from "./documents/states";
 import {
@@ -3334,6 +3334,7 @@ export function RecurringTemplatesPage() {
   });
   const updateTemplate = useUpdateResource("recurringProfiles");
   const deleteTemplates = useDeleteTemplates();
+  const templateBulkActions = useTemplateBulkActions<RecurringProfileRow>();
 
   // Templates open in the invoice editor (/recurring-templates/new and /…/$templateId/edit).
   const newTemplate = () => navigate({ to: "/recurring-templates/new" });
@@ -3670,11 +3671,10 @@ export function RecurringTemplatesPage() {
             : `No ${view} recurring templates.`
         }
         onEditRow={editTemplate}
-        selectable={canDeleteTemplate}
         // One confirmation, ours: a deleted template can be restored, so it isn't "can't be undone".
         confirmDelete={false}
         onDeleteRow={canDeleteTemplate ? (r) => void deleteTemplates([r]) : undefined}
-        onBulkDelete={canDeleteTemplate ? (list) => void deleteTemplates(list) : undefined}
+        bulkActions={templateBulkActions}
         moreRowActions={[
           {
             label: "View Invoices",

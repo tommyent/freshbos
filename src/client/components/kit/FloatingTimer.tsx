@@ -31,7 +31,7 @@ import { isFlatRateProject } from "../../../shared/time-rates";
 import { timerMinuteSeconds } from "../../../shared/time-entry-times";
 import type { ServerTimerState, TimerPreset, TimerResponse } from "../../../shared/timer";
 import { ClientPicker } from "../client-picker";
-import { noServiceLabel } from "../../pages/ops/project-services";
+import { noServiceLabel, serviceIsBillable } from "../../pages/ops/project-services";
 import { NoteField } from "../form-bits";
 import { useToast } from "../toast";
 import { acceptsIncoming, newTabId, readTimerStamp, stampTimer } from "./timer-tab-sync";
@@ -808,8 +808,9 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
     return all.find((r) => String(r.clientSourceId ?? "") === clientId && live(r)) ?? null;
   };
 
-  /** FreshBooks: internal time (no client) and flat-rate projects start Non-Billable. */
-  const defaultBillable = (clientId: string, projectId: string): boolean => {
+  /** FreshBooks: internal time (no client), flat-rate projects and Non-Billable services start Non-Billable. */
+  const defaultBillable = (clientId: string, projectId: string, serviceId: string): boolean => {
+    if (!serviceIsBillable(services, serviceId)) return false;
     const project = projectId ? (projects ?? []).find((p) => p.sourceId === projectId) : undefined;
     if (project && isFlatRateProject(project as { projectType?: string | null })) return false;
     return Boolean(clientId || (project ? projectClientId(project) : ""));
@@ -826,7 +827,9 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
           ...prev,
           clientSourceId: res.data.sourceId,
           projectSourceId: "",
-          billable: prev.billableByHand ? prev.billable : true,
+          billable: prev.billableByHand
+            ? prev.billable
+            : defaultBillable(res.data.sourceId, "", prev.serviceSourceId),
         }));
       } else if (creating === "project") {
         const res = await createProject.mutateAsync({
@@ -837,11 +840,19 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
         updateLocal((prev) => ({
           ...prev,
           projectSourceId: res.data.sourceId,
-          billable: prev.billableByHand ? prev.billable : defaultBillable(prev.clientSourceId, ""),
+          billable: prev.billableByHand
+            ? prev.billable
+            : defaultBillable(prev.clientSourceId, "", prev.serviceSourceId),
         }));
       } else {
         const res = await createService.mutateAsync({ name, billable: true });
-        updateLocal((prev) => ({ ...prev, serviceSourceId: res.data.sourceId }));
+        updateLocal((prev) => ({
+          ...prev,
+          serviceSourceId: res.data.sourceId,
+          billable: prev.billableByHand
+            ? prev.billable
+            : defaultBillable(prev.clientSourceId, prev.projectSourceId, res.data.sourceId),
+        }));
       }
       toast(`Created ${creating} “${name}”`, "success");
       setCreating(null);
@@ -1206,7 +1217,7 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
                   projectSourceId,
                   billable: prev.billableByHand
                     ? prev.billable
-                    : defaultBillable(v, projectSourceId),
+                    : defaultBillable(v, projectSourceId, prev.serviceSourceId),
                 };
               });
             }}
@@ -1275,7 +1286,7 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
                   clientSourceId: cid || prev.clientSourceId,
                   billable: prev.billableByHand
                     ? prev.billable
-                    : defaultBillable(cid || prev.clientSourceId, pid),
+                    : defaultBillable(cid || prev.clientSourceId, pid, prev.serviceSourceId),
                 }));
               }}
             >
@@ -1302,7 +1313,13 @@ export function FloatingTimer({ popout = false }: { popout?: boolean } = {}) {
                   setNewName("");
                   return;
                 }
-                updateLocal((prev) => ({ ...prev, serviceSourceId: sid }));
+                updateLocal((prev) => ({
+                  ...prev,
+                  serviceSourceId: sid,
+                  billable: prev.billableByHand
+                    ? prev.billable
+                    : defaultBillable(prev.clientSourceId, prev.projectSourceId, sid),
+                }));
               }}
             >
               <option value="">{noServiceLabel(servicesQuery)}</option>

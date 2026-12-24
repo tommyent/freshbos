@@ -2,7 +2,7 @@
 // client's Time Tracking tab.
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, FilePlus, Trash2 } from "lucide-react";
+import { CheckCircle2, FilePlus, Hourglass, Trash2 } from "lucide-react";
 import { apiSend, invalidateFinancialViews, useDeleteResource } from "../../lib/api";
 import type { GenericRow } from "../../lib/api";
 import { useCanRequest } from "../../lib/can";
@@ -92,6 +92,36 @@ export function useTimeEntryBulkActions(refreshKey: number, clientId?: string) {
           await qc.invalidateQueries({ queryKey: ["resources"] });
           await invalidateFinancialViews(qc);
           clear();
+        }
+      },
+    },
+    {
+      // The server decides which time fits: billable, unbilled, and a retainer active on its date.
+      label: "Apply to Retainer",
+      icon: <Hourglass size={13} />,
+      onClick: async (selected, clear) => {
+        const ids = selected.map((e) => e.sourceId);
+        try {
+          const { applied, already } = await apiSend<{ applied: number; already: number }>(
+            `/api/resources/timeEntries/${encodeURIComponent(ids[0])}/actions/apply_to_retainer`,
+            "POST",
+            { timeEntryIds: ids },
+          );
+          const skipped = ids.length - applied - already;
+          toast(
+            `Applied ${applied} time ${applied === 1 ? "entry" : "entries"} to the retainer${
+              skipped
+                ? `. Skipped ${skipped}: billed, non-billable, or no retainer active on that date`
+                : ""
+            }`,
+            "success",
+          );
+          clear();
+        } catch (err) {
+          toast(err instanceof Error ? err.message : String(err), "error");
+        } finally {
+          await qc.invalidateQueries({ queryKey: ["resources"] });
+          await invalidateFinancialViews(qc);
         }
       },
     },

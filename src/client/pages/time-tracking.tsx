@@ -79,7 +79,7 @@ import {
   startEndToEntry,
 } from "../../shared/time-entry-times";
 import { isFlatRateProject } from "../../shared/time-rates";
-import { noServiceLabel, servicesForProject } from "./ops/project-services";
+import { noServiceLabel, serviceIsBillable, servicesForProject } from "./ops/project-services";
 import { CalendarButton, DatePicker } from "../components/date-input";
 import { rangePresetOptions, TIME_RANGE_PRESETS } from "../../shared/report-presets";
 
@@ -644,9 +644,11 @@ export function TimeTrackingPage() {
 
   /**
    * FreshBooks: time for an internal client (none) or on a flat-rate project starts Non-Billable;
-   * client time on an hourly project starts Billable. The checkbox can still change it.
+   * client time on an hourly project starts Billable, unless its service is Non-Billable. The
+   * checkbox can still change it.
    */
-  const defaultBillable = (clientId: string, projectId: string): boolean => {
+  const defaultBillable = (clientId: string, projectId: string, serviceId: string): boolean => {
+    if (!serviceIsBillable(servicesQuery.data, serviceId)) return false;
     const proj = projectId ? projectMap.get(projectId) : undefined;
     if (
       proj &&
@@ -1103,7 +1105,9 @@ export function TimeTrackingPage() {
                 const keepProject = !(cid && newProjectId && projectClientId(newProjectId) !== cid);
                 if (!keepProject) setNewProjectId("");
                 if (!billableByHand)
-                  setNewBillable(defaultBillable(cid, keepProject ? newProjectId : ""));
+                  setNewBillable(
+                    defaultBillable(cid, keepProject ? newProjectId : "", newServiceId),
+                  );
               }}
             />
           </div>
@@ -1116,7 +1120,8 @@ export function TimeTrackingPage() {
               disabled={billedLocked}
               onChange={(e) => {
                 setNewProjectId(e.target.value);
-                if (!billableByHand) setNewBillable(defaultBillable(newClientId, e.target.value));
+                if (!billableByHand)
+                  setNewBillable(defaultBillable(newClientId, e.target.value, newServiceId));
               }}
             >
               <option value="">No project</option>
@@ -1133,7 +1138,11 @@ export function TimeTrackingPage() {
               id="time-entry-service"
               className="select"
               value={newServiceId}
-              onChange={(e) => setNewServiceId(e.target.value)}
+              onChange={(e) => {
+                setNewServiceId(e.target.value);
+                if (!billableByHand && !billedLocked)
+                  setNewBillable(defaultBillable(newClientId, newProjectId, e.target.value));
+              }}
             >
               <option value="">{noServiceLabel(servicesQuery)}</option>
               {servicesForProject(
@@ -1446,7 +1455,7 @@ export function TimeTrackingPage() {
           // row: client work is billable; internal time (no client) and flat-rate projects are not.
           billable: rowEntries.length
             ? rowEntries.some(entryIsBillable)
-            : defaultBillable(row.clientId, row.projectId),
+            : defaultBillable(row.clientId, row.projectId, row.serviceId),
           billed: false,
           isLogged: true,
           note: "",

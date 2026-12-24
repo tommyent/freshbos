@@ -132,6 +132,7 @@ describe("actions run only on their own kind of record", () => {
       ["start_timer", {}],
       ["mark_billed", {}],
       ["mark_unbilled", {}],
+      ["apply_to_retainer", {}],
       ["resolve_duplicate", { archive: true }],
       ["mark_sent", {}],
       ["send_by_email", { toEmail: "jane@example.com", attachPdf: false }],

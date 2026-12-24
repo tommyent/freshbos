@@ -406,6 +406,52 @@ describe("time drawdown", () => {
   });
 });
 
+describe("Apply to Retainer for several time entries", () => {
+  const apply = (db: ReturnType<typeof setup>["t"]["db"], ids: string[]) =>
+    executeResourceAction(db, "timeEntries", ids[0], "apply_to_retainer", { timeEntryIds: ids });
+  const read = (db: ReturnType<typeof setup>["t"]["db"], id: string) =>
+    any(getResource(db, "timeEntries", id));
+
+  it("takes time logged before the retainer was created, and opted-out time", async () => {
+    const { deps, retainer, row, time, periods } = setup();
+    const before = time({});
+    const r = retainer();
+    await runRetainer(deps, row(r.sourceId), { today: "2027-01-01" });
+    const optedOut = time({ applyToRetainer: false });
+    const already = time({});
+    expect(read(deps.db, before.sourceId).retainerId).toBeNull();
+    const res = await apply(deps.db, [before.sourceId, optedOut.sourceId, already.sourceId]);
+    expect(res).toMatchObject({ ok: true, applied: 2, already: 1 });
+    for (const e of [before, optedOut])
+      expect(read(deps.db, e.sourceId)).toMatchObject({ retainerId: r.sourceId, billed: true });
+    expect(periods(r.sourceId, "2027-01-15")[0].usage.usedHours).toBe(3);
+  });
+
+  it("leaves time that doesn't fit as it was, and says so when nothing fits", async () => {
+    const { deps, client, retainer, time } = setup();
+    const project = any(
+      createTypedResource(deps.db, "projects", {
+        title: "Fixed work",
+        clientSourceId: client.sourceId,
+      }),
+    );
+    retainer({ startDate: "2027-01-05" });
+    const nonBillable = time({ billable: false });
+    const early = time({ startedAt: "2027-01-02T09:00:00Z", applyToRetainer: false });
+    const onProject = time({ projectSourceId: project.sourceId });
+    const byHand = time({ applyToRetainer: false });
+    await executeResourceAction(deps.db, "timeEntries", byHand.sourceId, "mark_billed", {});
+    const ids = [nonBillable, early, onProject, byHand].map((e) => String(e.sourceId));
+    const before = ids.map((id) => read(deps.db, id));
+    const res = await apply(deps.db, ids);
+    expect(res).toMatchObject({ ok: false, error: expect.stringContaining("can't go on") });
+    expect(ids.map((id) => read(deps.db, id))).toEqual(before);
+
+    const fits = time({ applyToRetainer: false });
+    expect(await apply(deps.db, [fits.sourceId, ...ids])).toMatchObject({ ok: true, applied: 1 });
+  });
+});
+
 describe("usage per period, rollover and overage", () => {
   it("counts each period's time separately: unused hours don't roll over", async () => {
     const { deps, retainer, row, time, periods } = setup();

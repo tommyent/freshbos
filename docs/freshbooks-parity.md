@@ -184,7 +184,7 @@ FreshBooks help: [time tracking](https://support.freshbooks.com/hc/en-us/article
 | Billable and unbilled; mark billed or unbilled in bulk | ✅ Yes |                                                                                           |
 | Log time for team members; team summary                | ✅ Yes |                                                                                           |
 | Invoice time and expenses                              | ✅ Yes | Detailed (a line per entry), grouped (a line per service) or simple (a line per project). |
-| Apply time to a retainer                               | ✅ Yes |                                                                                           |
+| Apply time to a retainer                               | ✅ Yes | As it's logged, or for several entries with Bulk Actions → Apply to Retainer.             |
 | Time rounding                                          | ✅ Yes | Settings → Time Tracking. Rounds billed time up; logged time doesn't change.              |
 
 ## Projects

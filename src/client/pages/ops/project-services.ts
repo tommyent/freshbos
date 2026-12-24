@@ -25,6 +25,14 @@ export function projectServiceIds(project: ProjectLike | null | undefined): stri
   return [...new Set(ids)];
 }
 
+/** FreshBooks: time on a service set to Non-Billable starts Non-Billable. */
+export function serviceIsBillable(
+  services: Array<{ sourceId: string; billable?: unknown }> | undefined,
+  serviceId: string,
+): boolean {
+  return services?.find((s) => String(s.sourceId) === serviceId)?.billable !== false;
+}
+
 /**
  * The services to offer when logging time to the project: its own, or every service when it has
  * none picked (or no project is chosen). `keepId` (the entry's current service) stays listed.
