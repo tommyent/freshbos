@@ -1961,7 +1961,7 @@ export function PaymentsPage() {
 function creditNoteBalance(r: GenericRow): {
   totalCents: number;
   remainingCents: number;
-  label: "Active" | "Partially Applied" | "Applied";
+  label: "Available" | "Partially Applied" | "Applied";
 } {
   const raw = parseMaybeJson(r.rawJson) ?? {};
   const totalCents = toThousandths(
@@ -1978,7 +1978,7 @@ function creditNoteBalance(r: GenericRow): {
       ? "Applied"
       : remainingCents < totalCents
         ? "Partially Applied"
-        : "Active";
+        : "Available";
   return { totalCents, remainingCents, label };
 }
 

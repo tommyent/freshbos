@@ -202,7 +202,7 @@ export function ClientCreditsPanel({
                       ? "Refunded"
                       : "Applied"
                     : f.remaining < f.total
-                      ? "Partial"
+                      ? "Partially Applied"
                       : "Available";
                 return (
                   <tr key={c.sourceId}>

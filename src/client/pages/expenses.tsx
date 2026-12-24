@@ -76,6 +76,8 @@ import { validateExpenseListSearch } from "../lib/expense-search";
 import type { ExpenseListSearch } from "../lib/expense-search";
 import { AGING_RANGES } from "../lib/bill-search";
 import type { BillListSearch, BillStatusFilter } from "../lib/bill-search";
+import { billListStatus } from "../../shared/bill-list";
+import type { BillLike } from "../../shared/bill-list";
 import { useBusinessProfile, useToday } from "../lib/business";
 import { fromMinor, toMinor } from "../../shared/business";
 import {
@@ -5011,7 +5013,7 @@ export function BillsPage() {
             </div>
             <NarrowRowSummary>
               <span>{money(Number(b.amount ?? raw.amount ?? 0), billCurrency(b))}</span>
-              <StatusBadge status={String(b.status ?? "unpaid")} />
+              <StatusBadge status={billListStatus(b as BillLike, today)} />
             </NarrowRowSummary>
           </div>
         );
@@ -5073,7 +5075,7 @@ export function BillsPage() {
               {money(Number(b.amount ?? raw.amount ?? 0), cur)} {cur}
             </div>
             <div style={{ marginTop: 3 }}>
-              <StatusBadge status={String(b.status ?? "unpaid")} />
+              <StatusBadge status={billListStatus(b as BillLike, today)} />
             </div>
           </div>
         );

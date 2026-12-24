@@ -27,7 +27,7 @@ import { DialogBox, Modal, ModalBackdrop } from "../../components/form-bits";
 import type { GenericRow } from "../../lib/api";
 import { changedFields } from "../../lib/changed-fields";
 import { FolderSubTabs, StackedCell } from "../../components/kit";
-import { EmptyState, Loading, useMenuDismiss } from "../../components/ui";
+import { EmptyState, Loading, StatusBadge, useMenuDismiss } from "../../components/ui";
 import { useToast } from "../../components/toast";
 import { exportCsv } from "../../lib/csv";
 import { money, titleCase } from "../../lib/format";
@@ -657,7 +657,7 @@ export function ChartOfAccountsPage() {
                         <span style={{ fontWeight: 600, color: "var(--ui-navy)", fontSize: 14 }}>
                           {acc.accountName}
                         </span>
-                        {acc.archived && <span className="badge">Archived</span>}
+                        {acc.archived && <StatusBadge status="Archived" />}
                       </div>
                     </td>
                     <td style={{ fontWeight: 500, color: "var(--ui-navy)" }}>

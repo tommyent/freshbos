@@ -29,44 +29,79 @@ export function PageHeader({
 }
 
 // ---------- Status badge ----------
+/**
+ * One color per status, on every page. Green: settled or working. Amber: partly done, or waiting for
+ * someone. Red: needs attention. Blue: money or work to use or collect. Gray: off, over or neutral.
+ */
 const STATUS_COLORS: Record<string, string> = {
   paid: "green",
-  reconciled: "green",
-  "in progress": "amber",
-  unmatched: "amber",
   "auto-paid": "green",
+  succeeded: "green",
+  applied: "green",
+  billed: "green",
+  reconciled: "green",
   accepted: "green",
   completed: "green",
   signed: "green",
-  "awaiting countersignature": "amber",
   active: "green",
   connected: "green",
-  "reconnect needed": "red",
-  "removed at the bank login": "amber",
-  overdue: "red",
-  declined: "red",
-  disputed: "red",
+  on: "green",
   sent: "amber",
   viewed: "amber",
   partial: "amber",
   "partially paid": "amber",
-  "deposit paid": "amber",
+  "partially applied": "amber",
+  "partially billed": "amber",
   "partially refunded": "amber",
+  "deposit paid": "amber",
   unpaid: "amber",
+  unbilled: "amber",
   pending: "amber",
-  draft: "gray",
-  inactive: "gray",
-  "non-billable": "gray",
+  invited: "amber",
+  paused: "amber",
+  unmatched: "amber",
+  "in progress": "amber",
+  "awaiting countersignature": "amber",
+  "removed at the bank login": "amber",
+  overdue: "red",
+  declined: "red",
+  disputed: "red",
+  error: "red",
+  "reconnect needed": "red",
+  available: "blue",
   outstanding: "blue",
   invoiced: "blue",
   billable: "blue",
+  primary: "blue",
+  draft: "gray",
+  "not sent": "gray",
+  inactive: "gray",
+  "non-billable": "gray",
+  personal: "gray",
+  secondary: "gray",
+  refunded: "gray",
+  voided: "gray",
+  expired: "gray",
+  stopped: "gray",
+  archived: "gray",
+  disconnected: "gray",
+  manual: "gray",
+  off: "gray",
+  unknown: "gray",
 };
+
+/** The color of a status, or undefined for one that has none yet (shown gray). */
+export const statusColor = (status: string): string | undefined =>
+  STATUS_COLORS[status.toLowerCase()];
 
 export function StatusBadge({ status }: { status: string | null | undefined }) {
   if (!status) return <span className="faint">—</span>;
-  const key = status.toLowerCase();
-  const color = STATUS_COLORS[key] ?? "gray";
-  return <span className={`badge ${color}`}>{status}</span>;
+  return (
+    <span className={`badge ${statusColor(status) ?? "gray"}`}>
+      {/* Bills and imported records store theirs in lower case. */}
+      {status.charAt(0).toUpperCase() + status.slice(1)}
+    </span>
+  );
 }
 
 // ---------- Empty state ----------

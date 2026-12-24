@@ -2646,6 +2646,7 @@ table.ui-table tbody tr:focus-within .ui-row-hover-pill,
   white-space: nowrap;
   min-width: 58px;
   text-align: center;
+  background: var(--gray-soft);
 }
 .badge::before {
   display: none;

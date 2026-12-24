@@ -22,7 +22,7 @@ import {
 import { apiGet, apiSend, errorMessage } from "../lib/api";
 import { changedFields } from "../lib/changed-fields";
 import { WEBHOOKS_GUIDE_URL } from "../lib/docs-links";
-import { Loading } from "../components/ui";
+import { Loading, StatusBadge } from "../components/ui";
 import { useToast } from "../components/toast";
 import { useSession } from "../lib/session";
 import { SettingsPageFrame } from "./settings/settings-nav";
@@ -505,7 +505,7 @@ function WebhookCard({ webhook, onSecret }: { webhook: Webhook; onSecret: (s: st
         <div style={{ display: "grid", gap: 2, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <code style={{ wordBreak: "break-all", fontSize: 13 }}>{webhook.url}</code>
-            <span className="badge">{webhook.active ? "On" : "Off"}</span>
+            <StatusBadge status={webhook.active ? "On" : "Off"} />
           </div>
           {webhook.description ? <div style={{ fontSize: 13.5 }}>{webhook.description}</div> : null}
           <div className="muted" style={{ fontSize: 12 }}>

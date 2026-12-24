@@ -60,6 +60,15 @@ export function billDaysOverdue(
   return daysOverdue({ dueDate: b.dueDate, createDate: b.issueDate }, asOf);
 }
 
+/** The status the list shows: a bill still owed past its due date is overdue, as an invoice is. */
+export function billListStatus(b: BillLike, today: string): string {
+  const dueDate = String(b.dueDate || rawOf(b).due_date || "");
+  return billListOutstandingMills(b) > 0 &&
+    billDaysOverdue({ dueDate, issueDate: b.issueDate }, today) > 0
+    ? "Overdue"
+    : String(b.status ?? "unpaid");
+}
+
 /** Open bills summed per currency, in thousandths: what is outstanding, and what of it is overdue. */
 export function billListTotals(
   bills: BillLike[],

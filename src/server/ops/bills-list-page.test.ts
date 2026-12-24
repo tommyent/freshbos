@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { eq } from "drizzle-orm";
 import { billPayments, bills } from "../../db/schema";
-import { filterBillList } from "../../shared/bill-list";
+import { billListStatus, filterBillList } from "../../shared/bill-list";
 import { businessToday, loadReportBusinessInfo } from "../repositories/business-info";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 
@@ -302,5 +302,17 @@ describe("Bills list on the server", () => {
         defaultCurrency: "USD",
       }).map((r) => r.sourceId),
     ).toEqual(["ts-1"]);
+  });
+
+  it("shows a bill still owed past its due date as overdue", () => {
+    const today = "2026-12-20";
+    const bill = { amount: "50.00", dueDate: "2026-12-19" };
+    expect(billListStatus({ ...bill, status: "unpaid" }, today)).toBe("Overdue");
+    expect(billListStatus({ ...bill, status: "partial", paidAmount: "10.00" }, today)).toBe(
+      "Overdue",
+    );
+    expect(billListStatus({ ...bill, status: "unpaid", dueDate: today }, today)).toBe("unpaid");
+    for (const status of ["paid", "draft"])
+      expect(billListStatus({ ...bill, status }, today)).toBe(status);
   });
 });
