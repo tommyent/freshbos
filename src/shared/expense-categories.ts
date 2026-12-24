@@ -22,7 +22,6 @@ export type ExpenseCategoryIconKey =
   | "home"
   | "wrench"
   | "plane"
-  | "pizza"
   | "phone"
   | "receipt"
   | "tag";
@@ -156,7 +155,7 @@ export const FRESHBOOKS_EXPENSE_CATEGORIES: readonly StarterMainCategory[] = [
   {
     category: "Uncategorized Expenses",
     isCogs: false,
-    icon: "pizza",
+    icon: "receipt",
     color: "#F7627C",
     subcategories: [],
   },
@@ -275,7 +274,7 @@ export function expenseCategoryVisual(
 ): ExpenseCategoryVisual {
   const name = (categoryName ?? "").trim();
   if (!name || isUncategorizedName(name)) {
-    return { icon: "pizza", color: "#F7627C" };
+    return { icon: "receipt", color: "#F7627C" };
   }
   const key = normalizeExpenseCategoryKey(name);
   if (opts?.isCogs) {

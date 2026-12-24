@@ -73,7 +73,7 @@ describe("expenseCategoryVisual", () => {
       color: "#4E7CD5",
     });
     expect(expenseCategoryVisual("Uncategorised")).toEqual({
-      icon: "pizza",
+      icon: "receipt",
       color: "#F7627C",
     });
     expect(expenseCategoryVisual("Cost of Goods Sold (COGS)")).toEqual({
