@@ -888,13 +888,14 @@ export function TimeTrackingPage() {
   const timerFromEntry = (e: GenericRow, resume: boolean) => {
     setPlayMenuFor(null);
     const projectId = entryProjectId(e);
+    const serviceId = entryServiceId(e);
     const preset = {
       // The project's client now, if it moved since this time was logged (#682).
       clientSourceId: (projectId && projectClientId(projectId)) || entryClientId(e),
       projectSourceId: projectId,
-      serviceSourceId: entryServiceId(e),
+      serviceSourceId: serviceId,
       note: entryNote(e),
-      billable: entryIsBillable(e),
+      billable: entryIsBillable(e) && (resume || serviceIsBillable(servicesQuery.data, serviceId)),
     };
     openFloatingTimer(
       true,
