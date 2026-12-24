@@ -17,7 +17,6 @@ import { EMPTY_BUSINESS_PROFILE, todayISO } from "../../shared/business";
 import { countryDisplayName } from "../../shared/countries";
 import { addressLines, clientAddress, documentAddress } from "../../shared/address";
 import {
-  documentBrandFrom,
   documentFontStack,
   BANNER_RATIO,
   inkOnAccent,
@@ -26,7 +25,7 @@ import {
 import type { DocumentFont, DocumentTemplate } from "../../shared/document-style";
 import { uniqueTaxesByName } from "../repositories/account-mapping";
 import { taxLabel, taxRegistrationNumbers } from "../../shared/document-style";
-import { getBusinessProfile, readSettings } from "../settings-store";
+import { getBusinessProfile } from "../settings-store";
 import type { PdfImage } from "./pdf-image";
 import { richTextBlocks, sanitizeRichText } from "../../shared/rich-text";
 import {
@@ -248,8 +247,7 @@ function getSenderInfo(db: DatabaseClient) {
   R.dateFormat = profile.dateFormat;
   applyClientLanguage({ locale }, null);
   // Settings → Brand Appearance (template, accent, font, show logo) and Settings → Tax (show tax number).
-  const settings = readSettings(db) as Record<string, Record<string, unknown> | undefined>;
-  const brand = documentBrandFrom(settings);
+  const brand = profile.documentBrand;
   return {
     brand,
     companyName: bs?.companyName || "",
@@ -283,8 +281,8 @@ function getSenderInfo(db: DatabaseClient) {
     primaryColor: brand.accentColor,
     font: brand.font as DocumentFont,
     template: brand.template as DocumentTemplate,
-    logoFileSourceId: brand.showLogo ? bs?.logoFileSourceId || "" : "",
-    bannerFileSourceId: String(settings.business?.bannerFileSourceId ?? "").trim(),
+    logoUrl: brand.showLogo ? profile.logoUrl : "",
+    bannerUrl: profile.bannerUrl,
     /** The decoded logo and banner for the binary PDF (loadDocumentImages), when the caller loaded them. */
     logoImage: null as PdfImage | null,
     bannerImage: null as PdfImage | null,
@@ -311,7 +309,7 @@ function withDocumentAccent(sender: SenderInfo, rawJson: unknown): SenderInfo {
 function withImages(sender: SenderInfo, options: PdfOptions): SenderInfo {
   return {
     ...sender,
-    logoImage: (sender.logoFileSourceId && options.logo) || null,
+    logoImage: (sender.logoUrl && options.logo) || null,
     bannerImage: options.banner ?? null,
   };
 }
@@ -353,11 +351,6 @@ function fmtRate(amount: unknown, currency = R.currency): string {
   }
 }
 
-/** URL of the configured logo or banner (served by the files API), or "" when none is configured. */
-function imageUrl(fileSourceId: string): string {
-  return fileSourceId ? `/api/files/${encodeURIComponent(fileSourceId)}/content` : "";
-}
-
 /** An address's lines (src/shared/address.ts) as escaped `<div>`s. */
 function addressLinesHtml(lines: string[]): string {
   return lines.map((line) => `<div>${esc(line)}</div>`).join("");
@@ -371,7 +364,7 @@ function senderCityLine(sender: SenderInfo): string {
 function senderBlockHtml(sender: SenderInfo): string {
   if (sender.template === "band") {
     const div = (line: string) => (line ? `<div>${esc(line)}</div>` : "");
-    const banner = imageUrl(sender.bannerFileSourceId);
+    const banner = sender.bannerUrl;
     return `
     <div class="top-row" style="color: ${inkOnAccent(sender.primaryColor)}">
       <div class="band-name">
@@ -385,7 +378,7 @@ function senderBlockHtml(sender: SenderInfo): string {
     </div>
     ${banner ? `<img class="banner" src="${esc(banner)}" alt="" />` : ""}`;
   }
-  const logo = imageUrl(sender.logoFileSourceId);
+  const logo = sender.logoUrl;
   const street = [sender.street, sender.street2].filter(Boolean).join(", ");
   const cityLine = senderCityLine(sender);
   return `

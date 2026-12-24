@@ -8,6 +8,7 @@ import { parseJpeg, parsePng } from "./services/pdf-image";
 import { pdfDisplayText } from "./services/pdf-service";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "./test-utils";
 import { readablePdf } from "./pdf-test-text";
+import { requestedBusiness } from "./business-id";
 
 let t: ReturnType<typeof createTestApp> | undefined;
 afterEach(() => {
@@ -375,7 +376,12 @@ describe("Brand Appearance on documents", () => {
 
     await t!.request("PUT", "/api/settings/brand", { template: "band" });
     expect(await pdfText()).toContain("/Width 2 /Height 1");
-    expect(await htmlView()).toContain('<img class="banner" src="/api/files/banner-1/content"');
+    const src = /<img class="banner" src="([^"]+)"/.exec(await htmlView())![1];
+    // Another tab switched to a different business before the print window loaded its images.
+    const request = new Request(new URL(src, "https://books.example.com"), {
+      headers: { Cookie: "bosbooks_business=biz_abcdef0123" },
+    });
+    expect(requestedBusiness(request)).toBeNull();
     const { bannerUrl } = (await portal()).business;
     expect(bannerUrl).toBe("/api/public/logo?image=banner");
     const served = await t!.app.request(`https://books.example.com${bannerUrl}`);

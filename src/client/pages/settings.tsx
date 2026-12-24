@@ -1,5 +1,5 @@
 import { StripeSavedCardsLink } from "./settings/stripe-saved-cards";
-import { tabUrl } from "../lib/tab-business";
+import { fileContentUrl } from "./documents/receipt";
 import { EMAIL_PROVIDER_NAMES } from "../../shared/email-providers";
 import {
   DATE_FORMAT_CHOICES,
@@ -826,12 +826,8 @@ function useNormalizedSettings() {
           font: documentFontFrom(br.font) ?? documentFontFrom(br.themeFontName) ?? "sans",
           // The logo lives on the business (business.logoFileSourceId), which PDFs and the portal read.
           logoId: s(b.logoFileSourceId),
-          logoUrl: s(b.logoFileSourceId)
-            ? `/api/files/${encodeURIComponent(s(b.logoFileSourceId))}/content`
-            : "",
-          bannerUrl: s(b.bannerFileSourceId)
-            ? `/api/files/${encodeURIComponent(s(b.bannerFileSourceId))}/content`
-            : "",
+          logoUrl: s(b.logoFileSourceId) ? fileContentUrl(s(b.logoFileSourceId)) : "",
+          bannerUrl: s(b.bannerFileSourceId) ? fileContentUrl(s(b.bannerFileSourceId)) : "",
           showLogo: br.showLogo !== false,
         },
         emails: {
@@ -1742,7 +1738,7 @@ export function SettingsDetailPage() {
     const uploaded = (await res.json()) as { data?: { sourceId?: string } };
     const id = uploaded.data?.sourceId;
     if (!id) throw new Error("Upload response had no file id");
-    return { id, url: tabUrl(`/api/files/${encodeURIComponent(id)}/content`) };
+    return { id, url: fileContentUrl(id) };
   };
 
   const handleLogoFileChange = async (file: File) => {
