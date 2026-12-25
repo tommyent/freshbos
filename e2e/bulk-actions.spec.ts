@@ -169,15 +169,30 @@ test("services: add the ticked rows to all new projects", async ({ page }) => {
   await page.getByText("Hourly Project", { exact: true }).click();
   for (const name of names) await expect(page.getByLabel(name, { exact: true })).toBeChecked();
 
-  // The service's own form shows it, and turns it off for that service alone.
-  await page.goto("/items");
-  await page.getByRole("tab", { name: /^Services/ }).click();
+  // Prime Settings, then turn one service off from its own form.
+  await page.goto("/settings/time-tracking");
+  const first = page.getByLabel(names[0], { exact: true });
+  await expect(first).toBeChecked();
+  const openServices = async () => {
+    await page.getByRole("link", { name: "Items and Services" }).click();
+    await page.getByRole("tab", { name: /^Services/ }).click();
+  };
+  await openServices();
   await page.getByRole("cell", { name: names[0] }).click();
   const form = page.getByRole("dialog");
   await form.getByText("Automatically add this service to all new projects").click();
   await form.getByRole("button", { name: "Save Service" }).click();
   await expect(page.getByRole("row").filter({ hasText: names[0] })).not.toContainText("Always");
   await expect(page.getByRole("row").filter({ hasText: names[1] })).toContainText("Always");
+
+  // Both screens must see the other's save without a reload.
+  await page.goBack();
+  await expect(first).not.toBeChecked();
+  await first.check();
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByText("Time Tracking saved")).toBeVisible();
+  await openServices();
+  await expect(page.getByRole("row").filter({ hasText: names[0] })).toContainText("Always");
 });
 
 test("time: apply the ticked entries to the client's retainer", async ({ page }) => {

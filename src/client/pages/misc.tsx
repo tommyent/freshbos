@@ -226,7 +226,8 @@ export function ItemsPage() {
   /** New Project and Settings read the services every new project starts with from these. */
   const refreshProjectDefaults = () => {
     void qc.invalidateQueries({ queryKey: ["business-profile"] });
-    void qc.invalidateQueries({ queryKey: ["settings", "time-tracking"] });
+    // Settings initializes its form only once, so it must not open with a stale checklist.
+    qc.removeQueries({ queryKey: ["settings"], exact: true });
   };
   const deleteService = useDeleteResource("services");
 
