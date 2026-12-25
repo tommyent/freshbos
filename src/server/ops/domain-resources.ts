@@ -858,20 +858,39 @@ function assertClientBillable(db: DatabaseClient, body: Record<string, unknown>)
     });
 }
 
+/** What each resource calls itself in "Choose one of your clients for this …". */
+const CLIENT_CHECKED_NOUNS: Record<string, string> = {
+  projects: "project",
+  invoices: "invoice",
+  estimates: "estimate",
+  creditNotes: "credit",
+};
+
 /**
- * A project's client must be a client of the business: a made-up id would leave the project on no
- * real client. Checked when the client is set or changed; a project already on a client keeps it.
+ * A project's, invoice's, estimate's or credit's client must be a client of the business: a made-up
+ * id would leave the record on no real client (#1397). Checked when the client is set or changed;
+ * a record already on a client keeps it.
  */
-function assertProjectClientExists(
+function assertClientExists(
   db: DatabaseClient,
+  resource: string,
   body: Record<string, unknown>,
   existing?: Record<string, unknown>,
 ): void {
+  const noun = CLIENT_CHECKED_NOUNS[resource];
+  if (!noun) return;
   // A new internal project has no client, whatever else the body says.
-  if (!existing && body.internal === true) return;
+  if (resource === "projects" && !existing && body.internal === true) return;
   const current = existing ? stringOrNull(existing.clientSourceId) : null;
-  for (const key of PROJECT_CLIENT_KEYS) {
-    const value = body[key];
+  let ids: unknown[];
+  if (resource === "projects") {
+    ids = PROJECT_CLIENT_KEYS.map((key) => body[key]);
+  } else {
+    // The client the document is saved on, read the way the repository reads it.
+    const flat = unwrapBody(body, resource);
+    ids = [flat.clientSourceId ?? flat.customerid ?? flat.clientid];
+  }
+  for (const value of ids) {
     if (value === undefined || value === null) continue;
     const clientSourceId = String(value).trim();
     if (!clientSourceId || clientSourceId === current) continue;
@@ -880,7 +899,7 @@ function assertProjectClientExists(
       .from(clients)
       .where(eq(clients.sourceId, clientSourceId))
       .get();
-    if (!row) throw new OpError(400, "Choose one of your clients for this project");
+    if (!row) throw new OpError(400, `Choose one of your clients for this ${noun}`);
   }
 }
 
@@ -1113,10 +1132,8 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
   }
   if (resource === "clients") assertClientEmail(body);
   if (resource === "billVendors" || resource === "clientContacts") assertChangedEmail(body);
-  if (resource === "projects") {
-    assertProjectClientExists(ctx.db, body);
-    checkProjectManager(ctx, body);
-  }
+  assertClientExists(ctx.db, resource, body);
+  if (resource === "projects") checkProjectManager(ctx, body);
   // A new project's services: the ones sent, else Settings → Time Tracking's defaults.
   const projectServiceList =
     resource === "projects"
@@ -1260,10 +1277,8 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
   if (resource === "expenses") assertReceiptAllowed(ctx, body);
   if (resource === "expenseCategories")
     assertExpenseCategoryPostingAllowed(ctx, body, existing as Record<string, unknown>);
-  if (resource === "projects") {
-    assertProjectClientExists(db, body, existing as Record<string, unknown>);
-    checkProjectManager(ctx, body, existing as Record<string, unknown>);
-  }
+  assertClientExists(db, resource, body, existing as Record<string, unknown>);
+  if (resource === "projects") checkProjectManager(ctx, body, existing as Record<string, unknown>);
   const projectServiceList = resource === "projects" ? takeProjectServiceIds(ctx, body) : null;
   if (setsDeleted(body)) {
     requirePermission(ctx, "DELETE", `/api/resources/${resource}/${encodeURIComponent(sourceId)}`);
