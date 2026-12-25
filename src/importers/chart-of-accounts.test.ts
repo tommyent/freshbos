@@ -1,6 +1,10 @@
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { migrateDatabase } from "../db/migrations";
+import { createDatabase } from "../db/node-sqlite";
+import { createAccountMapper, loadTaxRules } from "../server/repositories/account-mapping";
+import { syncPeriodCloses } from "../server/repositories/period-closes";
+import { writeSettingsSection } from "../server/settings-store";
 import type { ImportContext } from "./context";
 import { importDomainRecord } from "./index";
 
@@ -93,6 +97,74 @@ describe("importing the chart of accounts over a fresh install", () => {
       .prepare("SELECT lines_json FROM manual_journal_entries WHERE source_id = 'manual-1'")
       .get() as { lines_json: string };
     expect(JSON.parse(manual.lines_json)[0].accountSourceId).toBe("501");
+  });
+
+  it("keeps live and locked mappings when an import replaces starter accounts", () => {
+    const app = createDatabase(":memory:", { migrate: true });
+    sqlite = app.sqlite;
+    const ctx = makeContext(sqlite);
+    seedDefault(sqlite, "4000", "Sales", "income");
+    seedDefault(sqlite, "4900", "Other Income", "income");
+    seedDefault(sqlite, "5000", "Cost of Goods Sold", "expense");
+    seedDefault(sqlite, "2000", "Accounts Payable", "liability");
+    const line = { accountSourceId: "default-4900", description: "default-4900" };
+    sqlite.exec(`
+      INSERT INTO items (source_id, account_source_id, raw_json) VALUES ('i', 'default-4900', '{}');
+      INSERT INTO services (source_id, account_source_id, raw_json) VALUES ('s', 'default-4900', '{}');
+      INSERT INTO expense_categories (source_id, account_source_id, raw_json) VALUES ('c', 'default-5000', '{}');
+      INSERT INTO taxes (source_id, name, account_source_id, raw_json) VALUES ('t', 'VAT', 'default-2000', '{}');
+      INSERT INTO bank_connections (source_id, account_source_id, raw_json) VALUES ('b', 'default-2000', '{}');
+      INSERT INTO journal_entry_sub_accounts (source_id, parent_account_source_id, raw_json)
+        VALUES ('sub1', 'default-4900', '{}');
+    `);
+    sqlite
+      .prepare("INSERT INTO invoices (source_id, raw_json) VALUES ('inv', ?)")
+      .run(JSON.stringify({ lines: [line] }));
+    sqlite
+      .prepare(
+        "INSERT INTO invoice_lines (invoice_source_id, account_source_id, raw_json) VALUES ('inv', 'default-4900', ?)",
+      )
+      .run(JSON.stringify(line));
+    sqlite
+      .prepare(
+        "INSERT INTO recurring_profiles (source_id, lines_json, raw_json) VALUES ('r', ?, '{}')",
+      )
+      .run(JSON.stringify([line]));
+    writeSettingsSection(app.db, "accounting", { financialLockDate: "2026-03-31" });
+    syncPeriodCloses(app.db);
+    for (const [number, type] of [
+      ["4900", "income"],
+      ["5000", "expense"],
+      ["2000", "liability"],
+    ]) {
+      importDomainRecord(ctx, "journalEntryAccounts", {
+        accountid: number,
+        account_number: number,
+        account_type: type,
+        account_name: "Imported " + number,
+      });
+    }
+
+    for (const table of ["items", "services", "invoice_lines"]) {
+      expect
+        .soft(sqlite.prepare(`SELECT account_source_id FROM ${table}`).get())
+        .toEqual({ account_source_id: "4900" });
+    }
+    const mapped = { ...line, accountSourceId: "4900" };
+    expect
+      .soft(sqlite.prepare("SELECT raw_json FROM invoices").get())
+      .toEqual({ raw_json: JSON.stringify({ lines: [mapped] }) });
+    expect
+      .soft(sqlite.prepare("SELECT lines_json FROM recurring_profiles").get())
+      .toEqual({ lines_json: JSON.stringify([mapped]) });
+    const mapper = createAccountMapper(app.db, loadTaxRules(app.db, false));
+    for (const date of ["2026-03-01", "2026-04-01"]) {
+      expect.soft(mapper.income("4900", date).accountSourceId).toBe("4900");
+      expect.soft(mapper.income("sub:sub1", date).accountSourceId).toBe("4900");
+      expect.soft(mapper.category("c", date)?.accountSourceId).toBe("5000");
+      expect.soft(mapper.tax("VAT", date).accountSourceId).toBe("2000");
+      expect.soft(mapper.bank("b", date)?.accountSourceId).toBe("2000");
+    }
   });
 
   it("re-importing is idempotent", () => {

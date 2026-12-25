@@ -20,6 +20,7 @@ import { NOT_INVITED_KEY } from "../shared/roles";
 import { spreadDiscountMinor, taxesRoundedOnce } from "../shared/document-math";
 import { IMPORT_ADJUSTMENT_KEY, isDiscountableLine } from "../shared/late-payments";
 import { recordRecurringHistory } from "../server/recurring/mrr-history";
+import type { PostingSettings } from "../server/repositories/account-mapping";
 import {
   moneyDecimals,
   formatMinor,
@@ -2246,7 +2247,7 @@ function importJournalEntryAccount(ctx: ImportContext, raw: JsonRecord) {
  * A fresh install seeds a default chart of accounts (source id `default-<number>`,
  * custom = false). When FreshBooks brings in the same account, fold the seeded row
  * into the imported one instead of keeping a duplicate: every reference to the
- * seeded account (ledger lines, sub-accounts, manual journal entry lines) is moved
+ * seeded account (including the ones in locked periods) is moved
  * to the imported account, then the seeded row is removed. Matches on account
  * number first, then on name (case-insensitive).
  */
@@ -2274,19 +2275,62 @@ function mergeSeededDefaultAccount(
 
   const from = seeded.sourceId;
   const merge = ctx.sqlite.transaction(() => {
-    ctx.sqlite
-      .prepare("UPDATE journal_entry_details SET account_source_id = ? WHERE account_source_id = ?")
-      .run(importedSourceId, from);
+    for (const table of [
+      "journal_entry_details",
+      "items",
+      "services",
+      "invoice_lines",
+      "expense_categories",
+      "taxes",
+      "bank_connections",
+    ]) {
+      ctx.sqlite
+        .prepare(`UPDATE ${table} SET account_source_id = ? WHERE account_source_id = ?`)
+        .run(importedSourceId, from);
+    }
     ctx.sqlite
       .prepare(
         "UPDATE journal_entry_sub_accounts SET parent_account_source_id = ? WHERE parent_account_source_id = ?",
       )
       .run(importedSourceId, from);
-    ctx.sqlite
-      .prepare(
-        "UPDATE manual_journal_entries SET lines_json = REPLACE(lines_json, ?, ?) WHERE lines_json LIKE ?",
-      )
-      .run(JSON.stringify(from), JSON.stringify(importedSourceId), `%${JSON.stringify(from)}%`);
+    // Editors, copies and recurring invoices also read the saved lines. Match the field, not a description.
+    const field = (id: string) => `"accountSourceId":${JSON.stringify(id)}`;
+    for (const [table, column] of [
+      ["manual_journal_entries", "lines_json"],
+      ["recurring_profiles", "lines_json"],
+      ["recurring_profiles", "raw_json"],
+      ["invoices", "raw_json"],
+      ["invoice_lines", "raw_json"],
+      ["estimates", "raw_json"],
+      ["estimate_lines", "raw_json"],
+    ]) {
+      ctx.sqlite
+        .prepare(
+          `UPDATE ${table} SET ${column} = REPLACE(${column}, ?, ?) WHERE instr(${column}, ?)`,
+        )
+        .run(field(from), field(importedSourceId), field(from));
+    }
+    // Keep the frozen chart's order, types and labels. Only its account identifiers changed.
+    const closes = ctx.sqlite
+      .prepare("SELECT id, settings_json FROM period_closes WHERE instr(settings_json, ?)")
+      .all(from) as Array<{ id: number; settings_json: string }>;
+    for (const row of closes) {
+      const settings = JSON.parse(row.settings_json) as PostingSettings;
+      for (const a of settings.chart) {
+        if (a.sourceId === from) a.sourceId = importedSourceId;
+        if (a.parentSourceId === from) a.parentSourceId = importedSourceId;
+      }
+      for (const m of [
+        ...settings.categories,
+        ...settings.taxes,
+        ...(settings.bankAccounts ?? []),
+      ]) {
+        if (m.accountSourceId === from) m.accountSourceId = importedSourceId;
+      }
+      ctx.sqlite
+        .prepare("UPDATE period_closes SET settings_json = ? WHERE id = ?")
+        .run(JSON.stringify(settings), row.id);
+    }
     ctx.sqlite.prepare("DELETE FROM journal_entry_accounts WHERE source_id = ?").run(from);
   });
   merge();
