@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { apiIn, createBusiness } from "./business-helpers";
 import { api, create, createClient, expect, test, today, uniq } from "./helpers";
 
 // Bulk actions FreshBooks has on its lists (#1391).
@@ -141,9 +142,12 @@ test("services: change billable for the ticked rows, and new time follows it", a
 });
 
 test("services: add the ticked rows to all new projects", async ({ page }) => {
+  // Keep the new-project defaults out of the business shared by the other specs.
+  const business = await createBusiness(page, uniq("Studio"));
   const names = [uniq("Strategy"), uniq("Support")];
-  for (const name of names) await create(page, "services", { name });
-  await page.goto("/items");
+  for (const name of names)
+    await apiIn(page, business, "POST", "/api/resources/services", { name });
+  await page.goto(`/items?business=${business}`);
   await page.getByRole("tab", { name: /^Services/ }).click();
   const change = async (toast: string) => {
     await tick(page, names);
