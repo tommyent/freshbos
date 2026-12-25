@@ -529,6 +529,8 @@ describe("every list and report", () => {
   };
 
   beforeAll(async () => {
+    // `today` is read once: past midnight in the business's timezone, the lists would be a day on.
+    vi.useFakeTimers({ toFake: ["Date"] });
     books = createTestApp();
     await books.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER });
     today = businessToday(loadReportBusinessInfo(books.db));
@@ -580,7 +582,10 @@ describe("every list and report", () => {
           .run();
     }
   }, 60_000);
-  afterAll(() => books.close());
+  afterAll(() => {
+    vi.useRealTimers();
+    books.close();
+  });
 
   it.each(CURRENCIES)("agrees on what clients owe in %s", async (currency) => {
     const { kpis } = await get(`clients/list?kpiCurrency=${currency}`);
