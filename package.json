@@ -1,6 +1,6 @@
 {
   "name": "bosbooks",
-  "version": "0.8.30",
+  "version": "0.8.31",
   "private": true,
   "description": "Open-source, self-hosted invoicing and accounting for small businesses. Import from FreshBooks.",
   "keywords": [],
