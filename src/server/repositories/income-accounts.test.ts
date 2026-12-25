@@ -227,6 +227,18 @@ describe("income accounts", () => {
     ).toThrow(/not an income account/);
   });
 
+  it("protects accounts used by imported items and services with no visibility flag", () => {
+    const { db, training } = books(false);
+    for (const table of [schema.items, schema.services]) {
+      db.update(table).set({ visibilityState: null, accountSourceId: training }).run();
+    }
+    expect(accountUsage(db, training).mappedBy).toEqual([
+      'item "Widget"',
+      'item "Workshop"',
+      'service "Strategy"',
+    ]);
+  });
+
   it("only takes an income account, and protects one that is used", () => {
     const { db, make, training, rent, workshop } = books(true);
     expect(() => make("items", { name: "Desk", accountSourceId: rent })).toThrow(/income account/);

@@ -8,7 +8,7 @@
  * recorded for a locked period), or being the default account for a posting role (src/server/repositories/account-mapping.ts).
  * Its sub-accounts count too.
  */
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import {
   bankConnections,
@@ -84,7 +84,7 @@ export function accountUsage(
       db
         .select({ sourceId: table.sourceId, name: table.name })
         .from(table)
-        .where(and(eq(table.accountSourceId, mappingKey), ne(table.visibilityState, 1)))
+        .where(and(eq(table.accountSourceId, mappingKey), sql`${table.visibilityState} IS NOT 1`))
         .all()
         .map((r) => `${table === items ? "item" : "service"} "${r.name ?? r.sourceId}"`),
     ),
