@@ -10525,6 +10525,19 @@ function updateTypedResourceImpl(
   let body = linesJsonAlias(resource, unwrapBody(normalizedBody, resource));
   assertRecordUpdatable(db, resource, sourceId, existing, body);
   if (requestedVis === 2) assertDocumentNotDeleted(db, resource, sourceId, "archive");
+  // A bulk account change must leave missing imported fields (especially billable) untouched.
+  if (
+    (resource === "items" || resource === "services") &&
+    Object.keys(body).length === 1 &&
+    (body.accountSourceId !== undefined || body.account_source_id !== undefined)
+  ) {
+    const table = resource === "items" ? items : services;
+    db.update(table)
+      .set({ accountSourceId: mappedAccountFromBody(db, body, "income") })
+      .where(eq(table.sourceId, sourceId))
+      .run();
+    return getResource(db, resource, sourceId);
+  }
   const nowFb = fbTimestamp();
   const nowIso = new Date().toISOString();
   const prevRaw = isRecord(existing.rawJson) ? existing.rawJson : {};

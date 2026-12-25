@@ -259,6 +259,23 @@ describe("income accounts", () => {
     ).toThrow(/not an income account/);
   });
 
+  it("changes only the account on catalog rows with missing imported fields", () => {
+    const { db, training, workshop, strategy } = books(false);
+    db.update(schema.services)
+      .set({ billable: null, rawJson: { name: "Strategy" } })
+      .run();
+    db.update(schema.items).set({ tax1SourceId: null, unitCostCurrencyCode: null }).run();
+    const service = db.select().from(schema.services).get()!;
+    const item = () =>
+      db.select().from(schema.items).where(eq(schema.items.sourceId, workshop.sourceId)).get()!;
+    const before = item();
+    const change = { accountSourceId: training };
+    updateTypedResource(db, "services", strategy.sourceId, change);
+    updateTypedResource(db, "items", workshop.sourceId, change);
+    expect.soft(db.select().from(schema.services).get()).toEqual({ ...service, ...change });
+    expect.soft(item()).toEqual({ ...before, ...change });
+  });
+
   it("protects accounts used by imported items and services with no visibility flag", () => {
     const { db, training } = books(false);
     for (const table of [schema.items, schema.services]) {
