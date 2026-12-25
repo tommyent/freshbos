@@ -93,6 +93,45 @@ afterAll(() => {
   t?.close();
 });
 
+describe("income accounts of items and services", () => {
+  it("need the chart of accounts to change, and nothing else about the item does", async () => {
+    // Opening the chart of accounts makes the starter accounts, which the tests below use.
+    await as("owner").request("GET", "/api/resources/journalEntryAccounts");
+    const account = (
+      await as("owner").request("POST", "/api/resources/journalEntryAccounts", {
+        accountName: "Training",
+        accountNumber: "4150",
+        accountType: "income",
+      })
+    ).json.data.sourceId as string;
+    const item = (
+      await as("owner").request("POST", "/api/resources/items", {
+        name: "Workshop",
+        rate: "50",
+        accountSourceId: account,
+      })
+    ).json.data;
+    expect(item.accountSourceId).toBe(account);
+    const put = (who: string, body: Record<string, unknown>) =>
+      as(who).request("PUT", `/api/resources/items/${item.sourceId}`, body);
+    expect((await put("mo", { accountSourceId: null })).status).toBe(403);
+    expect((await put("mo", { account_source_id: "" })).status).toBe(403);
+    // Sent back unchanged with another edit, as a form that saves the whole item does.
+    expect((await put("mo", { description: "Half a day", accountSourceId: account })).status).toBe(
+      200,
+    );
+    expect(
+      (
+        await as("mo").request("POST", "/api/resources/services", {
+          name: "Coaching",
+          accountSourceId: account,
+        })
+      ).status,
+    ).toBe(403);
+    expect((await put("owner", { accountSourceId: null })).json.data.accountSourceId).toBeNull();
+  });
+});
+
 describe("service and task rates", () => {
   const rateOf = () =>
     t.db

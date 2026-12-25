@@ -47,6 +47,9 @@ describe("copyLine", () => {
       copyLine({ name: "Widget", qty: "2", unit_cost: { amount: "100.00" }, itemid: "7" }),
     ).toEqual({ name: "Widget", description: undefined, qty: 2, unitCost: 100, itemSourceId: "7" });
     expect(copyLine({ name: "Custom", qty: 1, unitCost: 5 })).not.toHaveProperty("itemSourceId");
+    expect(copyLine({ name: "Custom", qty: 1, accountSourceId: "12" })).toMatchObject({
+      accountSourceId: "12",
+    });
   });
 });
 

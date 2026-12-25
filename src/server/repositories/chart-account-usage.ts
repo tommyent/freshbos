@@ -3,27 +3,31 @@
  * moves postings that are already in the books.
  *
  * Postings reach an account in three ways: journal lines stored against it (manual journal entries
- * and imports), an expense category's, a tax's or a bank account's mapping (today's, or the one
+ * and imports) or the account an invoice line was added with, an expense category's, a tax's, a bank
+ * account's, an item's or a service's mapping (today's, or the one
  * recorded for a locked period), or being the default account for a posting role (src/server/repositories/account-mapping.ts).
  * Its sub-accounts count too.
  */
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import {
   bankConnections,
   expenseCategories,
+  invoiceLines,
+  items,
   journalEntryDetails,
   journalEntrySubAccounts,
   periodCloses,
+  services,
   taxes,
 } from "../../db/schema";
 import { accountRoleSummary, SUB_ACCOUNT_PREFIX } from "./account-mapping";
 import type { PostingSettings } from "./account-mapping";
 
 export type AccountUsage = {
-  /** Journal lines stored against it. */
+  /** Journal lines stored against it, and invoice lines whose income posts to it. */
   journalLines: number;
-  /** Expense categories, taxes and bank accounts mapped to it, by name. */
+  /** Expense categories, taxes, bank accounts, items and services mapped to it, by name. */
   mappedBy: string[];
   /** Mapped to it in a locked period. */
   lockedMappings: number;
@@ -52,6 +56,11 @@ export function accountUsage(
     )
     .all().length;
   const mappingKey = isSub ? `${SUB_ACCOUNT_PREFIX}${sourceId}` : sourceId;
+  const incomeLines = db
+    .select({ id: invoiceLines.id })
+    .from(invoiceLines)
+    .where(eq(invoiceLines.accountSourceId, mappingKey))
+    .all().length;
   const mappedBy = [
     ...db
       .select()
@@ -71,6 +80,14 @@ export function accountUsage(
       .where(eq(bankConnections.accountSourceId, mappingKey))
       .all()
       .map((c) => `bank account "${c.accountName ?? c.institutionName ?? c.sourceId}"`),
+    ...[items, services].flatMap((table) =>
+      db
+        .select({ sourceId: table.sourceId, name: table.name })
+        .from(table)
+        .where(and(eq(table.accountSourceId, mappingKey), ne(table.visibilityState, 1)))
+        .all()
+        .map((r) => `${table === items ? "item" : "service"} "${r.name ?? r.sourceId}"`),
+    ),
   ];
   let lockedMappings = 0;
   for (const row of db.select().from(periodCloses).all()) {
@@ -93,7 +110,13 @@ export function accountUsage(
         .from(journalEntrySubAccounts)
         .where(eq(journalEntrySubAccounts.parentAccountSourceId, sourceId))
         .all().length;
-  return { journalLines, mappedBy, lockedMappings, defaultFor, subAccounts };
+  return {
+    journalLines: journalLines + incomeLines,
+    mappedBy,
+    lockedMappings,
+    defaultFor,
+    subAccounts,
+  };
 }
 
 /** Why an account can't be archived (it would stop being choosable while postings still go to it), or null. */

@@ -266,6 +266,7 @@ export function apiLineFromPaper(
     expenseSourceId?: string;
     projectSourceId?: string;
     itemSourceId?: string;
+    accountSourceId?: string | null;
   },
 ): Record<string, unknown> {
   const qty = Number(l.qty) || 0;
@@ -286,6 +287,7 @@ export function apiLineFromPaper(
     expenseSourceId: l.expenseSourceId ?? null,
     ...(l.projectSourceId ? { projectSourceId: l.projectSourceId } : {}),
     ...(l.itemSourceId ? { itemSourceId: l.itemSourceId } : {}),
+    ...(l.accountSourceId !== undefined ? { accountSourceId: l.accountSourceId } : {}),
     ...(l.lateFee ? { lateFee: true } : {}),
     ...(l.importAdjustment ? { importAdjustment: true } : {}),
   };

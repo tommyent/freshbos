@@ -340,6 +340,8 @@ export const invoiceLines = sqliteTable(
     taskSourceId: text("task_source_id"),
     updatedAt: text("updated_at"),
     rawJson: text("raw_json", { mode: "json" }).notNull(),
+    /** Income account this line posts to, taken from its item or service when the line was added; null is Sales. */
+    accountSourceId: text("account_source_id"),
   },
   (table) => ({
     invoiceIdx: index("invoice_lines_invoice_idx").on(table.invoiceSourceId),
@@ -699,6 +701,8 @@ export const items = sqliteTable("items", {
   updatedAt: text("updated_at"),
   visibilityState: integer("visibility_state"),
   rawJson: text("raw_json", { mode: "json" }).notNull(),
+  /** Income account its new invoice lines post to; null uses the default Sales account. */
+  accountSourceId: text("account_source_id"),
 });
 
 export const taxes = sqliteTable("taxes", {
@@ -807,6 +811,8 @@ export const services = sqliteTable("services", {
   billable: integer("billable", { mode: "boolean" }),
   visibilityState: integer("visibility_state"),
   rawJson: text("raw_json", { mode: "json" }).notNull(),
+  /** Income account its new invoice lines post to; null uses the default Sales account. */
+  accountSourceId: text("account_source_id"),
 });
 
 export const serviceRates = sqliteTable(

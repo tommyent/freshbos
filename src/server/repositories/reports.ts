@@ -1007,6 +1007,8 @@ type EnrichedInvoiceLine = {
   sourceId: string;
   itemSourceId: string | null;
   expenseSourceId: string | null;
+  /** The income account the line posts to; null is Sales. */
+  accountSourceId: string | null;
   name: string;
   description: string;
   quantity: number;
@@ -1103,6 +1105,7 @@ function loadEnrichedInvoicesAndLinesUncached(
       sourceId: invoiceLines.sourceId,
       itemSourceId: invoiceLines.itemSourceId,
       expenseSourceId: invoiceLines.expenseSourceId,
+      accountSourceId: invoiceLines.accountSourceId,
       rawExpenseId: sql<unknown>`case when json_valid(${invoiceLines.rawJson}) then coalesce(json_extract(${invoiceLines.rawJson}, '$.expenseSourceId'), json_extract(${invoiceLines.rawJson}, '$.expense_id'), json_extract(${invoiceLines.rawJson}, '$.expenseid')) end`,
       name: invoiceLines.name,
       description: invoiceLines.description,
@@ -1148,6 +1151,7 @@ function loadEnrichedInvoicesAndLinesUncached(
       sourceId: l.sourceId ?? String(l.id),
       itemSourceId: l.itemSourceId ?? null,
       expenseSourceId: normalizeExpenseId(l.expenseSourceId) ?? normalizeExpenseId(l.rawExpenseId),
+      accountSourceId: l.accountSourceId || null,
       name: l.name ?? "",
       description: l.description ?? "",
       quantity: n(l.quantity),
@@ -2474,40 +2478,83 @@ function buildReport(
           addMoney(billedExpByInvoice.get(l.invoiceSourceId) ?? 0, l.discountedAmount),
         );
       }
+      // Income of the lines that have an account of their own, by account name, split off the same way.
+      const accountsByInvoice = new Map<string, Map<string, number>>();
+      const accountLines = getInvoiceData().lines.filter(
+        (l) => l.accountSourceId && !l.expenseSourceId && l.discountedAmount !== 0,
+      );
+      if (accountLines.length > 0) {
+        const dateOf = new Map(getInvoiceData().invoices.map((i) => [i.sourceId, i.createDate]));
+        const salesAccount = accountFor.role("revenue");
+        for (const l of accountLines) {
+          const account = accountFor.income(l.accountSourceId, dateOf.get(l.invoiceSourceId));
+          if (
+            !account.subAccountSourceId &&
+            account.accountSourceId === salesAccount.accountSourceId
+          )
+            continue;
+          const name = account.subAccountName || account.accountName;
+          const byAccount = accountsByInvoice.get(l.invoiceSourceId) ?? new Map<string, number>();
+          byAccount.set(name, addMoney(byAccount.get(name) ?? 0, l.discountedAmount));
+          accountsByInvoice.set(l.invoiceSourceId, byAccount);
+        }
+      }
+      const accountIncome = new Map<string, { monthly: number[]; total: number }>();
+      const addAccountIncome = (accounts: Array<[string, number]>, idx: number) => {
+        for (const [name, amount] of accounts) {
+          const g = accountIncome.get(name) ?? { monthly: makeSeries(), total: 0 };
+          g.total = addMoney(g.total, amount);
+          if (idx >= 0) g.monthly[idx] = addMoney(g.monthly[idx], amount);
+          accountIncome.set(name, g);
+        }
+      };
 
       let totalSales = 0;
       let totalBilledExpenses = 0;
       if (isCash) {
         const invById =
-          billedExpByInvoice.size > 0
+          billedExpByInvoice.size > 0 || accountsByInvoice.size > 0
             ? new Map(getInvoiceData().invoices.map((i) => [i.sourceId, i]))
             : null;
         const splitCashReceipt = (
           receiptId: string,
           invoiceSourceId: string | null,
           amt: number,
-        ): { regular: number; billed: number } => {
-          if (!invById || !invoiceSourceId) return { regular: amt, billed: 0 };
+        ): { regular: number; billed: number; accounts: Array<[string, number]> } => {
+          const whole = { regular: amt, billed: 0, accounts: [] };
+          if (!invById || !invoiceSourceId) return whole;
           const billedInv = billedExpByInvoice.get(invoiceSourceId) ?? 0;
-          if (billedInv === 0) return { regular: amt, billed: 0 };
+          const accountsInv = [...(accountsByInvoice.get(invoiceSourceId) ?? [])];
+          if (billedInv === 0 && accountsInv.length === 0) return whole;
           const inv = invById.get(invoiceSourceId);
           const doc = getInvoiceCash().byInvoice.get(invoiceSourceId);
           const step = getInvoiceCash().byEntry.get(receiptId);
-          if (!inv || !doc || !step || doc.grossMinor <= 0) return { regular: amt, billed: 0 };
+          if (!inv || !doc || !step || doc.grossMinor <= 0) return whole;
           const scale = moneyScale(currency);
           const billedMinor = amountToMinor(billedInv, scale);
-          const regularMinor = doc.netMinor - billedMinor;
+          const accountParts = accountsInv.map(([name, v]) => ({
+            minor: amountToMinor(v, scale),
+            key: `account:${name}`,
+          }));
+          const regularMinor =
+            doc.netMinor - billedMinor - accountParts.reduce((sum, p) => sum + p.minor, 0);
           const parts = stepSignedPartsMinor(
             doc,
             [
               { minor: regularMinor, key: "invoice" },
               { minor: billedMinor, key: "billed-expenses" },
+              ...accountParts,
             ],
             (pos) => docShareMinor(doc, doc.netMinor, pos),
             step,
           );
           const billed = minorToAmount(parts[1], scale);
-          return { regular: addMoney(amt, -billed), billed };
+          const accounts = accountsInv.map(([name], i): [string, number] => [
+            name,
+            minorToAmount(parts[i + 2], scale),
+          ]);
+          const regular = addMoney(amt, -billed, ...accounts.map(([, v]) => -v));
+          return { regular, billed, accounts };
         };
         for (const p of periodPayments) {
           const amt = receiptIncome(
@@ -2516,10 +2563,15 @@ function buildReport(
             receivedAmount(p),
             currency,
           );
-          const { regular, billed } = splitCashReceipt(p.sourceId, p.invoiceSourceId, amt);
+          const { regular, billed, accounts } = splitCashReceipt(
+            p.sourceId,
+            p.invoiceSourceId,
+            amt,
+          );
           totalSales = addMoney(totalSales, regular);
           totalBilledExpenses = addMoney(totalBilledExpenses, billed);
           const idx = bucketIndex(p.date);
+          addAccountIncome(accounts, idx);
           if (idx >= 0) {
             salesMonthly[idx] = addMoney(salesMonthly[idx], regular);
             if (billed !== 0)
@@ -2531,10 +2583,11 @@ function buildReport(
         for (const r of [...getPaymentRefundReceipts(), ...getZeroSettlements()]) {
           if (r.currencyCode !== currency || !inRange(r.date, period.start, period.end)) continue;
           const amt = receiptIncome(getInvoiceCash().byEntry, r.id, r.amount, currency);
-          const { regular, billed } = splitCashReceipt(r.id, r.invoiceSourceId, amt);
+          const { regular, billed, accounts } = splitCashReceipt(r.id, r.invoiceSourceId, amt);
           totalSales = addMoney(totalSales, regular);
           totalBilledExpenses = addMoney(totalBilledExpenses, billed);
           const idx = bucketIndex(r.date);
+          addAccountIncome(accounts, idx);
           if (idx >= 0) {
             salesMonthly[idx] = addMoney(salesMonthly[idx], regular);
             if (billed !== 0)
@@ -2545,10 +2598,12 @@ function buildReport(
         for (const inv of periodInvoices) {
           const amt = invoiceIncome(inv);
           const billed = billedExpByInvoice.get(inv.sourceId) ?? 0;
-          const regular = billed !== 0 ? addMoney(amt, -billed) : amt;
+          const accounts = [...(accountsByInvoice.get(inv.sourceId) ?? [])];
+          const regular = addMoney(amt, -billed, ...accounts.map(([, v]) => -v));
           totalSales = addMoney(totalSales, regular);
           totalBilledExpenses = addMoney(totalBilledExpenses, billed);
           const idx = bucketIndex(inv.createDate);
+          addAccountIncome(accounts, idx);
           if (idx >= 0) {
             salesMonthly[idx] = addMoney(salesMonthly[idx], regular);
             if (billed !== 0)
@@ -2752,6 +2807,18 @@ function buildReport(
       }
 
       const invoiceTotal = totalSales;
+      // By transaction type, an invoice's income is one amount whatever accounts it posts to.
+      let invoicesTotal = invoiceTotal;
+      const invoicesMonthly = [...salesMonthly];
+      for (const [name, a] of accountIncome) {
+        const g = otherIncomeGroups.get(name) ?? { monthly: makeSeries(), total: 0 };
+        otherIncomeGroups.set(name, {
+          total: addMoney(g.total, a.total),
+          monthly: g.monthly.map((v, i) => addMoney(v, a.monthly[i])),
+        });
+        invoicesTotal = addMoney(invoicesTotal, a.total);
+        a.monthly.forEach((v, i) => (invoicesMonthly[i] = addMoney(invoicesMonthly[i], v)));
+      }
       const hasBilledExpenses = hasNonZero(billedExpensesMonthly, totalBilledExpenses);
       const salesOnlyMonthly = salesMonthly.map((v, i) =>
         addMoney(v, billedExpensesMonthly[i], creditNotesMonthly[i], refundsMonthly[i]),
@@ -3005,7 +3072,7 @@ function buildReport(
               label: isCash ? "Payments" : "Invoices",
               key: "income:invoices",
               parentKey: "income",
-              cells: cellsFor(salesMonthly, invoiceTotal),
+              cells: cellsFor(invoicesMonthly, invoicesTotal),
               kind: "line",
               indent: true,
               indentLevel: 1,

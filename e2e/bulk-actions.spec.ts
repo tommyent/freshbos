@@ -356,3 +356,63 @@ test("expenses: View Audit Log shows the ticked expense's changes alone", async 
   await expect(page.getByRole("main")).toContainText(`Changed ${vendors[0]}`);
   await expect(page.getByRole("main")).not.toContainText(vendors[1]);
 });
+
+test("items and services: change the income account of the ticked rows", async ({ page }) => {
+  const business = await createBusiness(page, uniq("Studio"));
+  const post = async (resource: string, body: Record<string, unknown>) =>
+    (await apiIn(page, business, "POST", `/api/resources/${resource}`, body)).data;
+  // Opening the chart of accounts makes the starter accounts.
+  await apiIn(page, business, "GET", "/api/resources/journalEntryAccounts");
+  await post("journalEntryAccounts", {
+    accountName: "Training",
+    accountNumber: "4150",
+    accountType: "income",
+  });
+  const client = await post("clients", { organization: uniq("Acme"), email: "jane@example.com" });
+  const items = [uniq("Workshop"), uniq("Course")];
+  for (const name of items) await post("items", { name, rate: "120.00" });
+  const service = uniq("Coaching");
+  await post("services", { name: service, rate: "80.00" });
+
+  const change = async (names: string[], button: string) => {
+    for (const name of names)
+      await expect(page.getByRole("row").filter({ hasText: name })).toContainText("4000 Sales");
+    await tick(page, names);
+    await openMenu(page);
+    await item(page, "Change Income Account").click();
+    const dialog = page.getByRole("dialog", { name: "Change Income Account" });
+    await dialog.getByLabel("Income Account").click();
+    await page.getByRole("option", { name: "4150 Training" }).click();
+    await dialog.getByRole("button", { name: button }).click();
+    await expect(dialog).toHaveCount(0);
+    for (const name of names) {
+      const row = page.getByRole("row").filter({ hasText: name });
+      await expect(row).toContainText("4150 Training");
+    }
+  };
+  await page.goto(`/items?business=${business}`);
+  await change(items, "Update 2 Items");
+  // The rate stays as it was.
+  await expect(page.getByRole("row").filter({ hasText: items[0] })).toContainText("$120.00");
+  await page.getByRole("tab", { name: /^Services/ }).click();
+  await change([service], "Update 1 Service");
+  await expect(page.getByRole("row").filter({ hasText: service })).toContainText("$80.00");
+
+  // Picked on an invoice, both post to Training; a line typed by hand posts to Sales.
+  await page.goto(`/invoices/new?client=${client.sourceId}`);
+  const names = page.getByRole("combobox", { name: "Item name" });
+  for (const [i, name] of [items[0], service].entries()) {
+    if (i > 0) await page.getByRole("button", { name: "Add a Line" }).click();
+    await names.nth(i).fill(name.slice(0, -1));
+    await page.getByRole("option", { name }).click();
+  }
+  const saved = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith("/api/resources/invoices"),
+  );
+  await page.getByRole("button", { name: "Save", exact: true }).first().click();
+  const invoice = (await (await saved).json()).data;
+  expect(invoice.lines.map((l: { accountSourceId: string | null }) => l.accountSourceId)).toEqual([
+    expect.any(String),
+    expect.any(String),
+  ]);
+});

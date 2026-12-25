@@ -139,12 +139,12 @@ export const subAccountNumber = (account: ParsedAccount, sub: ParsedSubAccount) 
   [account.accountNumber, sub.number].filter(Boolean).join("-");
 
 /**
- * Accounts that an expense category (expense accounts) or a tax (liability accounts) can be mapped
- * to, as select options, each followed by its sub-accounts. The first option, "", is the default
+ * Accounts that an expense category (expense accounts), a tax (liability accounts), or an item or
+ * service (income accounts) can be mapped to, as select options, each followed by its sub-accounts. The first option, "", is the default
  * account for `role`. Archived accounts aren't offered. Empty when the user can't read the chart
  * of accounts.
  */
-export function useAccountMappingOptions(type: "expense" | "liability", role: string) {
+export function useAccountMappingOptions(type: "expense" | "liability" | "income", role: string) {
   const accounts = useResourceList<AccountApiRow>("journalEntryAccounts");
   return useMemo(() => {
     const parsed = parseAccounts(accounts.data).filter(
@@ -157,7 +157,7 @@ export function useAccountMappingOptions(type: "expense" | "liability", role: st
         value: "",
         label: fallback
           ? `Default (${fallback.accountNumber} ${fallback.accountName})`
-          : `Default (${type === "liability" ? "2200 Sales Taxes Payable" : role === "Cost of goods sold" ? "5000 Cost of Goods Sold" : "6000 Expenses"})`,
+          : `Default (${type === "liability" ? "2200 Sales Taxes Payable" : type === "income" ? "4000 Sales" : role === "Cost of goods sold" ? "5000 Cost of Goods Sold" : "6000 Expenses"})`,
       },
       ...parsed.flatMap((a) => [
         { value: a.sourceId, label: `${a.accountNumber} ${a.accountName}`.trim() },
@@ -172,6 +172,9 @@ export function useAccountMappingOptions(type: "expense" | "liability", role: st
     ];
   }, [accounts.data, type, role]);
 }
+
+/** The income accounts an item or service can post to. See useAccountMappingOptions. */
+export const useIncomeAccountOptions = () => useAccountMappingOptions("income", "Sales (invoices)");
 
 /**
  * Accounts bank accounts and credit cards can post to, as select options: for a bank account the

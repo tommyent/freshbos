@@ -240,6 +240,17 @@ function assertNewServiceAllowed(ctx: OpContext, body: Record<string, unknown>):
     );
 }
 
+/** An item's or service's income account is a posting rule too (see the expense categories below). */
+function assertIncomeAccountAllowed(
+  ctx: OpContext,
+  body: Record<string, unknown>,
+  existing?: Record<string, unknown>,
+): void {
+  const sent = body.accountSourceId !== undefined ? body.accountSourceId : body.account_source_id;
+  if (sent !== undefined && (stringOrNull(sent) || null) !== (existing?.accountSourceId ?? null))
+    requirePermission(ctx, "POST", "/api/resources/journalEntryAccounts");
+}
+
 /**
  * An expense category's ledger account and its Cost of Goods Sold flag decide where its expenses
  * post, for the whole business: changing either needs the chart of accounts, as a bank account's
@@ -1092,6 +1103,7 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
   if (resource === "expenses") assertReceiptAllowed(ctx, body);
   if (resource === "services") assertNewServiceAllowed(ctx, body);
   if (resource === "expenseCategories") assertExpenseCategoryPostingAllowed(ctx, body);
+  if (resource === "items" || resource === "services") assertIncomeAccountAllowed(ctx, body);
   const sendClientInvite = resource === "projects" && takeSendClientInvite(body, ctx);
   // Duplicate Project (#615): the copy keeps the source's settings, team and team rates.
   const duplicateOf = resource === "projects" ? takeDuplicateOf(ctx, body) : null;
@@ -1260,6 +1272,8 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
   if (resource === "expenses") assertReceiptAllowed(ctx, body);
   if (resource === "expenseCategories")
     assertExpenseCategoryPostingAllowed(ctx, body, existing as Record<string, unknown>);
+  if (resource === "items" || resource === "services")
+    assertIncomeAccountAllowed(ctx, body, existing as Record<string, unknown>);
   if (resource === "projects") {
     assertProjectClientExists(db, body, existing as Record<string, unknown>);
     checkProjectManager(ctx, body, existing as Record<string, unknown>);

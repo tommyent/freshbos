@@ -579,6 +579,8 @@ export type AccountMapper = {
   ): RoleAccount;
   /** The liability account a tax posts to. */
   tax(name: string | null | undefined, date?: string | null): RoleAccount;
+  /** The account an invoice line's income posts to: its own, or the default Sales account. */
+  income(accountSourceId: string | null | undefined, date?: string | null): RoleAccount;
   /**
    * The account a bank account or credit card posts to, or null when it has none of its own (its
    * transactions stay in the Cash account).
@@ -646,6 +648,8 @@ function dayMapper(
         mapped(taxRule(name).accountSourceId, "liability", "salesTax") ?? roles.salesTax,
       );
     },
+    income: (accountSourceId) =>
+      label(mapped(accountSourceId, "income", "revenue") ?? roles.revenue),
     bank(connectionSourceId) {
       const id = connectionSourceId ? bankAccountOf.get(connectionSourceId) : undefined;
       const account = mapped(id, "asset", "cash") ?? mapped(id, "liability", "ap");
@@ -683,6 +687,7 @@ export function createAccountMapper(db: DatabaseClient, rules: TaxRules): Accoun
     role: (role, date) => at(date).role(role),
     expense: (category, isCogs, date) => at(date).expense(category, isCogs),
     tax: (name, date) => at(date).tax(name),
+    income: (accountSourceId, date) => at(date).income(accountSourceId),
     bank: (connectionSourceId, date) => at(date).bank(connectionSourceId),
     bankConnections: new Set(
       [...bankAccounts, ...rules.closes.flatMap((close) => close.settings.bankAccounts ?? [])].map(
@@ -728,8 +733,20 @@ export function checkedAccountMapping(
   if (account.archived) throw new Error(`"${account.name || id}" is archived`);
   if (account.type !== type)
     throw new Error(
-      `"${account.name || id}" is not ${type === "expense" ? "an" : "a"} ${type} account`,
+      `"${account.name || id}" is not ${type === "liability" ? "a" : "an"} ${type} account`,
     );
+  return id;
+}
+
+/**
+ * The income account a document line names. A copy or a recurring invoice brings its account along,
+ * so one archived since still counts, and one deleted since is Sales: the invoice still goes out.
+ */
+export function lineIncomeAccount(db: DatabaseClient, id: string | null): string | null {
+  const account = id ? loadChart(db).find((a) => a.sourceId === id) : undefined;
+  if (!account) return null;
+  if (account.type !== "income")
+    throw new Error(`"${account.name || id}" is not an income account`);
   return id;
 }
 

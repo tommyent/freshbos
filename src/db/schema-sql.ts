@@ -293,7 +293,8 @@ CREATE TABLE IF NOT EXISTS invoice_lines (
   item_source_id TEXT,
   task_source_id TEXT,
   updated_at TEXT,
-  raw_json TEXT NOT NULL
+  raw_json TEXT NOT NULL,
+  account_source_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS invoice_payment_options (
@@ -570,7 +571,8 @@ CREATE TABLE IF NOT EXISTS items (
   tax_2_source_id TEXT,
   updated_at TEXT,
   visibility_state INTEGER,
-  raw_json TEXT NOT NULL
+  raw_json TEXT NOT NULL,
+  account_source_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS taxes (
@@ -631,7 +633,8 @@ CREATE TABLE IF NOT EXISTS services (
   name TEXT,
   billable INTEGER,
   visibility_state INTEGER,
-  raw_json TEXT NOT NULL
+  raw_json TEXT NOT NULL,
+  account_source_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS service_rates (

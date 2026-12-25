@@ -127,6 +127,8 @@ export type LedgerInvoiceLine = {
   /** Line amount after its share of the invoice discount. */
   discountedAmount?: number;
   amount?: number;
+  /** The income account the line posts to; none is Sales. */
+  accountSourceId?: string | null;
 };
 
 export type LedgerPayment = {
@@ -555,8 +557,18 @@ export function loadLedgerLines(db: DatabaseClient, opts: DerivedLedgerOptions):
   // ---- Invoices: Dr AR (gross) / Cr Sales (net) / Cr Sales Tax Payable (per tax) ----
   // An invoice's description is its first line's name: only name it on a one-line invoice (#704).
   const invoiceLineCount = new Map<string, number>();
-  for (const l of opts.invoiceLines)
+  /** Income of the lines that have an account of their own, per invoice (after the discount). */
+  const accountIncome = new Map<string, Map<string, number>>();
+  for (const l of opts.invoiceLines) {
     invoiceLineCount.set(l.invoiceSourceId, (invoiceLineCount.get(l.invoiceSourceId) ?? 0) + 1);
+    if (!l.accountSourceId) continue;
+    const byAccount = accountIncome.get(l.invoiceSourceId) ?? new Map<string, number>();
+    byAccount.set(
+      l.accountSourceId,
+      sub(byAccount.get(l.accountSourceId) ?? 0, -(l.discountedAmount ?? l.amount ?? 0)),
+    );
+    accountIncome.set(l.invoiceSourceId, byAccount);
+  }
   for (const inv of opts.invoices) {
     if (inv.visibilityState === 1) continue;
     const status = (inv.status ?? "").toLowerCase();
@@ -575,16 +587,21 @@ export function loadLedgerLines(db: DatabaseClient, opts: DerivedLedgerOptions):
       invoiceSourceId: inv.sourceId,
     };
     post({ ...common, role: "ar", description: label, detailType: "invoice", debit: inv.amount });
-    post({
+    const income = {
       ...common,
-      role: "revenue",
+      role: "revenue" as const,
       description:
         inv.description && (invoiceLineCount.get(inv.sourceId) ?? 0) <= 1
           ? `${label} — ${inv.description}`
           : label,
       detailType: "sales",
-      credit: sub(inv.amount, taxTotal),
-    });
+    };
+    let sales = sub(inv.amount, taxTotal);
+    for (const [accountSourceId, amount] of accountIncome.get(inv.sourceId) ?? []) {
+      sales = sub(sales, amount);
+      post({ ...income, account: accounts.income(accountSourceId, date), credit: amount });
+    }
+    post({ ...income, credit: sales });
     postTaxes(taxes, label, common);
   }
 

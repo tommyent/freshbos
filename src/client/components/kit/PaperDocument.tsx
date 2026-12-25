@@ -134,6 +134,8 @@ export interface PaperLineItem {
   importAdjustment?: boolean;
   /** The catalog item the line sells: sending the invoice takes it out of stock when the item tracks inventory. */
   itemSourceId?: string;
+  /** The income account the line posts to: null is Sales, undefined lets the server work it out. */
+  accountSourceId?: string | null;
 }
 
 export interface PaperTaxBreakdown {
@@ -1131,6 +1133,8 @@ export interface CatalogItemOption {
   currencyCode?: string;
   /** The item's id, for catalog items (not services). */
   itemSourceId?: string;
+  /** The item's or service's income account; null is Sales. */
+  accountSourceId?: string | null;
   /** In stock, when the item tracks inventory. */
   stock?: number | null;
   taxName1?: string;
@@ -1806,8 +1810,14 @@ export function PaperDocumentEditor({
             taxPercent2: matched.taxPercent2,
             compoundedTax: matched.compoundedTax,
             itemSourceId: matched.itemSourceId,
+            accountSourceId: matched.accountSourceId,
           }
-        : { name: val, itemSourceId: undefined },
+        : {
+            name: val,
+            itemSourceId: undefined,
+            // A line that bills time keeps its service's account when it is renamed.
+            accountSourceId: line.modernTimeEntries?.length ? line.accountSourceId : null,
+          },
     );
   }
 
