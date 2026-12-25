@@ -2478,34 +2478,39 @@ function buildReport(
           addMoney(billedExpByInvoice.get(l.invoiceSourceId) ?? 0, l.discountedAmount),
         );
       }
-      // Income of the lines that have an account of their own, by account name, split off the same way.
+      // Names can repeat or change. Split by id so a rename can't move a rounding cent.
       const accountsByInvoice = new Map<string, Map<string, number>>();
+      const accountLabels = new Map<string, { name: string; number: string }>();
       const accountLines = getInvoiceData().lines.filter(
         (l) => l.accountSourceId && !l.expenseSourceId && l.discountedAmount !== 0,
       );
       if (accountLines.length > 0) {
         const dateOf = new Map(getInvoiceData().invoices.map((i) => [i.sourceId, i.createDate]));
-        const salesAccount = accountFor.role("revenue");
         for (const l of accountLines) {
-          const account = accountFor.income(l.accountSourceId, dateOf.get(l.invoiceSourceId));
+          const date = dateOf.get(l.invoiceSourceId);
+          const account = accountFor.income(l.accountSourceId, date);
           if (
             !account.subAccountSourceId &&
-            account.accountSourceId === salesAccount.accountSourceId
+            account.accountSourceId === accountFor.role("revenue", date).accountSourceId
           )
             continue;
-          const name = account.subAccountName || account.accountName;
+          const id = l.accountSourceId!;
+          accountLabels.set(id, {
+            name: account.subAccountName || account.accountName,
+            number: [account.accountNumber, account.subAccountNumber].filter(Boolean).join("-"),
+          });
           const byAccount = accountsByInvoice.get(l.invoiceSourceId) ?? new Map<string, number>();
-          byAccount.set(name, addMoney(byAccount.get(name) ?? 0, l.discountedAmount));
+          byAccount.set(id, addMoney(byAccount.get(id) ?? 0, l.discountedAmount));
           accountsByInvoice.set(l.invoiceSourceId, byAccount);
         }
       }
       const accountIncome = new Map<string, { monthly: number[]; total: number }>();
       const addAccountIncome = (accounts: Array<[string, number]>, idx: number) => {
-        for (const [name, amount] of accounts) {
-          const g = accountIncome.get(name) ?? { monthly: makeSeries(), total: 0 };
+        for (const [id, amount] of accounts) {
+          const g = accountIncome.get(id) ?? { monthly: makeSeries(), total: 0 };
           g.total = addMoney(g.total, amount);
           if (idx >= 0) g.monthly[idx] = addMoney(g.monthly[idx], amount);
-          accountIncome.set(name, g);
+          accountIncome.set(id, g);
         }
       };
 
@@ -2532,9 +2537,9 @@ function buildReport(
           if (!inv || !doc || !step || doc.grossMinor <= 0) return whole;
           const scale = moneyScale(currency);
           const billedMinor = amountToMinor(billedInv, scale);
-          const accountParts = accountsInv.map(([name, v]) => ({
+          const accountParts = accountsInv.map(([id, v]) => ({
             minor: amountToMinor(v, scale),
-            key: `account:${name}`,
+            key: `account:${id}`,
           }));
           const regularMinor =
             doc.netMinor - billedMinor - accountParts.reduce((sum, p) => sum + p.minor, 0);
@@ -2549,8 +2554,8 @@ function buildReport(
             step,
           );
           const billed = minorToAmount(parts[1], scale);
-          const accounts = accountsInv.map(([name], i): [string, number] => [
-            name,
+          const accounts = accountsInv.map(([id], i): [string, number] => [
+            id,
             minorToAmount(parts[i + 2], scale),
           ]);
           const regular = addMoney(amt, -billed, ...accounts.map(([, v]) => -v));
@@ -2810,9 +2815,16 @@ function buildReport(
       // By transaction type, an invoice's income is one amount whatever accounts it posts to.
       let invoicesTotal = invoiceTotal;
       const invoicesMonthly = [...salesMonthly];
-      for (const [name, a] of accountIncome) {
-        const g = otherIncomeGroups.get(name) ?? { monthly: makeSeries(), total: 0 };
-        otherIncomeGroups.set(name, {
+      const nameCounts = new Map([["Sales", 1]]);
+      for (const id of accountIncome.keys()) {
+        const { name } = accountLabels.get(id)!;
+        nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+      }
+      for (const [id, a] of accountIncome) {
+        const { name, number } = accountLabels.get(id)!;
+        const label = nameCounts.get(name)! > 1 ? `${name} (${number || id})` : name;
+        const g = otherIncomeGroups.get(label) ?? { monthly: makeSeries(), total: 0 };
+        otherIncomeGroups.set(label, {
           total: addMoney(g.total, a.total),
           monthly: g.monthly.map((v, i) => addMoney(v, a.monthly[i])),
         });

@@ -9,7 +9,9 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { eq } from "drizzle-orm";
 import * as schema from "../../db/schema";
 import { createTestApp } from "../test-utils";
+import { writeSettingsSection } from "../settings-store";
 import { accountUsage, archiveBlocker, deleteBlocker } from "./chart-account-usage";
+import { syncPeriodCloses } from "./period-closes";
 import { runReport } from "./reports";
 import type { Report } from "./reports";
 import { createTypedResource, executeResourceAction, updateTypedResource } from "./resources";
@@ -139,6 +141,36 @@ describe("income accounts", () => {
     expect(runReport(split.db, "balance-sheet", YEAR).rows).toEqual(
       runReport(plain.db, "balance-sheet", YEAR).rows,
     );
+  });
+
+  it("keeps separate accounts with the same name and never moves a locked cent on rename", () => {
+    const { db, make, training, consulting, client } = books(false);
+    const invoice = make("invoices", {
+      clientSourceId: client.sourceId,
+      status: "sent",
+      createDate: "2026-05-10",
+      lines: [training, consulting].map((accountSourceId) => ({
+        name: "Work",
+        unitCost: 10,
+        qty: 1,
+        accountSourceId,
+      })),
+    });
+    make("payments", { invoiceSourceId: invoice.sourceId, amount: 5.01, date: "2026-05-11" });
+    writeSettingsSection(db, "accounting", { financialLockDate: "2026-05-31" });
+    syncPeriodCloses(db);
+    const report = (method: string) =>
+      runReport(db, "profit-loss", { ...YEAR, groupBy: "total", method });
+    const before = cells(report("cash"), "Consulting");
+    expect(before).toBeDefined();
+    updateTypedResource(db, "journalEntryAccounts", training, { accountName: "Classes" });
+    expect.soft(cells(report("cash"), "Consulting")).toEqual(before);
+    updateTypedResource(db, "journalEntryAccounts", training, { accountName: "Consulting" });
+    for (const method of ["cash", "accrual"]) {
+      const r = report(method);
+      expect.soft(cells(r, "Consulting (4200)")).toEqual(method === "cash" ? before : [10]);
+      expect.soft(cells(r, "Consulting (4100)")).toBeDefined();
+    }
   });
 
   it("puts the same amounts in the ledger's accounts", () => {
