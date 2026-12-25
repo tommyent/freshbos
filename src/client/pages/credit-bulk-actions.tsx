@@ -108,7 +108,8 @@ export function useCreditBulkActions() {
           {
             label: "Send by Email",
             icon: <Mail size={13} />,
-            isVisible: (selected) => !selected.some(isDeleted),
+            isVisible: (selected) =>
+              can("POST", "/api/resources/invoices") && !selected.some(isDeleted),
             onClick: async (selected, clear) => {
               if (
                 !window.confirm(
