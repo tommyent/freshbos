@@ -363,7 +363,7 @@ test("items and services: change the income account of the ticked rows", async (
     (await apiIn(page, business, "POST", `/api/resources/${resource}`, body)).data;
   // Opening the chart of accounts makes the starter accounts.
   await apiIn(page, business, "GET", "/api/resources/journalEntryAccounts");
-  await post("journalEntryAccounts", {
+  const training = await post("journalEntryAccounts", {
     accountName: "Training",
     accountNumber: "4150",
     accountType: "income",
@@ -412,7 +412,7 @@ test("items and services: change the income account of the ticked rows", async (
   await page.getByRole("button", { name: "Save", exact: true }).first().click();
   const invoice = (await (await saved).json()).data;
   expect(invoice.lines.map((l: { accountSourceId: string | null }) => l.accountSourceId)).toEqual([
-    expect.any(String),
-    expect.any(String),
+    training.sourceId,
+    training.sourceId,
   ]);
 });
