@@ -793,7 +793,9 @@ export function ItemsPage() {
             >
               {money(rate, currency)}
             </span>
-            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>/ hr</span>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+              / hr
+            </span>
           </div>
         );
       },
