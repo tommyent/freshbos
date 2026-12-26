@@ -286,6 +286,24 @@ describe("unbilled line and flat-rate projects (#313, reported by tommyent)", ()
     expect(te("te-web").billed).toBeTruthy();
     expect(te("te-logo").billed).toBeFalsy();
   });
+
+  it("bills a template's own flat-rate project line on every issue date", async () => {
+    const { t, deps, template, profile, invoice } = setup();
+    flatProject(t, "p-care", "Site care", "300");
+    const tpl = template({
+      lines: [{ name: "Site care", qty: 1, unitCost: 300, projectSourceId: "p-care" }],
+    });
+    for (const today of ["2027-01-31", "2027-02-28"]) {
+      const [run] = await runProfile(deps, profile(tpl.sourceId), { today });
+      expect(Number(invoice(run.invoiceSourceId!).amount)).toBe(300);
+    }
+    const project = t.db
+      .select()
+      .from(schema.projects)
+      .where(eq(schema.projects.sourceId, "p-care"))
+      .get()!;
+    expect(Number(project.billedAmount)).toBe(600);
+  });
 });
 
 describe("a template whose lines bill time that's already billed (#313)", () => {

@@ -387,6 +387,11 @@ export type ResourceWriteOptions = {
    * `portalRestricted: false` is passed in the update body.
    */
   canLiftPortalRestriction?: boolean;
+  /**
+   * Internal: the invoice may bill a flat-rate project again (Bill it again, or a recurring
+   * template's own line). Never set from a request body.
+   */
+  rebillFlatProjects?: boolean;
 };
 
 /** Error carrying an HTTP status for the route error handler (e.g. 409 for a refused delete). */
@@ -6175,6 +6180,53 @@ function linkTimeEntriesToInvoice(
   return touched;
 }
 
+type ProjectLine = Pick<NormalizedLineItem, "projectSourceId" | "expenseSourceId" | "lineSubtotal">;
+
+/** What an invoice's lines bill each project (thousandths), without its rebilled expenses. */
+function projectLineTotals(lines: ProjectLine[]): Map<string, { lines: number; amount: number }> {
+  const out = new Map<string, { lines: number; amount: number }>();
+  for (const l of lines) {
+    if (!l.projectSourceId || l.expenseSourceId) continue;
+    const t = out.get(l.projectSourceId) ?? { lines: 0, amount: 0 };
+    out.set(l.projectSourceId, {
+      lines: t.lines + 1,
+      amount: t.amount + toThousandths(l.lineSubtotal),
+    });
+  }
+  return out;
+}
+
+/**
+ * Refuses (409) lines that bill a flat-rate project again: with no time on it, nothing else stops
+ * two invoices made from the same preview from both billing its price. Once other invoices billed
+ * it, a new line may bring it up to its price, not above it. Lines already on the invoice (`saved`)
+ * can still be edited or split. Call it for an update while the invoice's old lines are deleted.
+ */
+function assertFlatProjectsBilledOnce(
+  db: DatabaseClient,
+  lines: ProjectLine[],
+  currency: string,
+  saved?: { lines: ProjectLine[]; projects: Set<string> },
+): void {
+  const before = projectLineTotals(saved?.lines ?? []);
+  for (const [pid, now] of projectLineTotals(lines)) {
+    const was = before.get(pid) ?? { lines: 0, amount: 0 };
+    if (now.lines <= was.lines || now.amount <= was.amount) continue;
+    // The project's totals still count this invoice's old lines: leave them out.
+    if (saved?.projects.has(pid)) recomputeProjectTotals(db, pid);
+    const p = db.select().from(projects).where(eq(projects.sourceId, pid)).get();
+    if (!p || !isFlatRateProject(p)) continue;
+    const billing = flatProjectBilling(p, currency);
+    if (!(billing.price > 0) || (!billing.billedInFull && !(billing.billed > 0))) continue;
+    // Rounded as Generate Invoice bills the rest of the price.
+    if (now.amount <= toThousandths(lineAmountIn(1, billing.balance, currency))) continue;
+    throw httpError(
+      409,
+      `The flat-rate project ${p.title || pid} would be billed more than its price of ${fromThousandths(toThousandths(billing.price))}: another invoice already bills it. Take its line off this invoice, or use Generate Invoice on the project to bill it again.`,
+    );
+  }
+}
+
 const DOCUMENT_NAMES: Partial<Record<ResourceName, string>> = {
   invoices: "Invoice",
   estimates: "Estimate",
@@ -8297,6 +8349,7 @@ function createTypedResourceImpl(
         currency,
         body.taxRoundedOnce === true,
       );
+      if (!options.rebillFlatProjects) assertFlatProjectsBilledOnce(db, math.lines, currency);
       const reqStatus = String(
         body.status ?? body.v3Status ?? body.displayStatus ?? "draft",
       ).toLowerCase();
@@ -10928,6 +10981,16 @@ function updateTypedResourceImpl(
         nextRaw.lines = rawLines;
 
         db.delete(invoiceLines).where(eq(invoiceLines.invoiceSourceId, sourceId)).run();
+        // A deleted invoice bills nothing until it's restored, which checks this itself.
+        if (Number(existing.visibilityState ?? 0) !== 1)
+          assertFlatProjectsBilledOnce(db, math.lines, currency, {
+            projects: projectsBefore,
+            lines: oldLines.map((l) => ({
+              projectSourceId: str(isRecord(l.rawJson) ? l.rawJson.project_id : null),
+              expenseSourceId: str(l.expenseSourceId),
+              lineSubtotal: num(l.amount),
+            })),
+          });
         for (let i = 0; i < math.lines.length; i++) {
           const l = math.lines[i];
           db.insert(invoiceLines)
@@ -14387,19 +14450,24 @@ function generateInvoiceFromTime(
           .where(eq(projects.sourceId, l.projectSourceId))
           .run();
     }
-  const newInvoice = createTypedResource(db, "invoices", {
-    clientSourceId,
-    currencyCode,
-    ...(onlyProject ? { projectSourceId: onlyProject } : {}),
-    description:
-      str(body.description) ??
-      (projectTitles.length ? projectTitles.join(", ") : "Billable time and expenses"),
-    createDate: today,
-    // The client's payment terms, else the business's (#735), unless the request sets a due date.
-    dueDate: str(body.dueDate ?? body.due_date) ?? termsDueDate(db, clientSourceId, today),
-    status: "draft",
-    lines: [...genLines.map(({ amount: _a, rateSource: _r, ...l }) => l), ...extraLines],
-  }) as Record<string, unknown>;
+  const newInvoice = createTypedResource(
+    db,
+    "invoices",
+    {
+      clientSourceId,
+      currencyCode,
+      ...(onlyProject ? { projectSourceId: onlyProject } : {}),
+      description:
+        str(body.description) ??
+        (projectTitles.length ? projectTitles.join(", ") : "Billable time and expenses"),
+      createDate: today,
+      // The client's payment terms, else the business's (#735), unless the request sets a due date.
+      dueDate: str(body.dueDate ?? body.due_date) ?? termsDueDate(db, clientSourceId, today),
+      status: "draft",
+      lines: [...genLines.map(({ amount: _a, rateSource: _r, ...l }) => l), ...extraLines],
+    },
+    { rebillFlatProjects: body.rebill === true },
+  ) as Record<string, unknown>;
 
   return { ok: true, data: newInvoice, invoiceSourceId: String(newInvoice.sourceId) };
 }
