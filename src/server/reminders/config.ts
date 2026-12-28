@@ -10,7 +10,7 @@
  *    setting an invoice's late fee (creating or editing it) also saves it as the client's late fee for
  *    their future invoices.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import { clients, invoices } from "../../db/schema";
 import {
@@ -103,6 +103,18 @@ export function applyClientRemindersToOpenInvoices(
       .where(eq(invoices.sourceId, inv.sourceId))
       .run();
   }
+}
+
+/** Turns off these invoices' own reminders and late fee; the owner can turn them on again. */
+export function turnOffLateNotices(db: DatabaseClient, invoiceSourceIds: string[]): void {
+  db.update(invoices)
+    .set({
+      lateRemindersJson: [],
+      lateFeeJson: null,
+      rawJson: sql`json_set(coalesce(${invoices.rawJson}, '{}'), '$.late_reminders', json('[]'), '$.late_fee', null)`,
+    })
+    .where(inArray(invoices.sourceId, invoiceSourceIds))
+    .run();
 }
 
 /** An invoice's late fee was set: it's the client's late fee for their future invoices (FreshBooks). */

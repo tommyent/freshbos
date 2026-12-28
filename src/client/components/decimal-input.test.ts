@@ -110,6 +110,24 @@ describe("acceptDecimalText", () => {
     }
   });
 
+  it("refuses two amounts pasted as one", () => {
+    for (const pasted of [
+      "$12 $34",
+      "$12\t$34",
+      "12\t345",
+      "12\n34",
+      "12 34",
+      "1234 567",
+      "5 € 50 €",
+    ]) {
+      const { text, refused } = decimalChange(pasted, "", MONEY, null, true);
+      expect(refused, pasted).toBeTruthy();
+      expect(text, pasted).toBe(pasted);
+    }
+    for (const pasted of ["$ 1 234 567.50\n", "\t12.50", "1\u202f234.50 €"])
+      expect(decimalChange(pasted, "", MONEY, null, true).refused, pasted).toBeUndefined();
+  });
+
   it("takes only a currency code off a pasted amount, not any three capitals", () => {
     expect(decimalChange("EUR100", "", MONEY, null, true)).toEqual({ text: "100" });
     expect(decimalChange("100 CAD", "", MONEY, null, true)).toEqual({ text: "100" });

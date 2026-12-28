@@ -15,7 +15,8 @@ export type PaymentForHistory = {
 };
 
 export type PaymentHistoryEntry = {
-  kind: "payment" | "refund";
+  /** A dispute: the client's bank took it back. */
+  kind: "payment" | "refund" | "dispute";
   /** YYYY-MM-DD */
   date: string;
   /** When it was recorded (ISO), for ordering History; only when it was recorded on `date`. */
@@ -35,6 +36,9 @@ function num(value: unknown): number {
   const n = Number(value ?? 0);
   return Number.isFinite(n) ? n : 0;
 }
+
+/** Whether a refund's id is a Stripe dispute's (src/server/payments/disputes.ts). */
+export const isDispute = (id: unknown) => /^d[up]_/.test(String(id));
 
 /** "Requested by customer" for Stripe's `requested_by_customer`; other text as written. */
 export function refundReasonLabel(reason: unknown): string | null {
@@ -80,7 +84,7 @@ export function paymentHistoryEntries(
     if (refund.status !== "succeeded") continue;
     const refundDate = String(refund.date ?? p.date ?? "");
     entries.push({
-      kind: "refund",
+      kind: isDispute(refund.id) ? "dispute" : "refund",
       date: refundDate,
       ...timeOn(refund.at, refundDate, timeZone),
       amount: num(refund.amount),

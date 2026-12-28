@@ -660,7 +660,8 @@ function InvoicePortal({ token, previewOf }: { token: string; previewOf?: string
   /**
    * Starts Stripe Checkout. `pay` "deposit" charges the deposit still due, "installment" the payment
    * schedule's next installment, "full" the whole balance; otherwise the amount entered (partial
-   * payments), else the balance. A tip, when entered, goes on top.
+   * payments), else the balance. A tip, when entered, goes on top. The amount shown is always sent:
+   * the server refuses it when the invoice has changed since.
    */
   const startCheckout = async (pay?: "deposit" | "installment" | "full") => {
     if (!payment.begin("checkout")) return;
@@ -671,14 +672,13 @@ function InvoicePortal({ token, previewOf }: { token: string; previewOf?: string
         ? moneyText(depositDue, currency)
         : pay === "installment"
           ? moneyText(installmentDue, currency)
-          : pay !== "full" && allowPartial && (payAmount.trim() || wholePartOnline)
-            ? moneyText(chosenAmount, currency)
-            : undefined;
+          : moneyText(pay === "full" ? outstanding : chosenAmount, currency);
     try {
       const res = await publicPost<{ url?: string }>(
         `/api/public/invoices/${encodeURIComponent(token)}/${payProvider === "paypal" ? "paypal" : "checkout"}`,
         {
-          ...(amount ? { amount } : {}),
+          amount,
+          currencyCode: currency,
           ...(allowTips && chosenTip > 0 ? { tipAmount: moneyText(chosenTip, currency) } : {}),
         },
       );
@@ -693,6 +693,8 @@ function InvoicePortal({ token, previewOf }: { token: string; previewOf?: string
       }
       setPayState("error");
       setPayError(clientPayError(t, res));
+      // The invoice can have changed: show what is due now.
+      void q.refetch();
     } catch {
       payment.finish();
       setPayState("error");
@@ -707,10 +709,8 @@ function InvoicePortal({ token, previewOf }: { token: string; previewOf?: string
     setSavedNotice(null);
     const outcome = await payWithSavedMethod(t, savedMethod, {
       token,
-      amount:
-        allowPartial && (payAmount.trim() || wholePartOnline)
-          ? moneyText(chosenAmount, currency)
-          : undefined,
+      amount: moneyText(chosenAmount, currency),
+      currencyCode: currency,
       formatAmount: (amount) => fmtMoney(num(amount), currency),
     });
     if (outcome.kind === "confirm") {
@@ -724,6 +724,7 @@ function InvoicePortal({ token, previewOf }: { token: string; previewOf?: string
       payment.finish();
       setPayState("error");
       setPayError(outcome.message);
+      void q.refetch();
       return;
     }
     setSavedNotice({ paid: outcome.kind === "paid", message: outcome.message });
@@ -1089,6 +1090,10 @@ type PublicEstimatePayload = {
   deposit?:
     | (PortalDeposit & {
         payable?: boolean;
+        /** What "Pay in full" charges: the invoice's balance, once there is one. */
+        full?: string;
+        /** The currency charged: the invoice's, once there is one. */
+        currencyCode?: string;
         invoiceUrl?: string | null;
         /** Can't be paid here (staff deleted its invoice): the client contacts the business. */
         contactToPay?: boolean;
@@ -1214,6 +1219,7 @@ export function PublicEstimatePortalPage() {
 
   const deposit = payload.deposit ?? null;
   const depositDue = deposit ? num(deposit.due) : 0;
+  const depositCurrency = deposit?.currencyCode || currency;
   const canPayDeposit = Boolean(deposit?.payable) && depositDue > 0 && isAccepted;
 
   /** Pays the deposit (or everything): the estimate becomes an invoice and Stripe Checkout opens for it. */
@@ -1223,13 +1229,19 @@ export function PublicEstimatePortalPage() {
     try {
       const res = await publicPost<{ url?: string }>(
         `/api/public/estimates/${encodeURIComponent(token)}/checkout`,
-        { pay },
+        // What the button says: refused when it has changed since.
+        {
+          pay,
+          amount: pay === "full" ? deposit?.full : deposit?.due,
+          currencyCode: depositCurrency,
+        },
       );
       if (res.ok && res.data.url) {
         window.location.assign(res.data.url);
         return;
       }
       setPayError(clientPayError(t, res));
+      void q.refetch();
     } catch {
       setPayError(t("payError"));
     }
@@ -1255,7 +1267,7 @@ export function PublicEstimatePortalPage() {
         >
           {payment.pending
             ? t("openingCheckout")
-            : t("payDeposit", { amount: fmtMoney(depositDue, currency) })}
+            : t("payDeposit", { amount: fmtMoney(depositDue, depositCurrency) })}
         </button>
       ) : null}
       {canAccept ? (
@@ -1303,15 +1315,17 @@ export function PublicEstimatePortalPage() {
               status={deposit.status === "paid" ? "paid" : "sent"}
               message={
                 deposit.status === "paid"
-                  ? t("depositPaidThanks", { amount: fmtMoney(num(deposit.amount), currency) })
+                  ? t("depositPaidThanks", {
+                      amount: fmtMoney(num(deposit.amount), depositCurrency),
+                    })
                   : isAccepted && deposit.contactToPay
                     ? t("depositContactToPay", {
-                        amount: fmtMoney(depositDue, currency),
+                        amount: fmtMoney(depositDue, depositCurrency),
                         name: company.name || t("theSender"),
                       })
                     : isAccepted
-                      ? `${t("depositDue")}: ${fmtMoney(depositDue, currency)}.`
-                      : t("depositAfterAccept", { amount: fmtMoney(depositDue, currency) })
+                      ? `${t("depositDue")}: ${fmtMoney(depositDue, depositCurrency)}.`
+                      : t("depositAfterAccept", { amount: fmtMoney(depositDue, depositCurrency) })
               }
             />
           </div>
@@ -1333,7 +1347,7 @@ export function PublicEstimatePortalPage() {
               disabled={!!payment.pending}
               onClick={() => payDeposit("deposit")}
             >
-              {t("payDeposit", { amount: fmtMoney(depositDue, currency) })}
+              {t("payDeposit", { amount: fmtMoney(depositDue, depositCurrency) })}
             </button>
             <button
               type="button"
@@ -1341,7 +1355,7 @@ export function PublicEstimatePortalPage() {
               disabled={!!payment.pending}
               onClick={() => payDeposit("full")}
             >
-              {t("payInFull", { amount: fmtMoney(num(est.amount), currency) })}
+              {t("payInFull", { amount: fmtMoney(num(deposit?.full), depositCurrency) })}
             </button>
           </div>
         ) : null}
@@ -1521,6 +1535,9 @@ export function PublicCheckoutPage() {
         {
           customerName: name.trim(),
           email: email.trim(),
+          // What the button says: refused when the price has changed since.
+          total: moneyText(total, currency),
+          currencyCode: currency,
           ...(tipValue > 0 ? { tipAmount: moneyText(tipValue, currency) } : {}),
         },
       );
@@ -1541,6 +1558,7 @@ export function PublicCheckoutPage() {
           ? res.data.error
           : "Checkout couldn't be started. Please try again later.",
       );
+      void q.refetch();
     } catch {
       payment.finish();
       setState("error");

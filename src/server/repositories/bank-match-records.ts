@@ -21,6 +21,9 @@ export const MULTIPLE_MATCH = "multiple";
 /** One of the records of a MULTIPLE_MATCH: a record match type and the record's id. */
 export type MatchedRecord = { type: string; sourceId: string };
 
+/** A match that went with a deleted record: all of its records and bank transactions. */
+export type DeletedGroup = { records: MatchedRecord[]; lines: string[] };
+
 /** The records of a transaction matched to several, in the order they were chosen. */
 export function matchedRecords(db: DatabaseClient, txSourceId: string): MatchedRecord[] {
   return db
@@ -104,14 +107,15 @@ export function saveMultipleMatch(
 
 /**
  * Removes a transaction's match to several records, which stay in the books. When it goes because
- * one of them was deleted (`recordDeleted`), that is kept on the transaction as `deletedMatch`, like
- * the match to one deleted record, so a sync doesn't book an expense for the whole amount beside the
- * others. A manual Unmatch leaves no mark: the line is unmatched like any other.
+ * one of them was deleted, the whole match (`deleted`) is kept on the transaction as `deletedMatch`,
+ * like the match to one deleted record, so a sync doesn't book an expense for the whole amount beside
+ * the others, and restoring the record matches all of them again. A manual Unmatch leaves no mark: the
+ * line is unmatched like any other.
  */
 export function removeMultipleMatch(
   db: DatabaseClient,
   txSourceId: string,
-  { recordDeleted = false }: { recordDeleted?: boolean } = {},
+  deleted?: DeletedGroup,
 ) {
   // Lock Date (#211): in an account with its own ledger account the match posts.
   assertTransactionUnlocked(db, "bankTransactions", txSourceId);
@@ -128,8 +132,8 @@ export function removeMultipleMatch(
     .set({
       status: "unmatched",
       matchedExpenseSourceId: null,
-      ...(recordDeleted
-        ? { rawJson: { ...raw, deletedMatch: { matchType: MULTIPLE_MATCH } } }
+      ...(deleted
+        ? { rawJson: { ...raw, deletedMatch: { matchType: MULTIPLE_MATCH, ...deleted } } }
         : {}),
     })
     .where(eq(bankTransactions.sourceId, txSourceId))
@@ -161,10 +165,11 @@ export function clearDeletedMultipleMatch(db: DatabaseClient, txSourceId: string
  * amounts don't add up without it, so the transaction goes back to unmatched.
  */
 export function unmatchFromOthers(db: DatabaseClient, type: string, sourceId: string) {
-  const ids = transactionsMatchedTo(db, type, sourceId);
-  // Restoring a record must never restore just the lines that are still free.
-  if (ids.length > 1 || transactionMatchedWithOthers(db, type, sourceId))
-    for (const id of ids) removeMultipleMatch(db, id, { recordDeleted: true });
+  const lines = transactionsMatchedTo(db, type, sourceId);
+  const shared = transactionMatchedWithOthers(db, type, sourceId);
+  if (lines.length < 2 && !shared) return;
+  const records = shared ? matchedRecords(db, shared) : [{ type, sourceId }];
+  for (const line of lines) removeMultipleMatch(db, line, { records, lines });
 }
 
 /** Puts another record of the same amount in the place of one matched with others. */

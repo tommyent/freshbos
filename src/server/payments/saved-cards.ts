@@ -639,7 +639,7 @@ export function clearCardChargeFor(
   const ours =
     state.status !== "pending" ||
     state.paymentIntentId === paymentIntentId ||
-    (state.paymentIntentId === null && Boolean(requestId) && state.requestId === requestId);
+    (!state.paymentIntentId && Boolean(requestId) && state.requestId === requestId);
   if (ours) setCardChargeState(db, invoiceSourceId, null);
 }
 

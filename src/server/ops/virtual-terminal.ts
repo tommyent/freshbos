@@ -48,6 +48,7 @@ import {
   recordVirtualTerminalPayment,
   setTypedCharge,
   settleTypedCharge,
+  TYPED_CHARGE_FIRST_CHECK_MS,
   VIRTUAL_TERMINAL_KIND,
 } from "../payments/virtual-terminal";
 import { settlePriorCheckout } from "../payments/checkout-reconcile";
@@ -278,6 +279,8 @@ async function createCharge(ctx: OpContext, input: z.infer<typeof ChargeInput>) 
     // Open until staff confirm it in the browser: whatever else charges the invoice cancels it first
     // (#558). Set with no await since the checks above, while the invoice is held.
     setTypedCharge(ctx.db, inv.sourceId, { paymentIntentId: intent.id, key: idempotencyKey });
+    // If the browser never says how it went and the webhook never comes, the alarm asks Stripe.
+    await ctx.services.scheduleAlarm?.(Date.now() + TYPED_CHARGE_FIRST_CHECK_MS);
     ctx.services.recordEvent("invoice.card_charge_started", "domain-api", {
       userSourceId: auth.userSourceId,
       invoiceSourceId: inv.sourceId,

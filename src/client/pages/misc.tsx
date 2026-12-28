@@ -50,11 +50,16 @@ import { useToast } from "../components/toast";
 import { exportCsv, parseCsvRecords, readFileText } from "../lib/csv";
 import { planItemImport, unknownItemCsvHeaders } from "../lib/item-csv";
 import type { ImportedItem } from "../lib/item-csv";
-import { defaultCurrency, defaultLocale, initials, money } from "../lib/format";
+import { defaultCurrency, defaultLocale, initials, money, unitPrice } from "../lib/format";
 import { useBusinessProfile } from "../lib/business";
 import { useSession } from "../lib/session";
 import { fromMinor, toMinor } from "../../shared/business";
-import { hourlyRateProblem, parseLocalizedAmount, storedMoney } from "../../shared/money";
+import {
+  hourlyRateProblem,
+  parseLocalizedAmount,
+  storedItemRate,
+  storedMoney,
+} from "../../shared/money";
 import { permissionOverrides, ROLE_DEFINITIONS } from "../../shared/roles";
 import type { RoleName } from "../../shared/roles";
 import { DEFAULT_CLIENT_ACCESS, normalizeClientAccess } from "../../shared/client-access";
@@ -458,7 +463,7 @@ export function ItemsPage() {
         qty: info.stock === "—" ? "1" : info.stock,
         tax1: row.tax1SourceId ?? null,
         tax2: row.tax2SourceId ?? null,
-        amount: moneyString(info.rate, info.currency),
+        amount: storedItemRate(info.rate, info.currency),
         currencyCode: info.currency,
         vis_state: VIS_ACTIVE,
       });
@@ -558,7 +563,7 @@ export function ItemsPage() {
               </div>
             )}
             <NarrowRowSummary>
-              <span>{money(info.rate, info.currency)}</span>
+              <span>{unitPrice(info.rate, info.currency)}</span>
             </NarrowRowSummary>
           </div>
         );
@@ -640,7 +645,7 @@ export function ItemsPage() {
                 fontVariantNumeric: "tabular-nums",
               }}
             >
-              {money(rate, currency)}
+              {unitPrice(rate, currency)}
             </span>
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{currency}</span>
           </div>
@@ -806,7 +811,7 @@ export function ItemsPage() {
             description: info.description,
             sku: info.sku,
             current_stock: info.stock === "—" ? "" : info.stock,
-            rate: moneyString(info.rate, info.currency),
+            rate: storedItemRate(info.rate, info.currency),
             currency: info.currency,
             taxes: info.taxesText === "—" ? "" : info.taxesText,
           };

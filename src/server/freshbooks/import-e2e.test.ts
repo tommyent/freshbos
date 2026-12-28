@@ -60,7 +60,7 @@ async function setup(options: FakeFreshBooksOptions = {}) {
         fetch: fb.fetch,
         now: () => clock.now,
         // What the Durable Object runs (database-do.ts).
-        onRecordsDeleted: (endpointId, records) =>
+        refreshBalances: (endpointId, records) =>
           refreshAfterFreshBooksDeletions(app.db, endpointId, records),
         db: app.db,
       });
@@ -772,6 +772,69 @@ describe("FreshBooks import end to end", () => {
     // Running again finds nothing new to delete.
     const again = await run("merge");
     expect(again.progress.resources.find((r) => r.id === "payments")?.deleted).toBeUndefined();
+  });
+
+  it("counts a payment made since the last import, and one recorded here, in both modes", async () => {
+    const { app, fb, run } = await setup({ perPage: 50 });
+    expect((await run()).status).toBe("completed");
+    const usd = (amount: string) => ({ amount, code: "USD" });
+    const owed = (id: string) =>
+      app.sqlite
+        .prepare("SELECT paid_amount AS paid, outstanding FROM invoices WHERE source_id = ?")
+        .get(id);
+    // Unpaid in the first import; the client pays 40 in FreshBooks.
+    expect(owed("73002")).toEqual({ paid: "0.00", outstanding: "472.50" });
+    const invoice = fb.state.data.invoices.find((i) => i.id === 73002)!;
+    Object.assign(invoice, {
+      paid: usd("40.00"),
+      outstanding: usd("432.50"),
+      payment_status: "partial",
+    });
+    fb.state.data.payments.push({
+      ...fb.state.data.payments[0]!,
+      id: 81099,
+      logid: 81099,
+      invoiceid: 73002,
+      clientid: 6102,
+      date: "2025-06-10",
+      amount: usd("40.00"),
+    });
+    expect((await run("merge")).status).toBe("completed");
+    expect(owed("73002")).toEqual({ paid: "40.00", outstanding: "432.50" });
+    expectReconciled(app, "USD");
+
+    // Another 50 is recorded in BosBooks. FreshBooks' copy of the invoice doesn't know it.
+    const local = await app.request("POST", "/api/resources/payments", {
+      invoiceSourceId: "73002",
+      amount: 50,
+      date: "2025-06-20",
+      type: "Check",
+    });
+    expect(local.status, JSON.stringify(local.json)).toBeLessThan(300);
+    for (const mode of ["merge", "refresh"] as const) {
+      expect((await run(mode)).status).toBe("completed");
+      expect(owed("73002"), mode).toEqual({ paid: "90.00", outstanding: "382.50" });
+      expectReconciled(app, "USD");
+    }
+  });
+
+  it("keeps what a bill had paid when its payment comes with a later import", async () => {
+    const { app, fb, run } = await setup({ perPage: 50 });
+    const { billPayments } = fb.state.data;
+    const [missing] = billPayments.splice(
+      billPayments.findIndex((p) => p.billid === 2102),
+      1,
+    );
+    expect((await run()).status).toBe("completed");
+    const paid = () =>
+      app.sqlite.prepare("SELECT paid_amount AS paid FROM bills WHERE source_id = '2102'").get();
+    expect(paid()).toEqual({ paid: "100.00" });
+    billPayments.push({ ...missing!, id: 2299, amount: { amount: "40.00", code: "USD" } });
+    expect((await run("merge")).status).toBe("completed");
+    expect(paid()).toEqual({ paid: "100.00" });
+    billPayments.push(missing!);
+    expect((await run("merge")).status).toBe("completed");
+    expect(paid()).toEqual({ paid: "140.00" });
   });
 
   it("lists the clients whose FreshBooks retainer still has to be set up, until each is done or dismissed (#435)", async () => {

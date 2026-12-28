@@ -11,7 +11,12 @@ import { writeSettingsSection } from "../settings-store";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 import { autoBillRetriesPendingAt, runAutoBillRetriesStep } from "./autobill-retries";
 import { reconcileSavedCharge, SAVED_CHARGE_GIVE_UP_MS } from "./saved-charge-reconcile";
-import { AUTOBILL_RETRY_DELAY_MS, autoBillInvoice, getSavedCard } from "./saved-cards";
+import {
+  AUTOBILL_RETRY_DELAY_MS,
+  autoBillInvoice,
+  getSavedCard,
+  setAutoBillState,
+} from "./saved-cards";
 
 const WEBHOOK_SECRET = "whsec_test";
 const STRIPE = { secretKey: "sk_test_x", webhookSecret: WEBHOOK_SECRET };
@@ -987,6 +992,58 @@ describe("a scheduled retry due while Stripe can't be reached", () => {
     expect(await s.retries(new Date(due))).toBeNull();
     expect(stripe.charges()).toHaveLength(1);
     expect(s.events("invoice.autobill_retry_error")).toHaveLength(1);
+  });
+
+  describe("a retry the server stopped in the middle of", () => {
+    /** Claimed, then nothing: what a server that stopped before the charge leaves behind. */
+    async function cutOff() {
+      const d = await declinedOnce();
+      d.opts.down = false;
+      d.s.t.db
+        .update(schema.autobillRetries)
+        .set({ status: "running", updatedAt: new Date(d.due).toISOString() })
+        .run();
+      return { ...d, again: autoBillRetriesPendingAt(d.s.t.db, d.due)! };
+    }
+
+    it("runs again when it hadn't sent its charge, once", async () => {
+      const { s, stripe, inv, again } = await cutOff();
+      await s.retries(new Date(again - 1000));
+      expect(stripe.charges()).toHaveLength(1);
+      await s.retries(new Date(again));
+      expect(stripe.charges()).toHaveLength(2);
+      expect(s.retryRows(inv)[0].status).toBe("done");
+      await s.retries(new Date(again + HOUR));
+      expect(stripe.charges()).toHaveLength(2);
+    });
+
+    it("doesn't charge what was paid and taken back meanwhile", async () => {
+      const { s, stripe, inv, again } = await cutOff();
+      const { outstanding } = s.t.db
+        .select()
+        .from(schema.invoices)
+        .where(eq(schema.invoices.sourceId, inv))
+        .get()!;
+      const paid = await s.t.request("POST", "/api/resources/payments", {
+        invoiceSourceId: inv,
+        amount: outstanding,
+        date: "2027-01-02",
+        type: "Check",
+      });
+      expect(paid.status, JSON.stringify(paid.json)).toBe(201);
+      await s.t.request("DELETE", `/api/resources/payments/${paid.json.data.sourceId}`);
+      await s.retries(new Date(again));
+      expect(stripe.charges()).toHaveLength(1);
+      expect(s.retryRows(inv)[0].status).toBe("skipped");
+    });
+
+    it("isn't charged again when its charge may have been sent", async () => {
+      const { s, stripe, inv, again } = await cutOff();
+      setAutoBillState(s.t.db, inv, { status: "pending", attempt: 2 });
+      await s.retries(new Date(again));
+      expect(stripe.charges()).toHaveLength(1);
+      expect(s.retryRows(inv)[0].status).toBe("skipped");
+    });
   });
 
   it("stops after two days and tells the owner nothing was charged", async () => {

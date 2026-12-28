@@ -819,6 +819,17 @@ function upsertClientContact(
     });
 }
 
+/** What BosBooks keeps on an invoice about a payment still going through; an export doesn't know it. */
+const PAYMENT_STATE = [
+  "autobill",
+  "card_charge",
+  "card_typed",
+  "collection_pause",
+  "paypal_order_id",
+  "paypal_orders",
+  "stripe_checkout",
+];
+
 function importInvoice(ctx: ImportContext, raw: JsonRecord) {
   const invoiceSourceId = sourceId(raw);
   const amount = money(raw.amount);
@@ -899,7 +910,9 @@ function importInvoice(ctx: ImportContext, raw: JsonRecord) {
         contacts_json = excluded.contacts_json,
         updated_at = excluded.updated_at,
         visibility_state = excluded.visibility_state,
-        raw_json = excluded.raw_json`,
+        raw_json = json_patch(excluded.raw_json, json_object(${PAYMENT_STATE.map(
+          (key) => `'${key}', json_extract(invoices.raw_json, '$.${key}')`,
+        ).join(", ")}))`,
     )
     .run({
       sourceId: invoiceSourceId,

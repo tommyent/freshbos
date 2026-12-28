@@ -220,6 +220,7 @@ export function webhookEventsFor(type: string, p: Record<string, unknown>): Webh
         ...event("invoices", "update", p.invoiceSourceId),
       ];
     case "payments.refunded":
+    case "payments.dispute_part":
       return [
         ...event("payments", "update", p.paymentSourceId),
         ...event("invoices", "update", p.invoiceSourceId),

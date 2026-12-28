@@ -110,6 +110,8 @@ function fakeStripe(
           data: refunds.filter((r) => r.payment_intent === pi).reverse(),
         });
       }
+      if (u.pathname.startsWith("/v1/payment_intents/"))
+        return Response.json({ error: { message: "No such payment_intent" } }, { status: 404 });
       return Response.json({ error: { message: "Unexpected request" } }, { status: 400 });
     }),
   );

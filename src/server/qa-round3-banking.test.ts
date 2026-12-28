@@ -259,3 +259,32 @@ describe("bills API line taxes (bug 10)", () => {
     expect(Number(json.data.amount?.amount ?? json.data.amount)).toBe(336);
   });
 });
+
+describe("a bank transaction saved through the API", () => {
+  const line = {
+    sourceId: "own-1",
+    bankConnectionSourceId: "bank-1",
+    merchant: "Hardware",
+    date: "2026-05-01",
+    amount: "15.00",
+    currency_code: "JPY",
+  };
+
+  it("takes currency_code on an edit as on a new one", async () => {
+    expect((await api("POST", "resources/bankTransactions", line)).currencyCode).toBe("JPY");
+    await api("PUT", "resources/bankTransactions/own-1", { currency_code: "USD" });
+    expect((await api("GET", "resources/bankTransactions/own-1")).currencyCode).toBe("USD");
+  });
+
+  it("is saved once when sent twice, and a different one can't take its ID", async () => {
+    await api("POST", "resources/bankTransactions", line);
+    await api("POST", "resources/bankTransactions", line);
+    const other = await app.request("POST", "/api/resources/bankTransactions", {
+      ...line,
+      amount: "75.00",
+    });
+    expect(other.status).toBe(409);
+    const saved = await api("GET", "resources/bankTransactions");
+    expect(saved.map((t: { amount: string }) => t.amount)).toEqual(["15.00"]);
+  });
+});

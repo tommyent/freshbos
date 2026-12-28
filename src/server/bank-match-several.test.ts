@@ -546,7 +546,7 @@ describe("matching one bank transaction to several records", () => {
       const records = [await fee("40.00"), await fee("30.00")];
       await several(tx, records);
       await api("DELETE", `resources/expenses/${records[1]!.sourceId}`);
-      expect(deletedMatch(tx)).toEqual({ matchType: "multiple" });
+      expect(deletedMatch(tx)).toEqual({ matchType: "multiple", records, lines: [tx] });
       if (again === "several") await several(tx, [records[0]!, await fee("30.00")]);
       else await request("POST", `banking/transactions/${tx}/match`, await fee("70.00"));
       expect(deletedMatch(tx)).toBeUndefined();

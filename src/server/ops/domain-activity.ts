@@ -400,6 +400,8 @@ const NOTIFICATION_MONTHS = 5;
  * "Payment received" or "didn't go through"; #696).
  */
 const QUIET_EVENTS = new Set([
+  // What a dispute took off each payment: `payments.disputed` is the news.
+  "payments.dispute_part",
   "auth.login",
   "auth.two_factor.failed",
   "auth.profile.update",
@@ -888,6 +890,12 @@ function buildNotification(
       title =
         `${stringOrNull(p.actorName) ?? "Someone"} added you to the project ${proj?.title || stringOrNull(p.projectTitle) || ""}`.trim();
       linkUrl = entitySourceId ? `/projects/${entitySourceId}` : "/projects";
+    } else if (ev.type === "payments.disputed") {
+      entityType = "invoice";
+      entitySourceId = stringOrNull(p.invoiceSourceId);
+      title = String(p.title);
+      message = String(p.message);
+      linkUrl = entitySourceId ? `/invoices/${entitySourceId}` : "/payments";
     } else if (ev.type === "payments.refunded" || ev.type === "payments.refund_not_applied") {
       entityType = "invoice";
       entitySourceId = stringOrNull(p.invoiceSourceId);

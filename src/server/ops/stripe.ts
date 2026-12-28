@@ -12,7 +12,8 @@
  * checkout.session.completed in setup mode / setup_intent.succeeded / setup_intent.setup_failed (a
  * card or bank account saved without a payment: src/server/payments/card-setup.ts), and charge.refunded /
  * refund.created / refund.updated / refund.failed (refunds, including ones made in the Stripe
- * dashboard: see src/server/payments/refunds.ts), and charge.updated (Stripe's fee on a payment, once
+ * dashboard: see src/server/payments/refunds.ts), charge.dispute.* (a client disputed a payment with
+ * their bank: see src/server/payments/disputes.ts), and charge.updated (Stripe's fee on a payment, once
  * its balance transaction is ready: see src/server/payments/stripe-fees.ts).
  */
 import { metadataKind, metadataValue } from "../payments/metadata";
@@ -56,6 +57,7 @@ import {
   sharedChargeOrders,
   stripeOrderForPaymentIntent,
 } from "../payments/refunds";
+import { recordDispute } from "../payments/disputes";
 import {
   recordVirtualTerminalFailure,
   recordVirtualTerminalPayment,
@@ -75,6 +77,7 @@ import {
   paymentMethodTypeFromIntent,
   savedMethodFromPaymentIntent,
   listStripeRefunds,
+  parseStripeDispute,
   parseStripeRefund,
   verifyStripeSignature,
 } from "../stripe";
@@ -84,7 +87,14 @@ import {
   portalAllocations,
   recordPortalInvoicesPayment,
 } from "./client-portal-pay";
-import { businessTagOf, currencyNumber, getStripeConfig, sumMinor, taxFor } from "./public-shared";
+import {
+  businessTagOf,
+  currencyNumber,
+  getStripeConfig,
+  mayBeEarly,
+  sumMinor,
+  taxFor,
+} from "./public-shared";
 import { refreshStripeAccountCurrencies } from "../payments/stripe-currencies";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
@@ -150,13 +160,14 @@ async function handleWebhook(
   if (!(await verifyStripeSignature(rawBody, signature, stripe.webhookSecret)))
     throw new OpError(400, "Invalid signature");
 
-  let event: { id?: string; type?: string; data?: { object?: CheckoutSession } };
+  let event: { id?: string; type?: string; created?: number; data?: { object?: CheckoutSession } };
   try {
     event = JSON.parse(rawBody);
   } catch {
     throw new OpError(400, "Invalid JSON");
   }
   const type = String(event.type ?? "");
+  const early = mayBeEarly(Number(event.created) * 1000);
   // Another business on this install that shares the Stripe account made this object: Stripe sends
   // every event to every endpoint, and it's theirs to record, never this one's (#826).
   const object = (event.data?.object ?? {}) as Record<string, any>;
@@ -204,7 +215,14 @@ async function handleWebhook(
     if (filled) recordFeeExpenses(db, services.recordEvent);
     return { ok: true as const, ...(filled ? { feesFilled: filled } : { ignored: true }) };
   }
-  if (REFUND_EVENTS.has(type)) return refundEvent(ctx, stripe, type, event.data?.object ?? {});
+  if (REFUND_EVENTS.has(type))
+    return refundEvent(ctx, stripe, type, event.data?.object ?? {}, early);
+  if (type.startsWith("charge.dispute.")) {
+    const dispute = parseStripeDispute(event.data?.object);
+    if (dispute && recordDispute(db, sqlite, services.recordEvent, dispute))
+      return { ok: true as const };
+    return ignoreUnlessUnrecorded(ctx, stripe, dispute?.taken.paymentIntentId, early);
+  }
   if (type === "payment_method.detached") {
     const paymentMethodId = stringOrNull(event.data?.object?.id);
     if (paymentMethodId) forgetPaymentMethod(db, paymentMethodId);
@@ -238,6 +256,26 @@ async function handleWebhook(
     id: event.id ? String(event.id) : null,
     type,
   });
+}
+
+/**
+ * The answer to a refund or dispute that is about nothing recorded here. Stripe sends events in any
+ * order: refused, one about a payment BosBooks hasn't recorded yet is sent again (mayBeEarly). Its
+ * test cards dispute a payment before they report it.
+ */
+async function ignoreUnlessUnrecorded(
+  ctx: OpContext,
+  stripe: StripeConfig,
+  paymentIntentId: string | null | undefined,
+  early: boolean,
+) {
+  const intent =
+    early && paymentIntentId && !stripeOrderForPaymentIntent(ctx.db, paymentIntentId)
+      ? await getStripePaymentIntentFull(stripe, paymentIntentId)
+      : null;
+  if (metadataValue(intent?.metadata, "business") === businessTagOf(ctx))
+    throw new OpError(503, "The payment isn't recorded yet");
+  return { ok: true as const, ignored: true };
 }
 
 /** What recording a PaymentIntent's outcome needs: an op's context, or the alarm's. */
@@ -1139,6 +1177,7 @@ async function refundEvent(
   stripe: StripeConfig,
   type: string,
   object: Record<string, any>,
+  early: boolean,
 ) {
   const { db, services } = ctx;
   let fromEvent: StripeRefund[];
@@ -1162,7 +1201,7 @@ async function refundEvent(
     // None of the invoices took their part of one charge: a credit for each (#909).
     if (keptCreditsOf(db, "Stripe", paymentIntentId).length > 1)
       return sharedChargeRefundEvent(ctx, stripe, type, paymentIntentId, null);
-    return refundKeptCredit(ctx, stripe, paymentIntentId, fromEvent);
+    return refundKeptCredit(ctx, stripe, paymentIntentId, fromEvent, early);
   }
   if (isSharedCharge(order))
     return sharedChargeRefundEvent(ctx, stripe, type, paymentIntentId, payment);
@@ -1214,6 +1253,7 @@ async function refundKeptCredit(
   stripe: StripeConfig,
   paymentIntentId: string,
   fromEvent: StripeRefund[],
+  early: boolean,
 ) {
   const { db, services } = ctx;
   const apply = (incoming: StripeRefund[], authoritative: boolean) =>
@@ -1226,8 +1266,7 @@ async function refundKeptCredit(
         timeZone: getBusinessProfile(db).timezone,
       }),
     );
-  // Nothing is asked of Stripe for a charge that isn't a kept credit.
-  if (!apply([], false)) return { ok: true as const, ignored: true };
+  if (!apply([], false)) return ignoreUnlessUnrecorded(ctx, stripe, paymentIntentId, early);
   let incoming = fromEvent;
   let authoritative = false;
   try {

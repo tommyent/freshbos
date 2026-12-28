@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { creditNotes } from "../../db/schema";
+import { importRecordBatch, recordSourceExport } from "../../importers/records";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 
 let t: ReturnType<typeof createTestApp> | undefined;
@@ -48,6 +49,44 @@ describe("next document number", () => {
     expect(await next("estimates")).toBe("EST-101");
     // Estimates and invoices are numbered separately.
     expect(await next("invoices")).toBe("INV-0101");
+  });
+
+  it("continues the newest number after a FreshBooks import, which sends the newest first", async () => {
+    t = createTestApp();
+    const app = t;
+    await app.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER });
+    const importedAt = "2026-06-06T00:00:00Z";
+    const identity = {
+      userSourceId: "1",
+      accountSourceId: "1",
+      businessSourceId: "1",
+      baseCurrency: "USD",
+      timezone: "UTC",
+    };
+    recordSourceExport(app.sqlite, { id: "export-1", createdAt: importedAt });
+    const write = (endpoint: string, records: unknown[]) =>
+      importRecordBatch(
+        { sqlite: app.sqlite, importedAt, identity },
+        { exportId: "export-1", mode: "merge" },
+        endpoint,
+        records,
+      );
+    write("clients", [{ id: 90, organization: "Globex", vis_state: 0 }]);
+    const invoice = (id: number, invoice_number: string) => ({
+      id,
+      invoice_number,
+      customerid: 90,
+      vis_state: 0,
+      create_date: "2026-05-02",
+      amount: { amount: "10.00", code: "USD" },
+    });
+    write("invoices", [
+      invoice(1002, "2026-002"),
+      invoice(1001, "2026-001"),
+      invoice(98, "2019-041"),
+    ]);
+    const next = (await app.request("GET", "/api/invoices/next-number")).json.data.number;
+    expect(next).toBe("2026-003");
   });
 
   it("continues the last credit's number, prefix and all", async () => {

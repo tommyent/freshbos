@@ -634,7 +634,7 @@ describe("Restoring a deleted time invoice (#242)", () => {
     const refused = await restore(first);
     expect(refused.status).toBe(409);
     expect(JSON.stringify(refused.json)).toContain(
-      "its flat-rate project Site would be billed more than its price of 1000.00",
+      "The flat-rate project Site would be billed more than its price of 1000.00",
     );
     expect(invoiceRow(t, first)?.visibilityState).toBe(1);
     await t.request("DELETE", `/api/resources/invoices/${more}`);

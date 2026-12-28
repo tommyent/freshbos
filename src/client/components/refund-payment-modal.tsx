@@ -13,6 +13,7 @@ import { ApiError, apiGet, apiSend } from "../lib/api";
 import type { GenericRow } from "../lib/api";
 import { useCanRequest } from "../lib/can";
 import { formatDate, money } from "../lib/format";
+import { isDispute } from "../lib/payment-history";
 import { Field, Modal } from "./form-bits";
 import { MoneyInput, Select } from "./inputs";
 import { useToast } from "./toast";
@@ -87,6 +88,15 @@ export function hasRefundableLeft(p: PaymentLike & { amount?: unknown }): boolea
 export function refundedLabel(p: PaymentLike, currency: string): string | null {
   const refunded = Number(p.rawJson?.refunded_amount ?? 0);
   if (!(refunded > 0)) return null;
+  // What the client's bank took (a Stripe dispute's id) isn't a refund of ours.
+  const list = p.rawJson?.stripe_refunds;
+  const disputed = (Array.isArray(list) ? list : [])
+    .filter((r) => isDispute(r?.id))
+    .reduce((sum, r) => sum + Number(r.amount), 0);
+  if (disputed > 0) {
+    const ours = refunded - disputed;
+    return `Disputed: ${money(disputed, currency)} taken back${ours > 0.0005 ? `, ${money(ours, currency)} refunded` : ""}`;
+  }
   const original = Number(p.rawJson?.original_amount ?? 0);
   return original > 0 && refunded >= original
     ? `Refunded in full (${money(refunded, currency)})`

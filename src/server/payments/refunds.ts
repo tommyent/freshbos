@@ -130,10 +130,14 @@ export function stripeOrderForPayment(
 /**
  * True when one Stripe charge paid several invoices (the client portal's "Pay outstanding
  * invoices", or several invoices paid with the saved card). Its refunds are shared out across the
- * invoices' payments by applySharedChargeRefunds.
+ * invoices' payments by applySharedChargeRefunds. So are those of a charge the client disputed
+ * (disputes.ts): each takes only what is left, and the owner hears about the rest.
  */
 export function isSharedCharge(order: OrderRow): boolean {
-  return isRecord(order.rawJson) && order.rawJson.shared_charge === true;
+  return (
+    isRecord(order.rawJson) &&
+    (order.rawJson.shared_charge === true || order.rawJson.disputed === true)
+  );
 }
 
 /** The PaymentIntent a Stripe order charged; null for an order without one. */

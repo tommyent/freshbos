@@ -316,6 +316,13 @@ export function publicBase(ctx: Pick<OpContext, "env" | "request">): string {
   return appBaseUrl(ctx.env.appUrl, ctx.request.url);
 }
 
+/**
+ * Whether a gateway's event of `time` may be about a payment that isn't recorded yet: its first day.
+ * A payment whose own event got lost is recorded within hours (../payments/checkout-reconcile.ts), and
+ * a gateway stops sending events to an address that keeps refusing them.
+ */
+export const mayBeEarly = (time: number) => !(Date.now() - time > 24 * 60 * 60 * 1000);
+
 /** Per-IP rate limit for public endpoints. Throws 429. */
 export function publicRateLimit(
   ctx: Pick<OpContext, "request" | "sqlite">,

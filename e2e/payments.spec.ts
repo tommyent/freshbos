@@ -99,6 +99,7 @@ test("credit note applied to an invoice", async ({ page }) => {
   await page.getByText("Credits", { exact: true }).first().click();
   await page.getByRole("button", { name: "+ New Credit" }).click();
   const newCredit = page.getByRole("dialog", { name: /^New Credit for / });
+  await newCredit.getByLabel("Credit Type").selectOption("Credit Note");
   await newCredit.getByLabel("Amount", { exact: true }).fill("50");
   await newCredit.getByRole("button", { name: "Save Credit" }).click();
   await expect(newCredit).toBeHidden();
@@ -114,6 +115,45 @@ test("credit note applied to an invoice", async ({ page }) => {
   await expect
     .poll(async () => (await invoiceRow(page, invoice.sourceId)).outstanding)
     .toBe("30.00");
+});
+
+test("a new credit on the client's page counts as money received only as a prepayment", async ({
+  page,
+}) => {
+  const client = await createClient(page);
+  const received = async () =>
+    (
+      await api(
+        page,
+        "GET",
+        `/api/reports/payments-collected?start=${today()}&end=${today()}&currency=USD&clients=${client.sourceId}`,
+      )
+    ).summaryCards[0].value;
+  const dialog = page.getByRole("dialog", { name: /^New Credit for / });
+  const open = async () => {
+    await page.goto(`/clients/${client.sourceId}`);
+    await page.getByText("Credits", { exact: true }).first().click();
+    await page.getByRole("button", { name: "+ New Credit" }).click();
+  };
+
+  await open();
+  await dialog.getByLabel("Amount", { exact: true }).fill("135");
+  await dialog.getByRole("button", { name: "Save Credit" }).click();
+  await expect(dialog.getByLabel("Credit Type")).toBeFocused();
+  await dialog.getByLabel("Credit Type").selectOption("Credit Note");
+  await dialog.getByLabel("Description / Notes").fill("Goodwill for late delivery");
+  await dialog.getByRole("button", { name: "Save Credit" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("main")).toContainText("$135.00");
+  expect(await received()).toBe(0);
+
+  await open();
+  await dialog.getByLabel("Credit Type").selectOption("Prepayment");
+  await dialog.getByLabel("Amount", { exact: true }).fill("50");
+  await dialog.getByRole("button", { name: "Save Credit" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("main")).toContainText("$185.00");
+  expect(await received()).toBe(50);
 });
 
 test("editing a credit note shows a saved tax missing from Settings", async ({ page }) => {

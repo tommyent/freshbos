@@ -98,10 +98,12 @@ import { getPayPalConfig, getStripeCheckoutConfig, getStripeConfig } from "../op
 import { runFeeExpensesStep } from "../payments/fee-expenses";
 import { runStripeCurrenciesStep, stripeCurrenciesPendingAt } from "../payments/stripe-currencies";
 import { paypalReconcilePendingAt, runPayPalReconcileStep } from "../ops/paypal";
+import { refundsPendingAt, runRefundStep } from "../ops/payment-refunds";
 import {
   runSavedChargeReconcileStep,
   savedChargesPendingAt,
 } from "../payments/saved-charge-reconcile";
+import { runTypedChargeStep, typedChargesPendingAt } from "../payments/virtual-terminal";
 import { prepareSetupCode } from "../ops/setup";
 import { ingestReceiptEmail } from "../receipts/inbox";
 import type { InboundReceiptEmail, IngestResult } from "../receipts/types";
@@ -631,10 +633,13 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
         getStripeCheckoutConfig(this.services)
           ? earliest(
               earliest(checkoutReconcilePendingAt(this.db), cardSetupPendingAt(this.db)),
-              savedChargesPendingAt(this.db),
+              earliest(savedChargesPendingAt(this.db), typedChargesPendingAt(this.db)),
             )
           : null,
-        getPayPalConfig(this.services) ? paypalReconcilePendingAt(this.db) : null,
+        earliest(
+          getPayPalConfig(this.services) ? paypalReconcilePendingAt(this.db) : null,
+          refundsPendingAt(this.db),
+        ),
       );
     } catch {
       return null;
@@ -735,7 +740,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       hosts: freshbooksHosts(this.config.runtimeEnv),
       // Imported invoices already took their stock in FreshBooks: record it without changing counts.
       onCompleted: () => baselineAllInventory(this.db),
-      onRecordsDeleted: (endpointId, records) =>
+      refreshBalances: (endpointId, records) =>
         refreshAfterFreshBooksDeletions(this.db, endpointId, records),
       db: this.db,
     });
@@ -800,6 +805,13 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       services: this.services,
       stripe: getStripeCheckoutConfig(this.services),
     });
+    // Typed cards the browser never told BosBooks about, whose webhook never came. Never throws.
+    const typedChargesAt = await runTypedChargeStep({
+      db: this.db,
+      sqlite: this.sqlite!,
+      recordEvent: this.services.recordEvent,
+      stripe: getStripeCheckoutConfig(this.services),
+    });
     // After recurring invoices, so an invoice issued today is looked at too.
     let remindersAt: number | null = null;
     try {
@@ -840,6 +852,12 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       sqlite: this.sqlite!,
       services: this.services,
       stripe: getStripeCheckoutConfig(this.services),
+    });
+    // Refunds whose answer was lost and whose webhook never came. Never throws.
+    const refundsAt = await runRefundStep({
+      db: this.db,
+      env: this.services.env,
+      services: this.services,
     });
     // Stripe's processing fee on recent payments recorded without one (#447). Never throws.
     const stripeFeesAt = await runStripeFeeStep({
@@ -951,7 +969,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       earliest(
         earliest(earliest(recurringAt, recurringExpensesAt), earliest(remindersAt, notifyAt)),
         earliest(
-          earliest(retriesAt, savedChargesAt),
+          earliest(earliest(retriesAt, savedChargesAt), earliest(typedChargesAt, refundsAt)),
           earliest(earliest(checkoutsAt, cardSetupsAt), paypalAt),
         ),
       ),

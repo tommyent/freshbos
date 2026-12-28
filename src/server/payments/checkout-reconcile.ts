@@ -12,13 +12,15 @@
  * - The Durable Object alarm does the same for every remembered Checkout without a recorded payment:
  *   an hour after it started, then when Stripe expires it (24 hours by default). Expired ones are
  *   forgotten.
+ * - A checkout link's sale has no invoice until it's paid, so the link remembers its Checkouts
+ *   (`raw_json.open_checkouts`: each session's next look), and the alarm looks at them the same way.
  *
  * Recording is once-only either way: the webhook and this path share recordCheckoutSession and its
  * `session:<id>` marker, written in the same transaction as the payment.
  */
 import { eq, sql } from "drizzle-orm";
 import type { DatabaseClient, SqliteDatabase } from "../../db/client";
-import { invoices } from "../../db/schema";
+import { checkoutLinks, invoices } from "../../db/schema";
 import { isRecord, stringOrNull } from "../app-helpers";
 import { markCheckoutClearing, recordCheckoutSession } from "../ops/stripe";
 import type { CheckoutRecorder } from "../ops/stripe";
@@ -111,8 +113,60 @@ export function checkoutReconcilePendingAt(db: DatabaseClient, now = Date.now())
     .from(invoices)
     .where(UNRECORDED)
     .get();
-  if (!row || row.at === null || row.at === undefined) return null;
-  return Math.max(Number(row.at), now);
+  const times = linkCheckouts(db).map((c) => c.at);
+  if (row && row.at !== null && row.at !== undefined) times.push(Number(row.at));
+  return times.length ? Math.max(Math.min(...times), now) : null;
+}
+
+/** Checkouts a link remembers at most: past this, the oldest are left to their webhook alone. */
+const LINK_CHECKOUTS_MAX = 200;
+
+/** The checkout links' Checkouts not known to be paid or expired yet, the first due first. */
+function linkCheckouts(db: DatabaseClient) {
+  return db
+    .select({ linkSourceId: checkoutLinks.sourceId, rawJson: checkoutLinks.rawJson })
+    .from(checkoutLinks)
+    .where(sql`json_extract(${checkoutLinks.rawJson}, '$.open_checkouts') IS NOT NULL`)
+    .all()
+    .flatMap(({ linkSourceId, rawJson }) =>
+      Object.entries(openCheckoutsOf(rawJson)).map(([sessionId, at]) => ({
+        linkSourceId,
+        sessionId,
+        at,
+      })),
+    )
+    .sort((a, b) => a.at - b.at);
+}
+
+function openCheckoutsOf(rawJson: unknown): Record<string, number> {
+  const raw = isRecord(rawJson) ? rawJson : {};
+  return isRecord(raw.open_checkouts) ? (raw.open_checkouts as Record<string, number>) : {};
+}
+
+/** Remembers a checkout link's Checkout, to be looked at `at` (epoch ms); null forgets it. */
+export function rememberLinkCheckout(
+  db: DatabaseClient,
+  linkSourceId: string,
+  sessionId: string,
+  at: number | null,
+) {
+  const row = db
+    .select({ rawJson: checkoutLinks.rawJson })
+    .from(checkoutLinks)
+    .where(eq(checkoutLinks.sourceId, linkSourceId))
+    .get();
+  if (!row) return;
+  const { open_checkouts: _old, ...rest } = isRecord(row.rawJson) ? row.rawJson : {};
+  const { [sessionId]: _this, ...others } = openCheckoutsOf(row.rawJson);
+  const open = Object.entries(at === null ? others : { ...others, [sessionId]: at });
+  db.update(checkoutLinks)
+    .set({
+      rawJson: open.length
+        ? { ...rest, open_checkouts: Object.fromEntries(open.slice(-LINK_CHECKOUTS_MAX)) }
+        : rest,
+    })
+    .where(eq(checkoutLinks.sourceId, linkSourceId))
+    .run();
 }
 
 /** Changes the invoice's remembered Checkout, if it is still `sessionId`; null forgets it. */
@@ -166,32 +220,45 @@ export async function runCheckoutReconcileStep(
       bySession.set(row.sessionId, [...(bySession.get(row.sessionId) ?? []), row.sourceId]);
     }
     for (const [sessionId, invoiceIds] of bySession) {
-      let next: Record<string, unknown> | null;
-      try {
-        const prior = await settlePriorCheckout(deps, stripe, sessionId);
-        if (prior.state === "recorded") continue;
-        if (prior.state === "open") {
-          const expires = prior.session.expiresAt ? prior.session.expiresAt * 1000 : 0;
-          // Look again just after Stripe expires it; it may be paid until then.
-          next = { check_at: Math.max(now + RETRY_CHECK_MS, expires + 60_000) };
-        } else if (prior.state === "clearing") {
-          next = { check_at: now + CLEARING_CHECK_MS };
-        } else {
-          next = null;
-        }
-      } catch (err) {
-        deps.services.recordEvent("stripe.checkout_reconcile_failed", "stripe-reconcile", {
-          checkoutSessionId: sessionId,
-          message: (err instanceof Error ? err.message : String(err)).slice(0, 300),
-        });
-        next = { check_at: now + RETRY_CHECK_MS };
-      }
-      for (const id of invoiceIds) updateRemembered(db, id, sessionId, next);
+      const next = await lookAt(deps, stripe, sessionId, now);
+      if (next === "recorded") continue;
+      for (const id of invoiceIds)
+        updateRemembered(db, id, sessionId, next === null ? null : { check_at: next });
+    }
+    for (const c of linkCheckouts(db)
+      .filter((c) => c.at <= now)
+      .slice(0, BATCH)) {
+      const next = await lookAt(deps, stripe, c.sessionId, now);
+      rememberLinkCheckout(db, c.linkSourceId, c.sessionId, next === "recorded" ? null : next);
     }
     return checkoutReconcilePendingAt(db, now);
   } catch (err) {
     console.error("[BosBooks] Reconciling Stripe Checkouts failed", err);
     return null;
+  }
+}
+
+/** Settles one remembered Checkout. Returns when to look again (epoch ms), or null to forget it. */
+async function lookAt(
+  deps: CheckoutRecorder,
+  stripe: StripeConfig,
+  sessionId: string,
+  now: number,
+): Promise<number | null | "recorded"> {
+  try {
+    const prior = await settlePriorCheckout(deps, stripe, sessionId);
+    if (prior.state === "recorded") return "recorded";
+    if (prior.state === "clearing") return now + CLEARING_CHECK_MS;
+    if (prior.state !== "open") return null;
+    const expires = prior.session.expiresAt ? prior.session.expiresAt * 1000 : 0;
+    // Look again just after Stripe expires it; it may be paid until then.
+    return Math.max(now + RETRY_CHECK_MS, expires + 60_000);
+  } catch (err) {
+    deps.services.recordEvent("stripe.checkout_reconcile_failed", "stripe-reconcile", {
+      checkoutSessionId: sessionId,
+      message: (err instanceof Error ? err.message : String(err)).slice(0, 300),
+    });
+    return now + RETRY_CHECK_MS;
   }
 }
 

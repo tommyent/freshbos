@@ -8,10 +8,10 @@
  * - GET /api/portal/pay-saved[?token=…]: the usable default (or null) and all usable methods.
  *   Signed-out visitors see none. With an invoice token, the invoice must be theirs and payable now.
  * - Both POST forms take an optional savedMethodId. Only its absence means "use the default".
- * - POST /api/portal/pay-saved { invoices: [{ token, amount? }], requestId }: several of them in one
+ * - POST /api/portal/pay-saved { invoices: [{ token, amount }], requestId }: several of them in one
  *   charge, recorded one payment per invoice (#604, ../payments/portal-saved-multi.ts). All in one
  *   currency; nothing is charged unless every invoice can be paid.
- * - POST /api/portal/pay-saved { token, amount?, requestId }: charges it for one invoice. The amount
+ * - POST /api/portal/pay-saved { token, amount, requestId }: charges it for one invoice. The amount
  *   follows the invoice's own rules (balance, deposit, installment, partial), checked like Checkout,
  *   and is charged in a step Stripe can charge (#523). A Checkout the client left open for the
  *   invoice is closed first, so it can't be paid as well (#344). The invoice is marked pending before
@@ -67,19 +67,25 @@ export const PortalSavedPayInfoInput = z.object({
   token: z.string().min(1).max(200).optional(),
 });
 
-const Amount = z
-  .union([z.number(), z.string().max(40)])
-  .optional()
-  .nullable();
+/** What the page shows. This charges straight away, so it never falls back to the balance as it is now. */
+const Amount = z.union([z.number(), z.string().min(1).max(40)]);
+const CurrencyCode = z.string().length(3);
 
 export const PortalSavedPayInput = z
   .object({
     /** One invoice… */
     token: z.string().min(1).max(200).optional(),
-    amount: Amount,
+    amount: Amount.optional(),
+    currencyCode: CurrencyCode.optional(),
     /** …or several, paid together in one charge (#604). */
     invoices: z
-      .array(z.object({ token: z.string().min(1).max(200), amount: Amount }))
+      .array(
+        z.object({
+          token: z.string().min(1).max(200),
+          amount: Amount,
+          currencyCode: CurrencyCode,
+        }),
+      )
       .min(1)
       .max(MAX_PORTAL_INVOICES)
       .optional(),
@@ -89,6 +95,9 @@ export const PortalSavedPayInput = z
   })
   .refine((v) => Boolean(v.token) !== Boolean(v.invoices), {
     message: "Send one invoice token or a list of invoices.",
+  })
+  .refine((v) => !v.token || (v.amount !== undefined && v.currencyCode), {
+    message: "Enter the amount to pay and its currency.",
   });
 
 /** The one currency a saved bank debit takes (ACH in USD, PAD in CAD, SEPA in EUR); a card takes any. */
@@ -187,7 +196,9 @@ export const portalPaySaved = defineOp({
     const stripe = getStripeCheckoutConfig(ctx);
     if (!stripe)
       throw new OpError(501, "Online payment is not available.", { code: "payment_unavailable" });
-    const items = input.invoices ?? [{ token: input.token!, amount: input.amount }];
+    const items = input.invoices ?? [
+      { token: input.token!, amount: input.amount, currencyCode: input.currencyCode },
+    ];
     if (items.length > 1)
       return payMany(ctx, auth, stripe, items, input.requestId, input.savedMethodId);
     // Checked before queueing (404 for another client's invoice, the amount's rules), so a bad
@@ -266,7 +277,7 @@ async function payMany(
   ctx: OpContext,
   auth: PortalAuth,
   stripe: StripeConfig,
-  items: Array<{ token: string; amount?: string | number | null }>,
+  items: Parameters<typeof allocate>[2],
   requestId: string,
   savedMethodId?: string,
 ) {

@@ -117,7 +117,9 @@ export function nextDocumentNumber(
     .select({ number: c.number })
     .from(c.table)
     .where(sql`trim(coalesce(${c.number}, '')) <> ''`)
-    .orderBy(desc(c.id))
+    // Ids count up in the order documents are made, here and in FreshBooks. Rows don't: a FreshBooks
+    // import writes the newest first.
+    .orderBy(sql`cast(${c.sourceId} as integer) desc`, desc(c.id))
     .limit(1)
     .get()?.number;
   const parts = (last ? splitDocumentNumber(last.trim()) : null) ?? {

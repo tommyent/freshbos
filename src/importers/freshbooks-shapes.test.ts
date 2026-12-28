@@ -3,9 +3,12 @@
  * was a bug found by importing the fake business in src/server/freshbooks/fake-freshbooks.ts.
  */
 import Database from "better-sqlite3";
+import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { migrateDatabase } from "../db/migrations";
+import * as schema from "../db/schema";
 import { parsePage } from "../server/freshbooks/client";
+import { clearCardChargeFor } from "../server/payments/saved-cards";
 import { allFreshBooksEndpoints } from "../shared/freshbooks-endpoints";
 import { refOrNull, sourceId } from "./context";
 import type { ImportContext } from "./context";
@@ -217,6 +220,36 @@ describe("the category that comes with an expense", () => {
     expect(categories()).toEqual([{ id: "4", category: "Studio rent" }]);
     importInto(c, "refresh", "expenses", expense(78));
     expect(categories()).toEqual([{ id: "4", category: "Rent" }]);
+  });
+
+  it("keeps a payment still going through when an import overwrites its invoice", () => {
+    const c = ctx();
+    const amount = { amount: "100.00", code: "USD" };
+    const invoice = (notes: string) => ({
+      id: 5,
+      invoiceid: 5,
+      invoice_number: "INV-5",
+      amount,
+      outstanding: amount,
+      notes,
+      create_date: "2026-01-02",
+    });
+    const raw = () =>
+      sqlite!.prepare("SELECT raw_json AS raw FROM invoices").get() as { raw: string };
+    importInto(c, "merge", "invoices", invoice("first"));
+    const autobill = { status: "pending", paymentIntentId: "pi_1" };
+    // Stripe's answer was lost, so the charge's id isn't known yet.
+    const card_charge = { status: "pending", paymentIntentId: null, requestId: "request-1" };
+    c.sqlite
+      .prepare(
+        "UPDATE invoices SET raw_json = json_set(raw_json, '$.autobill', json(?), '$.card_charge', json(?), '$.old', 1)",
+      )
+      .run(JSON.stringify(autobill), JSON.stringify(card_charge));
+    importInto(c, "refresh", "invoices", invoice("second"));
+    expect(JSON.parse(raw().raw)).toMatchObject({ ...invoice("second"), autobill });
+    expect(JSON.parse(raw().raw)).not.toHaveProperty("old");
+    clearCardChargeFor(drizzle(sqlite!, { schema }), "5", "pi_2", "request-1");
+    expect(JSON.parse(raw().raw)).toEqual({ ...invoice("second"), autobill });
   });
 
   it.each(["merge", "refresh"] as const)(

@@ -210,6 +210,13 @@ vi.doMock("cloudflare:workers", () => ({
     return (requestBackend.getStore() ?? last)?.env ?? {};
   },
   exports: { FreshbosDatabaseDO: databaseNamespace, FreshbosDirectoryDO: directoryNamespace },
+  /** For a test that also starts the real object (its alarm) on the app's database. */
+  DurableObject: class {
+    constructor(
+      public ctx: unknown,
+      public env: unknown,
+    ) {}
+  },
 }));
 
 const API_DIR = fileURLToPath(new URL("../routes/api", import.meta.url));

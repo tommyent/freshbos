@@ -27,6 +27,8 @@ import {
   businessResources,
   clients,
   expenseCategories,
+  invoiceLines,
+  invoices,
   timeEntries,
 } from "../../db/schema";
 import type { DatabaseClient } from "../../db/client";
@@ -98,6 +100,8 @@ import {
 } from "../services/auth-service";
 import { generateNow, resumeClientTemplates, resumeTemplateSchedule } from "../recurring/recurring";
 import { getStripeCheckoutConfig } from "./public-shared";
+import { closeOtherPayments } from "./virtual-terminal";
+import { oneAtATime } from "../payments/charge-lock";
 import { sendReminderNow } from "../reminders/reminders";
 import {
   generateRetainerInvoice,
@@ -674,6 +678,14 @@ function createBankTransaction(
   const matchedExpenseSourceId = stringOrNull(
     body.matchedExpenseSourceId ?? body.matched_expense_source_id,
   );
+  // The same line sent again is the saved one; a different line needs its own ID.
+  const saved = getResource(ctx.db, "bankTransactions", sourceId);
+  if (saved) {
+    const same = { bankConnectionSourceId, date, amount, currencyCode };
+    if (Object.entries(same).some(([key, value]) => saved[key as keyof typeof saved] !== value))
+      throw new OpError(409, `A different bank transaction already has the ID ${sourceId}`);
+    return saved;
+  }
   if (matchedExpenseSourceId) assertExpenseUnmatched(ctx.db, matchedExpenseSourceId, sourceId);
   // In an account with its own ledger account a match posts on the transaction's date.
   if (matchedExpenseSourceId) assertBankMatchUnlocked(ctx.db, { bankConnectionSourceId, date });
@@ -1357,6 +1369,40 @@ function assertExpenseUnmatched(db: DatabaseClient, expenseSourceId: string, txS
     throw new OpError(409, "That expense is already matched to another bank transaction");
 }
 
+/**
+ * Before an invoice moves to another client: a card form or Stripe page still open for the current one
+ * is closed, so their payment, and a card they asked to save, can't end up with the other client.
+ * Refused when someone else saved the invoice while Stripe was answering.
+ */
+async function closeBeforeMove(ctx: OpContext, sourceId: string, clientSourceId: string | null) {
+  const stripe = getStripeCheckoutConfig(ctx.services);
+  if (!stripe) return;
+  const load = () => ctx.db.select().from(invoices).where(eq(invoices.sourceId, sourceId)).get();
+  // The payment that is closed is noted in rawJson. updatedAt has no parts of a second, so the lines
+  // are compared themselves.
+  const version = () =>
+    recordVersion({
+      ...load(),
+      rawJson: null,
+      lines: ctx.db
+        .select()
+        .from(invoiceLines)
+        .where(eq(invoiceLines.invoiceSourceId, sourceId))
+        .orderBy(invoiceLines.id)
+        .all(),
+    });
+  const read = load();
+  if (!read || read.clientSourceId === clientSourceId) return;
+  const before = version();
+  await oneAtATime(ctx.db, sourceId, async () => {
+    const inv = load();
+    if (inv) await closeOtherPayments(ctx, stripe, inv);
+    // Compared with what this save was checked against, before it waited for its turn.
+    if (version() !== before)
+      throw new OpError(409, editConflictMessage("invoices"), { conflict: true });
+  });
+}
+
 async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResourceInput>) {
   const { db } = ctx;
   const resource = writableResource(ctx, "PUT", input);
@@ -1406,7 +1452,10 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
     clientIdOf(body) !== stringOrNull(existingRecord.clientSourceId)
   )
     assertClientBillable(db, body, resource);
-  if (resource === "invoices") assertInvoiceWritable(existingRecord, input.body);
+  if (resource === "invoices") {
+    assertInvoiceWritable(existingRecord, input.body);
+    if (clientIdOf(body) !== null) await closeBeforeMove(ctx, sourceId, clientIdOf(body));
+  }
   if (resource === "payments") assertPaymentNotDeleted(existingRecord, input.body);
   const currentRaw = isRecord(existingRecord.rawJson) ? existingRecord.rawJson : {};
 
@@ -1556,7 +1605,9 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
     );
     if (settingNewExpenseMatch) assertExpenseUnmatched(db, newExpenseMatch!, sourceId);
     const currencyCode =
-      stringOrNull(body.currencyCode ?? existingRecord.currencyCode)?.toUpperCase() ?? null;
+      stringOrNull(
+        body.currencyCode ?? body.currency_code ?? existingRecord.currencyCode,
+      )?.toUpperCase() ?? null;
     // Reconciliation treats an imported line without a code as the business currency.
     const baseCurrency = getBusinessProfile(db).currency.toUpperCase();
     const effectiveCurrency = currencyCode || baseCurrency;

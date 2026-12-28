@@ -949,8 +949,8 @@ describe("refused saves, blank ids, concurrency, scoping, and visibility", () =>
       }),
     );
 
-    const pay = async (clientSourceId: string, email: string, invSourceId: string) => {
-      const token = getOrCreatePublicToken(app.sqlite, "invoice", invSourceId);
+    const pay = async (clientSourceId: string, email: string, inv: typeof inv1) => {
+      const token = getOrCreatePublicToken(app.sqlite, "invoice", inv.sourceId);
       const sess = createClientPortalSession(app.sqlite, clientSourceId, email);
       const res = await app.app.request("https://books.example.com/api/portal/pay-saved", {
         method: "POST",
@@ -959,13 +959,18 @@ describe("refused saves, blank ids, concurrency, scoping, and visibility", () =>
           "CF-Connecting-IP": "10.55.0.1",
           Cookie: `${CLIENT_PORTAL_COOKIE_NAME}=${encodeURIComponent(sess.token)}`,
         },
-        body: JSON.stringify({ token, requestId: "same-portal-req-1" }),
+        body: JSON.stringify({
+          token,
+          amount: inv.amount,
+          currencyCode: inv.currencyCode,
+          requestId: "same-portal-req-1",
+        }),
       });
       return { status: res.status, json: (await res.json().catch(() => ({}))) as any };
     };
 
-    const r1 = await pay(client1.sourceId, "one@example.com", inv1.sourceId);
-    const r2 = await pay(client2.sourceId, "two@example.com", inv2.sourceId);
+    const r1 = await pay(client1.sourceId, "one@example.com", inv1);
+    const r2 = await pay(client2.sourceId, "two@example.com", inv2);
     expect(r1.status, JSON.stringify(r1.json)).toBe(200);
     expect(r2.status, JSON.stringify(r2.json)).toBe(200);
     expect(r1.json.data.status).toBe("succeeded");

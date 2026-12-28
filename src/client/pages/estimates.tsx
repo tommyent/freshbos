@@ -883,7 +883,10 @@ export function EstimateDetailPage() {
   const lifecycle = useDocumentLifecycle("estimates");
   const update = useUpdateResource("estimates");
   const createEstimate = useCreateResource<EstimateRow>("estimates");
-  const attachments = useDocumentAttachments("estimate", estimateId);
+  // A deleted estimate has none: asking for them only shows an error.
+  const isOpenable =
+    data?.data !== undefined && Number((data.data as unknown as Raw).visibilityState ?? 0) !== 1;
+  const attachments = useDocumentAttachments("estimate", isOpenable ? estimateId : undefined);
 
   const [showEmail, setShowEmail] = useState(false);
   // A notification's "Follow-up" (#570) opens the email dialog.
@@ -1491,8 +1494,12 @@ export function EstimateDetailPage() {
           filter={{ estimateSourceId: est.sourceId }}
           style={{ marginBottom: 24 }}
         />
-        <DocumentAttachments kind="estimate" sourceId={est.sourceId} />
-        <DocumentComments kind="estimate" sourceId={est.sourceId} />
+        {!isDeleted && (
+          <>
+            <DocumentAttachments kind="estimate" sourceId={est.sourceId} />
+            <DocumentComments kind="estimate" sourceId={est.sourceId} />
+          </>
+        )}
 
         <DocumentHistory
           kind="estimate"

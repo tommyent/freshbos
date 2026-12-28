@@ -199,7 +199,8 @@ created in FreshBooks since the last run. A re-run never creates duplicates:
 every record is matched on its FreshBooks ID.
 
 - By default, records that were already imported are **left as they are**, so
-  edits you made to them in BosBooks are kept. Only new records are added.
+  edits you made to them in BosBooks are kept. Only new records are added. A new
+  payment counts toward the invoice or bill it pays.
 - Tick **Overwrite records imported earlier with FreshBooks' current copy** to
   replace previously imported records with what is in FreshBooks now. A recurring
   template that has already made an invoice in BosBooks is left as it is, also

@@ -78,7 +78,7 @@ const OWNER_GROUPS: Array<{ title: string; items: Array<{ key: Key; label: strin
       {
         key: "paymentFailed",
         label:
-          "A client's online payment, or a payment with a saved card or bank account, is declined",
+          "A client's online payment, or a payment with a saved card or bank account, is declined or disputed",
       },
     ],
   },

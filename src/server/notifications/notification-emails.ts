@@ -254,6 +254,7 @@ const NOTIFYING_EVENTS = new Set([
   "creditNotes.create",
   "creditNotes.refund_credit",
   "payments.refunded",
+  "payments.disputed",
   "banking.connection_broken",
   "backups.offsite_failed",
   "security.advisory_published",
@@ -317,7 +318,8 @@ export function queueNotificationEmails(
 }
 
 /** The "paymentFailed" switch, as Settings → Notifications names it. */
-const PAYMENT_FAILED_SETTING = "A payment with a saved card or bank account is declined";
+const PAYMENT_FAILED_SETTING =
+  "A payment with a saved card or bank account is declined or disputed";
 
 /** Someone who may get owner or team notifications, with their own switches (#569). */
 type Recipient = {
@@ -797,6 +799,7 @@ function buildMessages(
   if (type === "creditNotes.create") return creditMessages(ctx, p);
   if (type === "payments.refunded" || type === "creditNotes.refund_credit")
     return refundMessages(ctx, type, p);
+  if (type === "payments.disputed") return disputeMessages(ctx, p);
   if (type === "banking.connection_broken") return bankConnectionMessages(ctx, p);
   if (type === "backups.offsite_failed") return offsiteBackupFailedMessages(ctx, p);
   if (type === "security.advisory_published") return securityAdvisoryMessages(ctx, p);
@@ -1035,6 +1038,35 @@ function savedChargeClearedMessages(ctx: Context, p: Record<string, unknown>): Q
             ? "The invoice is still unpaid and its pay link is on again. You can use Retry payment on the invoice, or the client can pay it with the invoice's link."
             : "The invoice is still unpaid and its pay link is on again. You can charge it again with Charge Card, or the client can pay it with the invoice's link.",
           ...(link ? ["", `View the invoice: ${link}`] : []),
+        ],
+        PAYMENT_FAILED_SETTING,
+      ),
+    }),
+  );
+}
+
+/** A client disputed a payment with their bank (payments/disputes.ts). Only owners hear. */
+function disputeMessages(ctx: Context, p: Record<string, unknown>): QueuedEmail[] {
+  const invoice = text(p.invoiceSourceId);
+  const path = invoice ? `/invoices/${invoice}` : "/payments";
+  const link = ctx.appLink(path);
+  return toOwners(
+    ctx,
+    "paymentFailed",
+    `dispute:${text(p.key)}`,
+    { path, summary: text(p.message) },
+    (owner) => ({
+      kind: "payment_failed",
+      entityType: "notification",
+      entitySourceId: invoice || null,
+      clientSourceId: null,
+      subject: text(p.title),
+      body: ownerBody(
+        ctx,
+        owner,
+        [
+          text(p.message),
+          ...(link ? ["", `View the ${invoice ? "invoice" : "payments"}: ${link}`] : []),
         ],
         PAYMENT_FAILED_SETTING,
       ),

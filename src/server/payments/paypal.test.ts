@@ -9,6 +9,7 @@ import {
   paypalReconcilePendingAt,
   runPayPalReconcileStep,
 } from "../ops/paypal";
+import { refundsPendingAt, runRefundStep } from "../ops/payment-refunds";
 import { getPayPalConfig } from "../ops/public-shared";
 import { paymentInProgress } from "./saved-cards";
 import { createTypedResource } from "../repositories/resources";
@@ -798,6 +799,59 @@ describe("PayPal", () => {
     ).toBe(true);
   });
 
+  it("has PayPal send a refund again that came before its payment was recorded", async () => {
+    const s = await setup();
+    const paypal = fakePayPal({ captureStatus: "PENDING" });
+    const inv = s.sentInvoice(100);
+    const p = s.portal(inv);
+    await p.pay();
+    expect((await p.capture("ORDER1")).json).toMatchObject({ status: "pending" });
+    const order = paypal.orders.get("ORDER1")!;
+    const refund = {
+      id: "REF-EARLY",
+      status: "COMPLETED",
+      amount: { currency_code: "USD", value: "40.00" },
+      create_time: "2027-01-05T10:00:00Z",
+      links: [{ rel: "up", href: "https://api.sandbox.paypal.com/v2/payments/captures/CAPORDER1" }],
+    };
+    order.refunds.push(refund);
+    const refunded = (id: string, create_time = new Date().toISOString()) =>
+      s.webhook({ id, create_time, event_type: "PAYMENT.CAPTURE.REFUNDED", resource: refund });
+    expect((await refunded("WH-EARLY-1")).status).toBe(503);
+    // Not forever: PayPal would keep sending it.
+    const yesterday = new Date(Date.now() - 90_000_000).toISOString();
+    expect((await refunded("WH-EARLY-1", yesterday)).json).toMatchObject({ ignored: true });
+
+    order.captures[0].status = "COMPLETED";
+    const completed = () =>
+      s.webhook({
+        id: "WH-EARLY-2",
+        event_type: "PAYMENT.CAPTURE.COMPLETED",
+        resource: {
+          ...order.captures[0],
+          supplementary_data: { related_ids: { order_id: "ORDER1" } },
+        },
+      });
+    // The payment is recorded while PayPal is asked about the refund's: sent again all the same.
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/v2/payments/captures/CAPORDER1")) {
+        vi.stubGlobal("fetch", answer);
+        expect((await completed()).status).toBe(200);
+      }
+      return answer(url, init);
+    });
+    expect((await refunded("WH-EARLY-1")).status).toBe(503);
+    expect(s.payments(inv)[0].amount).toBe("100.00");
+    expect((await refunded("WH-EARLY-1")).status).toBe(200);
+    expect(s.payments(inv)[0].amount).toBe("60.00");
+    expect(s.invoice(inv)).toMatchObject({ outstanding: "40.00" });
+    // One of a payment that wasn't made here is left alone.
+    order.customId = order.captures[0].custom_id = "somebody-else";
+    s.t.db.delete(schema.onlinePaymentOrders).run();
+    expect((await refunded("WH-EARLY-3")).json).toMatchObject({ ignored: true });
+  });
+
   it("tells a client who paid for an invoice deleted meanwhile that it became their credit", async () => {
     const s = await setup();
     fakePayPal();
@@ -1068,6 +1122,46 @@ describe("PayPal", () => {
     const rest = await s.t.request("POST", path, { requestId: "req-next-paypal-2" });
     expect(rest.json).toMatchObject({ replayed: false, refund: { amount: "60.00" } });
     expect(s.payments(inv)[0].amount).toBe("0.00");
+  });
+
+  it("records a refund whose answer was lost from the alarm, when no webhook comes", async () => {
+    const s = await setup();
+    const paypal = fakePayPal({ loseFirstRefundResponse: true });
+    const inv = s.sentInvoice(100);
+    await s.portal(inv).pay();
+    await s.portal(inv).capture("ORDER1");
+    const lost = await s.t.request("POST", `/api/payments/${s.payments(inv)[0].sourceId}/refund`, {
+      amount: "40.00",
+      requestId: "req-lost-paypal-3",
+    });
+    expect(lost.status).toBe(502);
+    const deps = { db: s.t.db, env: s.t.services.env, services: s.t.services };
+    // Not before it's due; then once, and nothing is left to look at.
+    expect(await runRefundStep(deps)).toBeGreaterThan(Date.now() + 14 * 60_000);
+    expect(s.payments(inv)[0].amount).toBe("100.00");
+    expect(await runRefundStep(deps, { now: refundsPendingAt(s.t.db)! })).toBeNull();
+    expect(s.payments(inv)[0].amount).toBe("60.00");
+    expect(paypal.orders.get("ORDER1")!.refunds).toHaveLength(1);
+  });
+
+  it("isn't left waiting for a payment it has when PayPal fails during a late webhook", async () => {
+    const s = await setup();
+    fakePayPal();
+    const inv = s.sentInvoice(100);
+    await s.portal(inv).pay();
+    await s.portal(inv).capture("ORDER1");
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes("/v2/checkout/orders/")) throw new TypeError("fetch failed");
+      return answer(url, init);
+    });
+    await s.webhook({
+      id: "WH-EVT-LATE-2",
+      event_type: "CHECKOUT.ORDER.APPROVED",
+      resource: { id: "ORDER1", purchase_units: [{ custom_id: inv }] },
+    });
+    expect(JSON.stringify(s.invoice(inv).rawJson)).not.toContain('"capturing":true');
+    expect(s.payments(inv)).toHaveLength(1);
   });
 
   it("won't refund a PayPal payment in a finished bank reconciliation", async () => {

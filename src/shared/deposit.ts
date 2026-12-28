@@ -197,6 +197,13 @@ export function installmentSumsMinor(
   return sums;
 }
 
+/** The client's page showed the amount in another currency: the same digits there are another price. */
+export function shownCurrencyError(shown: string | undefined, currency: string): string | null {
+  return shown && shown.toUpperCase() !== currency.toUpperCase()
+    ? "The currency has changed. Reload the page to see the amount due."
+    : null;
+}
+
 /**
  * Checks an amount the client chose: the whole balance, the deposit still due, a payment schedule's next
  * installment (or it and the ones after it, in order), or (with partial payments on) anything from the minimum up to the balance. Returns an error

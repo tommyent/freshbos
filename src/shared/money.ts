@@ -170,6 +170,17 @@ export function parseScaled(value: MoneyInput, decimals = 2): bigint | null {
 }
 
 /**
+ * Whether text holds more than one number: "$12 $34", "12/34", two cells of a sheet. Inside one
+ * number stands only a comma, a dot, an apostrophe, or one space that groups thousands ("1 234.50").
+ */
+export function holdsTwoNumbers(text: string): boolean {
+  return (
+    /\d[^\d]*[^\d.,'’ \u00a0\u2009\u202f][^\d]*\d/u.test(text) ||
+    /\d[.,]\d*\s+\d|\d{4}\s+\d|\d\s{2,}\d|\d\s(?!\d{3}(?!\d))\d/.test(text)
+  );
+}
+
+/**
  * "1,234.50" without its thousands commas. Null when a comma isn't one ("12,50", "0,500", "1,2,3"):
  * dropping a decimal comma would read 100 times the amount (#1404).
  */
@@ -449,9 +460,14 @@ export function parseLocalizedAmount(
 ): string | null {
   if (input === null || input === undefined) return null;
   if (typeof input === "number") return Number.isFinite(input) ? String(input) : null;
-  let text = input.trim().replaceAll(/^[^\d+\-.,]+|[^\d.,]+$/g, "");
+  const typed = input.trim();
+  let text = typed.replaceAll(/^[^\d+\-−.,]+|[^\d.,]+$/g, "");
   if (!text) return null;
-  const negative = /^[-−]/.test(text);
+  // Spreadsheets also write a negative as "(45.00)", "45.00-" or "45.00 USD-".
+  const negative =
+    /^[-−]/.test(text) ||
+    /^[^\d(]*\([^()]*\d[^()]*\)/.test(typed) ||
+    /\d\s*(?:(?:\p{Sc}|[A-Z]{1,3})\s*){0,2}[-−]\s*(?:\p{Sc}|[A-Z]{3})?$/u.test(typed);
   text = text.replace(/^[+\-−]/, "");
   if (/^\d+(\.\d+)?$/.test(text)) return `${negative ? "-" : ""}${text}`;
   const { group, decimal } = numberSeparators(locale);

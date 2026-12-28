@@ -50,6 +50,7 @@ test("submitting a checkout link twice starts one request and allows a retry", a
   let checkouts = 0;
   await page.route("**/api/public/checkout-links/design/checkout", (route) => {
     checkouts++;
+    expect(route.request().postDataJSON()).toMatchObject({ total: "80.00", currencyCode: "USD" });
     return route.fulfill({ status: 500, json: {} });
   });
   await page.goto("/checkout/design");
@@ -276,6 +277,6 @@ test("with partial payments on, the whole yen of a ¥798.50 balance is paid onli
   const pay = buyer.page.locator(".btn.primary").first();
   await expect(pay).toHaveText("Pay ¥798");
   await pay.click();
-  await expect.poll(() => sent).toEqual({ amount: "798" });
+  await expect.poll(() => sent).toEqual({ amount: "798", currencyCode: "JPY" });
   await buyer.context.close();
 });

@@ -30,6 +30,20 @@ describe("paymentHistoryEntries", () => {
     ]);
   });
 
+  it("doesn't call what the client's bank took a refund", () => {
+    const stripe_refunds = [
+      { id: "re_1", amount: "30.00", status: "succeeded", date: "2026-12-18" },
+      { id: "du_1", amount: "70.00", status: "succeeded", date: "2026-12-20", reason: "Disputed" },
+    ];
+    const rawJson = { original_amount: "100.00", refunded_amount: "100.00", stripe_refunds };
+    const entries = paymentHistoryEntries({ date: "2026-12-01", amount: "0.00", rawJson });
+    expect(entries.map((e) => [e.kind, e.amount])).toEqual([
+      ["payment", 100],
+      ["refund", 30],
+      ["dispute", 70],
+    ]);
+  });
+
   it("shows a payment without refunds as it is", () => {
     expect(paymentHistoryEntries({ date: "2026-12-01", amount: "100.00", type: "Cash" })).toEqual([
       { kind: "payment", date: "2026-12-01", amount: 100, detail: "Cash" },

@@ -135,7 +135,7 @@ import type { ClientBalancesJson, SentEmailListRow } from "../../shared/client-l
 import { expenseBilledAmount, isUnbilledBillableExpense } from "../../shared/project-expenses";
 import type { ProjectExpenseRow } from "../../shared/project-expenses";
 import { DecimalInput } from "../components/decimal-input";
-import { DialogBox, ModalBackdrop, TextField } from "../components/form-bits";
+import { DialogBox, Field, ModalBackdrop, TextField } from "../components/form-bits";
 import { DatePicker } from "../components/date-input";
 
 type CurrencyCode = string;
@@ -3160,7 +3160,7 @@ export function ClientDetailPage() {
                 currencyCode: credit.currencyCode,
                 date: credit.date,
                 description: credit.description,
-                credit_type: "prepayment",
+                credit_type: credit.creditType,
                 [CLIENT_REQUEST_ID_KEY]: credit.clientRequestId,
               });
             } catch (err) {
@@ -3833,6 +3833,7 @@ function NewCreditModal({
   onClose: () => void;
   onSave: (credit: {
     creditNumber: string;
+    creditType: string;
     amount: string;
     currencyCode: string;
     date: string;
@@ -3846,7 +3847,12 @@ function NewCreditModal({
   const [amount, setAmount] = useState("");
   const [currencyCode, setCurrencyCode] = useState(defaultCurrency || defaultCurrencyFn());
   const [date, setDate] = useState(today);
-  const [description, setDescription] = useState(`Prepayment credit for ${clientName}`);
+  // Asked, never assumed: only a prepayment counts as money received.
+  const [creditType, setCreditType] = useState("");
+  const [typedDescription, setDescription] = useState<string | null>(null);
+  const description =
+    typedDescription ??
+    `${creditType === "prepayment" ? "Prepayment credit" : "Credit"} for ${clientName}`;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -3876,6 +3882,7 @@ function NewCreditModal({
             try {
               await onSave({
                 creditNumber,
+                creditType,
                 amount: formatCurrencyMinor(minor, currencyCode),
                 currencyCode,
                 date,
@@ -3889,6 +3896,29 @@ function NewCreditModal({
         >
           <div className="modal-body">
             <div className="form-grid">
+              <Field
+                label="Credit Type"
+                required
+                full
+                hint={
+                  creditType === "prepayment"
+                    ? "Money your client paid you ahead of an invoice."
+                    : creditType === "credit"
+                      ? "An amount you take off what your client owes, now or later."
+                      : undefined
+                }
+              >
+                <select
+                  className="select"
+                  required
+                  value={creditType}
+                  onChange={(e) => setCreditType(e.target.value)}
+                >
+                  <option value="">— Choose —</option>
+                  <option value="credit">Credit Note</option>
+                  <option value="prepayment">Prepayment</option>
+                </select>
+              </Field>
               <div className="field">
                 <label htmlFor="new-credit-number">Credit Note #</label>
                 <input

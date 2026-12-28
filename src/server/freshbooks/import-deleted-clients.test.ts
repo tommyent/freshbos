@@ -71,7 +71,7 @@ async function setup(options: FakeFreshBooksOptions = {}) {
         storage: app.storage,
         fetch: (input, init) => fetchWrapper(input, init),
         now: () => clock.now,
-        onRecordsDeleted: (endpointId, records) =>
+        refreshBalances: (endpointId, records) =>
           refreshAfterFreshBooksDeletions(app.db, endpointId, records),
         db: app.db,
       });

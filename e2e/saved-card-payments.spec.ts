@@ -96,6 +96,51 @@ test("Charge Card refuses an amount that is no longer due, and charges what's du
   expect(charges.map((pi) => [pi.amount, pi.status])).toEqual([[4000, "succeeded"]]);
 });
 
+test("a client whose page shows an older amount isn't charged the new one", async ({
+  page,
+  browser,
+}) => {
+  const { client, portal } = await clientWithSavedCard(page, browser);
+  const invoice = await createInvoice(page, client.sourceId, 100);
+  const { url } = await api(page, "GET", `/api/invoices/${invoice.sourceId}/share-link`);
+  await portal.page.goto(url);
+  const main = portal.page.getByRole("main");
+  const pay = portal.page.getByRole("button", { name: "Pay $100.00" });
+  const payWithCard = portal.page.getByRole("button", { name: "Pay with Visa ending 4242" });
+  await expect(pay).toBeVisible();
+
+  const raise = (unitCost: number) =>
+    api(page, "PUT", `/api/resources/invoices/${invoice.sourceId}`, {
+      lines: [{ name: "Website review", qty: 1, unitCost }],
+    });
+  await raise(124);
+  await payWithCard.click();
+  const changed = "The amount due has changed. Check the new amount before you pay.";
+  await expect(main).toContainText(changed);
+  await expect(portal.page.getByRole("button", { name: "Pay $124.00" })).toBeVisible();
+  // Paying on Stripe's page is refused the same way.
+  await raise(130);
+  await portal.page.getByRole("button", { name: "Pay $124.00" }).click();
+  await expect(portal.page.getByRole("button", { name: "Pay $130.00" })).toBeVisible();
+  await expect(main).toContainText(changed);
+  expect(await intentsFor(page, invoice.sourceId)).toHaveLength(0);
+
+  // In the client's account the invoice stays selected, at the new amount.
+  await portal.page.goto("/portal");
+  await main.getByRole("checkbox", { name: `Select invoice ${invoice.invoiceNumber}` }).check();
+  await expect(main.getByRole("button", { name: "Pay $130.00" })).toBeVisible();
+  await raise(140);
+  await payWithCard.click();
+  await expect(main).toContainText(changed);
+  await expect(main.getByRole("button", { name: "Pay $140.00" })).toBeEnabled();
+  expect(await intentsFor(page, invoice.sourceId)).toHaveLength(0);
+
+  await payWithCard.click();
+  await expect(main).toContainText("Thank you! $140.00 was paid with Visa ending 4242.");
+  expect((await onlyPayment(page, invoice.sourceId)).amount).toBe("140.00");
+  await portal.context.close();
+});
+
 test("the client pays one invoice, then two together, with their saved card in the client portal; refunds part, then the rest", async ({
   page,
   browser,

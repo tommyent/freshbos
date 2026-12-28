@@ -1260,6 +1260,61 @@ export function parseStripeRefund(obj: unknown): StripeRefund | null {
   };
 }
 
+export type StripeDispute = {
+  /** What the bank took, as the refund it amounts to. */
+  taken: StripeRefund;
+  /** What came back, in the currency's major unit (0 while nothing did). */
+  returned: number;
+  won: boolean;
+  /** What Stripe charged for the dispute, in the account's currency. */
+  fee: { amount: number; currency: string };
+  /** Until when Stripe takes an answer (Unix seconds), while it does. */
+  dueBy: number | null;
+};
+
+/**
+ * A Stripe Dispute: Stripe takes the disputed amount when the dispute opens and returns it when it's
+ * won. Null when no money moved (a bank's inquiry, a dispute that was prevented). The amounts are the
+ * dispute's own, since the moves are in the account's currency.
+ */
+export function parseStripeDispute(obj: unknown): StripeDispute | null {
+  if (!obj || typeof obj !== "object") return null;
+  const d = obj as Record<string, any>;
+  if (d.object !== "dispute" || typeof d.id !== "string") return null;
+  const moves: Array<Record<string, any>> = Array.isArray(d.balance_transactions)
+    ? d.balance_transactions
+    : [];
+  const taken = moves.find((m) => Number(m?.amount) < 0);
+  if (!taken) return null;
+  const back = moves.filter((m) => Number(m?.amount) > 0);
+  // shortcut: in another currency than the account's, a part that came back counts as all of it.
+  const returned = back.every((m) => m.currency === d.currency)
+    ? back.reduce((sum, m) => sum + Number(m.amount), 0)
+    : Number(d.amount);
+  const currency = String(d.currency ?? "").toUpperCase();
+  const account = String(taken.currency ?? "").toUpperCase();
+  const pi = typeof d.payment_intent === "string" ? d.payment_intent : d.payment_intent?.id;
+  const reason = String(d.reason ?? "").replaceAll("_", " ");
+  return {
+    taken: {
+      id: d.id,
+      paymentIntentId: typeof pi === "string" ? pi : null,
+      amount: fromStripeAmount(Number(d.amount ?? 0), currency),
+      currency,
+      status: "succeeded",
+      reason: `Disputed with the client's bank${reason ? `: ${reason}` : ""}`,
+      created: Number(taken.created) || Number(d.created) || null,
+    },
+    returned: fromStripeAmount(returned, currency),
+    won: d.status === "won",
+    fee: { amount: fromStripeAmount(Number(taken.fee) || 0, account), currency: account },
+    dueBy:
+      d.status === "needs_response" && !d.evidence_details?.past_due
+        ? Number(d.evidence_details?.due_by) || null
+        : null,
+  };
+}
+
 export const STRIPE_REFUND_REASONS = ["duplicate", "fraudulent", "requested_by_customer"] as const;
 export type StripeRefundReason = (typeof STRIPE_REFUND_REASONS)[number];
 

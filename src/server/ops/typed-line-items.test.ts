@@ -122,6 +122,23 @@ describe("typed lines become items (#517)", () => {
     expect(itemRows().length).toBe(before);
   });
 
+  it("keeps an item's exact rate when only its description changes", async () => {
+    const { call, itemRows } = await setup();
+    const made = await call("POST", "/api/resources/items", "resources.create", {
+      resource: "items",
+      body: { name: "Washers", unitCost: "0.0055" },
+    });
+    const { sourceId } = made.json.data;
+    await call("PUT", "/api/resources/items/" + sourceId, "resources.update", {
+      resource: "items",
+      sourceId,
+      body: { description: "Steel" },
+    });
+    const saved = itemRows().find((r) => r.sourceId === sourceId)!;
+    expect(saved.unitCostAmount).toBe("0.0055");
+    expect(saved.rawJson).toMatchObject({ unit_cost: { amount: "0.0055", code: "USD" } });
+  });
+
   it("keeps the line's exact rate, in the line's currency (#688)", async () => {
     const { call, clientSourceId, itemRows } = await setup();
     const kwd = await call("POST", "/api/resources/clients", "resources.create", {

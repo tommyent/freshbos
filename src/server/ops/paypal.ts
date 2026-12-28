@@ -68,6 +68,7 @@ import {
   getStripeConfig,
   invoiceOutstandingMinor,
   isInvoicePayable,
+  mayBeEarly,
   paymentInstructions,
   publicBase,
   publicRateLimit,
@@ -384,8 +385,9 @@ async function captureForInvoice(
     // (an approved order costs nothing).
     await closeStripeCheckout(ctx, inv);
   }
-  // Held from here until PayPal says what the capture did (#659): its answer may be lost.
-  updateOrderNote(ctx, invoiceSourceId, orderId, { capturing: true });
+  // Held from here until PayPal says what the capture did (#659): its answer may be lost. One that is
+  // recorded already (a late webhook for it) holds nothing: the alarm no longer looks at it.
+  if (!already) updateOrderNote(ctx, invoiceSourceId, orderId, { capturing: true });
   let order: PayPalOrder;
   try {
     order = await captureKnowingly(paypal, orderId);
@@ -464,8 +466,7 @@ async function captureKnowingly(paypal: PayPalConfig, orderId: string): Promise<
  * recorded before, or doesn't belong to an invoice here.
  */
 export function recordPayPalCapture(ctx: PayPalRecorder, capture: PayPalCapture): boolean {
-  // Another business's order on a shared PayPal account: theirs to record (#826).
-  if (capture.business && capture.business !== businessTagOf(ctx.services)) return false;
+  if (!invoiceOfCapture(ctx, capture)) return false;
   const recorded = recordPayPalCaptureOnce(ctx, capture);
   // PayPal said what the capture did: the order no longer holds the invoice (#659).
   if (capture.customId && capture.orderId)
@@ -473,19 +474,27 @@ export function recordPayPalCapture(ctx: PayPalRecorder, capture: PayPalCapture)
   return recorded;
 }
 
+/** The invoice a capture pays, or undefined for something else on the merchant's PayPal account. */
+function invoiceOfCapture(ctx: PayPalRecorder, capture: PayPalCapture) {
+  // Another business's order on a shared PayPal account: theirs to record (#826).
+  if (capture.business && capture.business !== businessTagOf(ctx.services)) return undefined;
+  const inv = loadInvoice(ctx, capture.customId);
+  // An order that names no business (made before #826): only one this invoice made.
+  if (
+    inv &&
+    !capture.business &&
+    capture.orderId &&
+    !paypalOrdersOf(inv).some((o) => o.id === capture.orderId)
+  )
+    return undefined;
+  return inv;
+}
+
 function recordPayPalCaptureOnce(ctx: PayPalRecorder, capture: PayPalCapture): boolean {
   const { db, sqlite, services } = ctx;
   const recorded = inTransaction(db, () => {
-    const inv = loadInvoice(ctx, capture.customId);
-    // A capture for something else on the merchant's PayPal account.
+    const inv = invoiceOfCapture(ctx, capture);
     if (!inv) return false;
-    // An order that names no business (made before #826): only one this invoice made.
-    if (
-      !capture.business &&
-      capture.orderId &&
-      !paypalOrdersOf(inv).some((o) => o.id === capture.orderId)
-    )
-      return false;
     if (!recordStripeEventOnce(sqlite, `paypal:capture:${capture.id}`, "PAYMENT.CAPTURE.COMPLETED"))
       return false;
     if (capture.orderId)
@@ -813,7 +822,12 @@ export const webhook = defineOp({
     publicRateLimit(ctx, "paypal-webhook", PAYPAL_WEBHOOK_PER_MINUTE);
     const inFlight = webhookVerificationsInFlight.get(ctx.sqlite) ?? 0;
     if (inFlight >= PAYPAL_WEBHOOK_MAX_IN_FLIGHT) throw new OpError(503, "Busy, try again later");
-    let event: { id?: string; event_type?: string; resource?: Record<string, any> };
+    let event: {
+      id?: string;
+      event_type?: string;
+      create_time?: string;
+      resource?: Record<string, any>;
+    };
     try {
       // Parsed before it's sent to PayPal for verification: it must be one JSON value.
       event = JSON.parse(rawBody);
@@ -844,7 +858,8 @@ export const webhook = defineOp({
     }
     const resource: Record<string, any> = isRecord(event.resource) ? event.resource : {};
     try {
-      const result = await handleWebhookEvent(ctx, paypal, type, resource);
+      const early = mayBeEarly(Date.parse(String(event.create_time)));
+      const result = await handleWebhookEvent(ctx, paypal, type, resource, early);
       logWebhook({ gateway: "paypal", type, id, verified, outcome: webhookOutcome(result) });
       return result;
     } catch (err) {
@@ -861,6 +876,7 @@ async function handleWebhookEvent(
   paypal: PayPalConfig,
   type: string,
   resource: Record<string, any>,
+  early: boolean,
 ) {
   if (type === "CHECKOUT.ORDER.APPROVED") {
     // The client approved but may never come back to the invoice page: capture here.
@@ -896,7 +912,7 @@ async function handleWebhookEvent(
     // A refund that went through and then didn't (the bank couldn't pay it out, #908).
     type === "PAYMENT.REFUND.FAILED"
   ) {
-    return refundEvent(ctx, paypal, type, resource);
+    return refundEvent(ctx, paypal, type, resource, early);
   }
   return { ok: true as const, ignored: true };
 }
@@ -907,6 +923,7 @@ async function refundEvent(
   paypal: PayPalConfig,
   type: string,
   resource: Record<string, any>,
+  early: boolean,
 ) {
   const { db, services } = ctx;
   const refund = parsePayPalRefund(resource);
@@ -919,7 +936,8 @@ async function refundEvent(
   const orderId =
     order && isRecord(order.rawJson) ? stringOrNull(order.rawJson.paypal_order_id) : null;
   const fromEvent = refund ? [asIncomingRefund(refund, captureId)] : [];
-  if (!order || !payment) return refundKeptCredit(ctx, paypal, type, captureId, orderId, fromEvent);
+  if (!order || !payment)
+    return refundKeptCredit(ctx, paypal, type, captureId, orderId, fromEvent, early);
   let incoming;
   let authoritative = false;
   try {
@@ -979,6 +997,7 @@ async function refundKeptCredit(
   captureId: string,
   orderId: string | null,
   fromEvent: StripeRefund[],
+  early: boolean,
 ) {
   const { db, services } = ctx;
   const apply = (incoming: StripeRefund[], authoritative: boolean) =>
@@ -991,8 +1010,18 @@ async function refundKeptCredit(
         timeZone: getBusinessProfile(db).timezone,
       }),
     );
-  // Nothing is asked of PayPal for a capture that isn't a kept credit.
-  if (!apply([], false)) return { ok: true as const, ignored: true };
+  if (!apply([], false)) {
+    // PayPal sends events in any order: refused, a refund of a payment that isn't recorded yet is
+    // sent again, as for Stripe (ignoreUnlessUnrecorded).
+    if (!early || paypalOrderForCapture(db, captureId)) return { ok: true as const, ignored: true };
+    const capture = await getPayPalCapture(paypal, captureId).catch((err) => {
+      if (err instanceof PayPalError && err.status === 404) return null;
+      throw paypalFailure(err);
+    });
+    if (capture?.business && invoiceOfCapture(ctx, capture))
+      throw new OpError(503, "The payment isn't recorded yet");
+    return { ok: true as const, ignored: true };
+  }
   let incoming = fromEvent;
   let authoritative = false;
   try {

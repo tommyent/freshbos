@@ -1,11 +1,13 @@
 /**
- * After a FreshBooks re-import marks records deleted in FreshBooks as deleted here (#389), the
- * balances that depend on them are worked out again: an invoice's paid and outstanding amounts
- * once a payment goes, a credit's remaining amount, a bill's paid amount, and the client's totals.
+ * After a FreshBooks re-import marks records deleted in FreshBooks as deleted here (#389), or adds a
+ * payment to a record it keeps, the balances that depend on them are worked out again: an invoice's
+ * paid and outstanding amounts once a payment comes or goes, a credit's remaining amount, a bill's
+ * paid amount, and the client's totals.
  */
 import type { DatabaseClient } from "../../db/client";
 import type { JsonRecord } from "../../importers/context";
 import {
+  ensureBillPaidElsewhere,
   recomputeBillPaid,
   recomputeClientBalances,
   recomputeCreditNoteBalance,
@@ -35,6 +37,8 @@ export function refreshAfterFreshBooksDeletions(
     }
     if (endpointId === "billPayments") {
       const bill = idOf(raw.billid);
+      // What FreshBooks said was paid stays paid, whether or not its payment came with the bill.
+      if (bill && raw.added) ensureBillPaidElsewhere(db, bill, true);
       if (bill) bills.add(bill);
     }
   }

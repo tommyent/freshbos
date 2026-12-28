@@ -361,6 +361,64 @@ export function retainerPeriodsWithUsage(
   return out;
 }
 
+/** A period's excess hours, as an invoice billed them. */
+export type RetainerExcess = { retainerSourceId: string; periodStart: string; seconds: number };
+
+const periodView = (db: DatabaseClient, retainerSourceId: string, periodStart: string) =>
+  retainerPeriodsWithUsage(db, "", [retainerSourceId])
+    .get(retainerSourceId)
+    ?.find((p) => p.periodStart === periodStart);
+
+/** The excess hours an invoice bills, or null when it bills none. */
+export function retainerExcessOn(
+  db: DatabaseClient,
+  invoiceSourceId: string,
+): RetainerExcess | null {
+  const p = db
+    .select()
+    .from(retainerPeriods)
+    .where(eq(retainerPeriods.excessInvoiceSourceId, invoiceSourceId))
+    .get();
+  const usage = p && periodView(db, p.retainerSourceId, p.periodStart)?.usage;
+  return usage
+    ? {
+        retainerSourceId: p.retainerSourceId,
+        periodStart: p.periodStart,
+        seconds: usage.excessSeconds,
+      }
+    : null;
+}
+
+/**
+ * A deleted invoice for a period's excess hours is restored: it bills them again. Throws why it can't
+ * when another invoice bills them now, or the period's excess isn't what it billed.
+ */
+export function billRetainerExcessAgain(
+  db: DatabaseClient,
+  invoiceSourceId: string,
+  { retainerSourceId, periodStart, seconds }: RetainerExcess,
+): void {
+  const p = periodView(db, retainerSourceId, periodStart);
+  if (!p) return;
+  if (p.excessInvoiceSourceId && p.excessInvoiceSourceId !== invoiceSourceId)
+    throw new Error(
+      `Its retainer's excess hours are billed on invoice ${p.excessInvoiceNumber ?? p.excessInvoiceSourceId}. Delete that invoice first.`,
+    );
+  if (p.usage.excessSeconds !== seconds)
+    throw new Error(
+      "Its retainer's excess hours have changed since. Change the time back, or create a new invoice for them.",
+    );
+  db.update(retainerPeriods)
+    .set({ excessInvoiceSourceId: invoiceSourceId })
+    .where(
+      and(
+        eq(retainerPeriods.retainerSourceId, retainerSourceId),
+        eq(retainerPeriods.periodStart, periodStart),
+      ),
+    )
+    .run();
+}
+
 /**
  * The time a retainer period draws down (logged, billable, not running, applied to the retainer,
  * from `periodStart` up to the day before `periodEnd`): what its usage adds up, entry by entry.

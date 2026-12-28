@@ -20,7 +20,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { invoices, onlinePaymentOrders } from "../../db/schema";
 import { todayISO } from "../../shared/business";
-import { chosenAmountError } from "../../shared/deposit";
+import { chosenAmountError, shownCurrencyError } from "../../shared/deposit";
 import {
   currencyMinor,
   formatCurrencyMinor,
@@ -104,6 +104,8 @@ export const PortalCheckoutInput = z.object({
           .union([z.number(), z.string().max(40)])
           .optional()
           .nullable(),
+        /** The currency the page showed the amount in. */
+        currencyCode: z.string().length(3).optional(),
       }),
     )
     .min(1)
@@ -167,6 +169,7 @@ export function allocate(
           : // Whole units in JPY or UGX: a fraction is refused, not rounded when charged. KWD keeps 3,
             // and 10.005 USD is refused, not charged as 10.01 (#717).
             moneyAmountProblem(item.amount, currency) ||
+            shownCurrencyError(item.currencyCode, currency) ||
             chosenAmountError(choices, Number(requested));
       if (error)
         throw new OpError(400, `Invoice ${inv.invoiceNumber ?? ""}: ${error}`, {

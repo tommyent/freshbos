@@ -215,6 +215,12 @@ class FieldProblem extends FormProblem {}
 /** Every ISO 4217 currency the runtime knows ("EUR — Euro"). */
 export const CURRENCIES: Option[] = currencyOptions();
 
+/** An item's stored rate. Its raw copy comes second: an earlier version rounded that on every edit. */
+function itemRate(item: GenericRow): number {
+  const raw = (item.rawJson ?? {}) as Raw;
+  return amt((item as { unitCostAmount?: unknown }).unitCostAmount ?? raw.unit_cost ?? item.amount);
+}
+
 /** The currency an item's rate is stored in (its unit_cost code), when it has one (#688). */
 function itemCurrency(raw: Raw, item: GenericRow): string | undefined {
   const unit = raw.unit_cost;
@@ -470,7 +476,7 @@ function usePaperEditorResources(clientIds: Array<string | null | undefined> = [
             : null,
         name,
         description: raw.description ? String(raw.description) : undefined,
-        rate: amt(raw.unit_cost ?? item.amount ?? 0),
+        rate: itemRate(item),
         currencyCode: itemCurrency(raw, item),
         ...catalogItemTax(raw, taxRowsForCatalog, item as unknown as Raw),
       });
@@ -5376,7 +5382,7 @@ function itemFormValues(row: GenericRow): { f: typeof EMPTY_ITEM; stock: StockVa
       name: String(r.name ?? row.title ?? ""),
       description: String(r.description ?? ""),
       sku: String(r.sku ?? ""),
-      unit_cost: String(amt(r.unit_cost ?? row.amount)),
+      unit_cost: String(itemRate(row)),
       taxSourceId: tax1 && tax1 !== "0" ? tax1 : "",
       tax2SourceId: tax2 && tax2 !== "0" ? tax2 : "",
     },

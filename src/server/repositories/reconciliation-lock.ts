@@ -63,7 +63,7 @@ export function nonExpenseMatchedTransactionIds(db: DatabaseClient): Set<string>
 }
 
 /** Match types for records that live in their own table, by resource name. */
-const MATCH_TYPE_BY_RESOURCE: Record<string, string> = {
+export const MATCH_TYPE_BY_RESOURCE: Record<string, string> = {
   payments: "payment",
   otherIncome: "other_income",
   otherIncomes: "other_income",

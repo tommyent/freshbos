@@ -191,6 +191,7 @@ async function setup(opts: { stripe?: boolean } = {}) {
     })
     .run();
 
+  const invoiceOf = new Map<string, string>();
   const invoice = (sourceId: string, values: Partial<typeof schema.invoices.$inferInsert>) => {
     t.db
       .insert(schema.invoices)
@@ -207,7 +208,9 @@ async function setup(opts: { stripe?: boolean } = {}) {
         ...values,
       })
       .run();
-    return getOrCreatePublicToken(t.sqlite, "invoice", sourceId);
+    const token = getOrCreatePublicToken(t.sqlite, "invoice", sourceId);
+    invoiceOf.set(token, sourceId);
+    return token;
   };
   const tokens = {
     a1: invoice("a1", { clientSourceId: "c-acme" }),
@@ -258,15 +261,26 @@ async function setup(opts: { stripe?: boolean } = {}) {
     return { status: res.status, json: (await res.json().catch(() => ({}))) as any };
   };
   let req = 0;
+  /** What the page shows for an invoice, when a test doesn't choose an amount: its balance. */
+  const shown = (token: string) => {
+    const sourceId = invoiceOf.get(token);
+    const row = sourceId ? inv(sourceId) : undefined;
+    return { amount: row?.outstanding || "1.00", currencyCode: row?.currencyCode || "USD" };
+  };
   const pay = (
     token: string,
-    extra: { amount?: string; requestId?: string } = {},
+    extra: { amount?: string; currencyCode?: string; requestId?: string } = {},
     cookie: string = acme,
   ) =>
     call(
       "POST",
       "/api/portal/pay-saved",
-      { token, requestId: extra.requestId ?? `req-${String(++req).padStart(6, "0")}`, ...extra },
+      {
+        token,
+        ...shown(token),
+        requestId: extra.requestId ?? `req-${String(++req).padStart(6, "0")}`,
+        ...extra,
+      },
       cookie,
     );
   const info = (token?: string, cookie: string = acme) =>
@@ -295,7 +309,13 @@ async function setup(opts: { stripe?: boolean } = {}) {
     invoices: Array<{ token: string; amount?: string }>,
     requestId = `req-${String(++req).padStart(6, "0")}`,
     cookie: string = acme,
-  ) => call("POST", "/api/portal/pay-saved", { invoices, requestId }, cookie);
+  ) =>
+    call(
+      "POST",
+      "/api/portal/pay-saved",
+      { invoices: invoices.map((i) => ({ ...shown(i.token), ...i })), requestId },
+      cookie,
+    );
   return {
     t,
     staffCookie,
@@ -312,6 +332,37 @@ async function setup(opts: { stripe?: boolean } = {}) {
     webhook,
   };
 }
+
+describe("an invoice that changed while the client had it open", () => {
+  it("is never charged for more than the page showed", async () => {
+    const stripe = fakeStripe();
+    const s = await setup();
+    storeSavedCard(s.t.db, "c-acme", visa);
+    const raise = (amount: string) =>
+      s.t.db
+        .update(schema.invoices)
+        .set({ amount, outstanding: amount })
+        .where(eq(schema.invoices.sourceId, "a1"))
+        .run();
+    raise("124.00");
+    const one = await s.pay(s.tokens.a1, { amount: "100.00" });
+    expect([one.status, one.json.code]).toEqual([400, "invalid_amount"]);
+    // The same digits in another currency are another price.
+    const euros = await s.pay(s.tokens.a1, { currencyCode: "EUR" });
+    expect([euros.status, euros.json.code]).toEqual([400, "invalid_amount"]);
+    // A page that doesn't say what it showed charges nothing.
+    const body = { token: s.tokens.a1, requestId: "req-nothing-shown" };
+    expect((await s.call("POST", "/api/portal/pay-saved", body, s.acme)).status).toBe(400);
+    const digits = { ...body, amount: "124.00" };
+    expect((await s.call("POST", "/api/portal/pay-saved", digits, s.acme)).status).toBe(400);
+    const several = { invoices: [{ token: s.tokens.a1 }], requestId: "req-nothing-shown" };
+    expect((await s.call("POST", "/api/portal/pay-saved", several, s.acme)).status).toBe(400);
+    expect(stripe.charges()).toEqual([]);
+
+    const again = await s.pay(s.tokens.a1, { amount: "124.00" });
+    expect([again.status, again.json.data.amount]).toEqual([200, "124.00"]);
+  });
+});
 
 describe("choosing a saved method", () => {
   const mc = { ...visa, brand: "mastercard", last4: "4444", paymentMethodId: "pm_mc" };
@@ -354,7 +405,10 @@ describe("choosing a saved method", () => {
       const chosen = getSavedCard(s.t.db, "c-acme")!;
       storeSavedCard(s.t.db, "c-acme", visa);
       const defaultId = getSavedCard(s.t.db, "c-acme")!.id;
-      const invoices = [{ token: s.tokens.a1 }, { token: s.tokens.a2 }].slice(0, count);
+      const invoices = [
+        { token: s.tokens.a1, amount: "100.00", currencyCode: "USD" },
+        { token: s.tokens.a2, amount: "250.50", currencyCode: "USD" },
+      ].slice(0, count);
       const pay = (savedMethodId: string) =>
         s.call(
           "POST",
@@ -387,8 +441,13 @@ describe("choosing a saved method", () => {
       storeSavedCard(s.t.db, "c-acme", visa);
       const items =
         count === 1
-          ? { token: s.tokens.a1 }
-          : { invoices: [{ token: s.tokens.a1 }, { token: s.tokens.a2 }] };
+          ? { token: s.tokens.a1, amount: "100.00", currencyCode: "USD" }
+          : {
+              invoices: [
+                { token: s.tokens.a1, amount: "100.00", currencyCode: "USD" },
+                { token: s.tokens.a2, amount: "250.50", currencyCode: "USD" },
+              ],
+            };
       for (const card of [getSavedCard(s.t.db, "c-globex")!, removed, expired, wrongCurrency]) {
         const res = await s.call(
           "POST",
@@ -1001,7 +1060,13 @@ describe("paying several invoices with the saved method in one charge (#604)", (
         await s.call(
           "POST",
           "/api/portal/pay-saved",
-          { token: s.tokens.a1, invoices: both, requestId: "req-both0001" },
+          {
+            token: s.tokens.a1,
+            amount: "100.00",
+            currencyCode: "USD",
+            invoices: both.map((i) => ({ ...i, amount: "100.00", currencyCode: "USD" })),
+            requestId: "req-both0001",
+          },
           s.acme,
         )
       ).status,

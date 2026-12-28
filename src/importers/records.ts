@@ -881,13 +881,15 @@ export function recordSourceExport(
     });
 }
 
+/** Links imported time to the invoice that bills it. A deleted invoice bills nothing. */
 export function linkTimeEntriesToInvoices(sqlite: SqliteDatabase): void {
   const rows = sqlite
     .prepare(
-      `SELECT invoice_source_id, modern_time_entries_json
-       FROM invoice_lines
-       WHERE modern_time_entries_json IS NOT NULL
-         AND modern_time_entries_json != '[]'`,
+      `SELECT l.invoice_source_id, l.modern_time_entries_json
+       FROM invoice_lines l
+       JOIN invoices i ON i.source_id = l.invoice_source_id AND i.visibility_state IS NOT 1
+       WHERE l.modern_time_entries_json IS NOT NULL
+         AND l.modern_time_entries_json != '[]'`,
     )
     .all() as Array<{ invoice_source_id: string; modern_time_entries_json: string }>;
 

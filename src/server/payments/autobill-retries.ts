@@ -65,7 +65,10 @@ const BATCH = 10;
 const UNREACHABLE_WAIT_MS = 60 * 60 * 1000;
 /** for this long after it was due. Then the owner is told, and can use Retry payment. */
 const UNREACHABLE_FOR_MS = 48 * 60 * 60 * 1000;
-/** An attempt still "running" after this long was cut off (the alarm died): it isn't run again. */
+/**
+ * An attempt still "running" after this long was cut off (the server stopped). One that never sent
+ * its charge runs again.
+ */
 const STUCK_RUNNING_MS = 10 * 60 * 1000;
 
 export type RetryOutcome =
@@ -81,8 +84,19 @@ export function autoBillRetriesPendingAt(db: DatabaseClient, now = Date.now()): 
     .orderBy(asc(autobillRetries.dueAt))
     .limit(1)
     .get();
-  if (!row) return null;
-  const at = Date.parse(row.dueAt);
+  const running = db
+    .select({ since: autobillRetries.updatedAt })
+    .from(autobillRetries)
+    .where(eq(autobillRetries.status, "running"))
+    .orderBy(asc(autobillRetries.updatedAt))
+    .limit(1)
+    .get();
+  const times = [
+    ...(row ? [Date.parse(row.dueAt)] : []),
+    ...(running ? [Date.parse(running.since) + STUCK_RUNNING_MS] : []),
+  ];
+  if (!times.length) return null;
+  const at = Math.min(...times);
   return Number.isFinite(at) ? Math.max(at, now) : now;
 }
 
@@ -134,21 +148,17 @@ export async function runAutoBillRetriesStep(
   const now = opts.now ?? new Date();
   const nowIso = now.toISOString();
   try {
-    // Cut off mid-charge: the charge may have gone through, so it isn't made again.
-    deps.db
-      .update(autobillRetries)
-      .set({
-        status: "skipped",
-        detail: "Interrupted while charging; not retried in case the charge went through.",
-        updatedAt: nowIso,
-      })
+    const cutOff = deps.db
+      .select()
+      .from(autobillRetries)
       .where(
         and(
           eq(autobillRetries.status, "running"),
           lte(autobillRetries.updatedAt, new Date(now.getTime() - STUCK_RUNNING_MS).toISOString()),
         ),
       )
-      .run();
+      .all();
+    for (const row of cutOff) resumeCutOff(deps, row, now);
     const due = deps.db
       .select()
       .from(autobillRetries)
@@ -184,6 +194,31 @@ export async function runAutoBillRetriesStep(
 }
 
 /**
+ * An attempt the server stopped in the middle of. The invoice is marked pending before the charge is
+ * sent, so one that still waits for its retry was never charged: it's scheduled again, or given up
+ * and the owner told. Otherwise the charge may have gone through, and isn't made again.
+ */
+function resumeCutOff(deps: RetryDeps, row: typeof autobillRetries.$inferSelect, now: Date): void {
+  const inv = deps.db
+    .select()
+    .from(invoices)
+    .where(eq(invoices.sourceId, row.invoiceSourceId))
+    .get();
+  const state = inv ? autoBillStateOf(inv) : null;
+  if (inv && row.trigger === "schedule" && state?.status === "retrying") {
+    scheduleAgain(deps, inv, row, now, now.getTime(), "Interrupted before it charged.");
+    return;
+  }
+  finish(
+    deps.db,
+    row.invoiceSourceId,
+    row.attempt,
+    "skipped",
+    "Interrupted while charging; not retried in case the charge went through.",
+  );
+}
+
+/**
  * A scheduled retry stopped before its charge was sent (Stripe couldn't be reached to check the earlier
  * one): scheduled again, or given up and the owner told. False when the charge may have been sent.
  */
@@ -206,7 +241,26 @@ function waitForStripe(
     giveUp(deps, inv, row.attempt, String(err.message));
     return true;
   }
-  const next = now.getTime() + UNREACHABLE_WAIT_MS;
+  scheduleAgain(
+    deps,
+    inv,
+    row,
+    now,
+    now.getTime() + UNREACHABLE_WAIT_MS,
+    "Stripe couldn't be reached.",
+  );
+  return true;
+}
+
+/** Runs an attempt that hasn't charged again at `next`; given up two days after it was due. */
+function scheduleAgain(
+  deps: RetryDeps,
+  inv: typeof invoices.$inferSelect,
+  row: typeof autobillRetries.$inferSelect,
+  now: Date,
+  next: number,
+  detail: string,
+): void {
   const firstDue = Date.parse(row.createdAt) + AUTOBILL_RETRY_DELAY_MS;
   if (next <= firstDue + UNREACHABLE_FOR_MS) {
     deps.db
@@ -214,7 +268,7 @@ function waitForStripe(
       .set({
         status: "scheduled",
         dueAt: new Date(next).toISOString(),
-        detail: "Stripe couldn't be reached.",
+        detail,
         updatedAt: now.toISOString(),
       })
       .where(
@@ -224,7 +278,7 @@ function waitForStripe(
         ),
       )
       .run();
-    return true;
+    return;
   }
   giveUp(
     deps,
@@ -232,7 +286,6 @@ function waitForStripe(
     row.attempt,
     "BosBooks couldn't reach Stripe for two days to retry the declined payment, so nothing was charged. Use Retry payment on the invoice to charge it.",
   );
-  return true;
 }
 
 /** Stops a scheduled retry without charging. The owner is told; the client isn't emailed. */

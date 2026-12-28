@@ -179,7 +179,11 @@ these events:
 | `payment_method.detached`                  | A saved card removed in Stripe, so BosBooks stops charging it                                                                   |
 | `mandate.updated`                          | A client revoked a bank debit mandate, so BosBooks stops debiting the account                                                   |
 | `charge.refunded`                          | Refunds, including ones made in the Stripe dashboard                                                                            |
-| `refund.updated`                           | A refund that finishes, or fails, after it was started                                                                          |
+| `refund.updated`                           | A refund that finishes after it was started                                                                                     |
+| `refund.failed`                            | A refund the bank couldn't pay out: the money is back in Stripe, so the payment counts again                                    |
+| `charge.dispute.created`                   | A client disputed a payment with their bank, and Stripe took the money back: the invoice is unpaid again                        |
+| `charge.dispute.funds_withdrawn`           | The same, when Stripe takes the money later than it opens the dispute                                                           |
+| `charge.dispute.funds_reinstated`          | A dispute you won: the owners and admins are told to record the money as a payment                                              |
 | `charge.updated`                           | Stripe's processing fee on a payment, for Fee and Net in Online Payments                                                        |
 | `account.updated`                          | Optional: re-reads the currencies your Stripe account can charge (otherwise read once a day)                                    |
 
@@ -196,7 +200,7 @@ more `stripe listen` for it (see [multiple-businesses.md](multiple-businesses.md
 
 ```sh
 stripe listen --forward-to localhost:5173/api/webhooks/stripe --events \
-  checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,payment_intent.succeeded,payment_intent.payment_failed,payment_method.detached,mandate.updated,setup_intent.succeeded,setup_intent.setup_failed,charge.refunded,refund.updated,charge.updated,account.updated
+  checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,payment_intent.succeeded,payment_intent.payment_failed,payment_method.detached,mandate.updated,setup_intent.succeeded,setup_intent.setup_failed,charge.refunded,refund.updated,refund.failed,charge.dispute.created,charge.dispute.funds_withdrawn,charge.dispute.funds_reinstated,charge.updated,account.updated
 ```
 
 To try payments without a Stripe account, run the fake Stripe the end-to-end tests use,
@@ -215,6 +219,13 @@ tries to pay the invoice, and in the background an hour after the Checkout
 started and again when Stripe expires it (24 hours). A paid session is recorded
 then, once; a late webhook for it is ignored as a duplicate. An expired session
 no longer holds the invoice. Only a bank debit that is still clearing does.
+
+The same background check covers the other ways money moves. A checkout link's
+sale is looked at like an invoice's. A card typed into **Charge Card** is looked
+at 15 minutes after the form was opened, then hourly, and a form left open for
+a day is canceled in Stripe. A refund made in BosBooks, through Stripe or PayPal,
+is looked at after 15 minutes when its answer was lost, and daily while the bank
+is still paying it out.
 
 A standard secret key (`sk_live_…`) can do everything. With a restricted key
 (`rk_live_…`), give it **Write** on Checkout Sessions, Customers,

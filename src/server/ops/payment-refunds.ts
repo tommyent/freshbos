@@ -15,11 +15,15 @@
  * One refund at a time per charge: another one is refused while the first waits for the gateway, so
  * two people (or two devices) can't send the same payment back twice from a charge that paid several
  * invoices. When what the gateway refunded so far can't be read or recorded, nothing is refunded.
+ *
+ * A refund whose answer was lost, and whose webhook never came, is found by the alarm: asking for one
+ * leaves a note on the payment's online order (`raw_json.refund_check_at`) until it's recorded, and
+ * runRefundStep reads the payment's refunds from the gateway then.
  * See src/server/payments/refunds.ts for how a refund changes the payment and the invoice.
  */
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { payments } from "../../db/schema";
+import { invoices, onlinePaymentOrders, payments } from "../../db/schema";
 import {
   currencyMinor,
   formatCurrencyMinor,
@@ -102,6 +106,14 @@ function loadRefundable(ctx: OpContext, sourceId: string) {
   const payment = ctx.db.select().from(payments).where(eq(payments.sourceId, sourceId)).get();
   if (!payment || (payment.visibilityState ?? 0) === 1) throw new OpError(404, "Payment not found");
   assertVisible(ctx, "payments", payment);
+  return refundableOf(ctx, payment);
+}
+
+/** What reading and recording refunds needs: a request's context, or the alarm's. */
+type RefundRecorder = Pick<OpContext, "db" | "env" | "services">;
+
+function refundableOf(ctx: RefundRecorder, payment: typeof payments.$inferSelect) {
+  const { sourceId } = payment;
   const paypalOrder = paypalOrderForPayment(ctx.db, sourceId);
   if (paypalOrder) {
     const captureId = paypalOrder.chargeId;
@@ -182,48 +194,172 @@ function loadRefundable(ctx: OpContext, sourceId: string) {
   return { payment, order, gateway, shared };
 }
 
-/** Records the refunds the gateway has now; a sync that can't be applied is reported, not fatal. */
-async function syncFromGateway(ctx: OpContext, sourceId: string) {
-  const { payment, order, gateway, shared } = loadRefundable(ctx, sourceId);
-  let warning: string | null = null;
-  try {
-    const incoming = await gateway.list();
-    if (shared)
-      return {
-        state:
-          applySharedChargeRefunds(ctx.db, ctx.services.recordEvent, {
-            paymentIntentId: gateway.chargeRef,
-            orders: shared,
-            incoming,
-            authoritative: true,
-            source: "stripe",
-            actor: "domain-api",
-          }).states.get(payment.sourceId) ?? refundState(payment, order),
-        warning,
-        payment,
-        order,
-        gateway,
-        shared,
-      };
-    return {
-      state: applyStripeRefunds(ctx.db, ctx.services.recordEvent, {
-        payment,
-        order,
+/** Records the gateway's full list of the payment's refunds. Throws when they can't be applied. */
+function recordRefunds(
+  ctx: RefundRecorder,
+  { payment, order, gateway, shared }: ReturnType<typeof refundableOf>,
+  incoming: StripeRefund[],
+  actor: string,
+) {
+  if (shared)
+    return (
+      applySharedChargeRefunds(ctx.db, ctx.services.recordEvent, {
+        paymentIntentId: gateway.chargeRef,
+        orders: shared,
         incoming,
         authoritative: true,
-        source: gateway.name === "PayPal" ? "paypal" : "stripe",
-        actor: "domain-api",
-      }).state,
-      warning,
-      payment,
-      order,
-      gateway,
-      shared,
-    };
+        source: "stripe",
+        actor,
+      }).states.get(payment.sourceId) ?? refundState(payment, order)
+    );
+  return applyStripeRefunds(ctx.db, ctx.services.recordEvent, {
+    payment,
+    order,
+    incoming,
+    authoritative: true,
+    source: gateway.name === "PayPal" ? "paypal" : "stripe",
+    actor,
+  }).state;
+}
+
+/** Records the refunds the gateway has now; a sync that can't be applied is reported, not fatal. */
+async function syncFromGateway(ctx: OpContext, sourceId: string) {
+  const loaded = loadRefundable(ctx, sourceId);
+  try {
+    const state = recordRefunds(ctx, loaded, await loaded.gateway.list(), "domain-api");
+    return { ...loaded, state, warning: null };
   } catch (err) {
-    warning = err instanceof Error ? err.message : String(err);
+    return {
+      ...loaded,
+      state: refundState(loaded.payment, loaded.order),
+      warning: err instanceof Error ? err.message : String(err),
+    };
   }
-  return { state: refundState(payment, order), warning, payment, order, gateway, shared };
+}
+
+/** First look at a refund that was asked for, if it hasn't been recorded by then. */
+export const REFUND_FIRST_CHECK_MS = 15 * 60 * 1000;
+/** The gateway couldn't be asked: again after this. */
+const REFUND_RETRY_MS = 60 * 60 * 1000;
+/** A refund still on its way (a bank's) is looked at this often until it's paid out or fails. */
+const REFUND_PENDING_MS = 24 * 60 * 60 * 1000;
+/** Payments looked at per alarm run; the rest wait for the next run, scheduled right away. */
+const REFUND_BATCH = 10;
+
+const REFUND_CHECK_AT = sql<
+  number | null
+>`json_extract(${onlinePaymentOrders.rawJson}, '$.refund_check_at')`;
+
+/** When to look at the payment's refunds next (epoch ms), or null. `was`: only if that's still set. */
+function setRefundCheck(
+  db: OpContext["db"],
+  orderSourceId: string,
+  at: number | null,
+  was?: number | null,
+) {
+  const raw = sql`COALESCE(${onlinePaymentOrders.rawJson}, '{}')`;
+  db.update(onlinePaymentOrders)
+    .set({
+      rawJson:
+        at === null
+          ? sql`json_remove(${raw}, '$.refund_check_at')`
+          : sql`json_set(${raw}, '$.refund_check_at', ${at})`,
+    })
+    .where(
+      and(
+        eq(onlinePaymentOrders.sourceId, orderSourceId),
+        was === undefined ? undefined : sql`${REFUND_CHECK_AT} IS ${was}`,
+      ),
+    )
+    .run();
+}
+
+/** When the refunds of this order's payment are next due a look (epoch ms), or null. */
+function refundCheckOf(db: OpContext["db"], orderSourceId: string): number | null {
+  return (
+    db
+      .select({ at: REFUND_CHECK_AT })
+      .from(onlinePaymentOrders)
+      .where(eq(onlinePaymentOrders.sourceId, orderSourceId))
+      .get()?.at ?? null
+  );
+}
+
+/** When a payment's refunds are next due a look (epoch ms), or null. */
+export function refundsPendingAt(db: OpContext["db"], now = Date.now()): number | null {
+  const row = db
+    .select({ at: sql<number | null>`MIN(${REFUND_CHECK_AT})` })
+    .from(onlinePaymentOrders)
+    .get();
+  return row?.at === null || row?.at === undefined ? null : Math.max(Number(row.at), now);
+}
+
+/**
+ * Alarm step: reads the refunds of the payments a refund was asked for and not recorded, and records
+ * what Stripe or PayPal made. Returns when to run next. Never throws.
+ */
+export async function runRefundStep(
+  ctx: RefundRecorder,
+  opts: { now?: number } = {},
+): Promise<number | null> {
+  const { db, services } = ctx;
+  const now = opts.now ?? Date.now();
+  try {
+    const due = db
+      .select({
+        // Named apart from the payment's own source_id.
+        orderSourceId: sql<string>`${onlinePaymentOrders.sourceId}`.as("order_source_id"),
+        at: REFUND_CHECK_AT,
+        payment: payments,
+      })
+      .from(onlinePaymentOrders)
+      .leftJoin(payments, eq(payments.sourceId, onlinePaymentOrders.paymentSourceId))
+      .where(sql`${REFUND_CHECK_AT} <= ${now}`)
+      .orderBy(REFUND_CHECK_AT)
+      .limit(REFUND_BATCH)
+      .all();
+    for (const { orderSourceId, at, payment } of due) {
+      let next: number | null = null;
+      if (payment) {
+        try {
+          const loaded = refundableOf(ctx, payment);
+          const incoming = await loaded.gateway.list();
+          // Another refund was asked for meanwhile: this list may be older than what it recorded.
+          if (refundCheckOf(db, orderSourceId) !== at) continue;
+          try {
+            const state = recordRefunds(ctx, loaded, incoming, "refund-reconcile");
+            if (state.pendingMinor > 0) next = now + REFUND_PENDING_MS;
+          } catch (err) {
+            // The invoice can't take it (its overpayment credit was used): the owner is told, as by
+            // the webhook, and the payment's next refund sync records it.
+            const inv = db
+              .select({ number: invoices.invoiceNumber, organization: invoices.organization })
+              .from(invoices)
+              .where(eq(invoices.sourceId, payment.invoiceSourceId ?? ""))
+              .get();
+            services.recordEvent("payments.refund_not_applied", "refund-reconcile", {
+              source: loaded.gateway.name.toLowerCase(),
+              paymentSourceId: payment.sourceId,
+              invoiceSourceId: payment.invoiceSourceId,
+              invoiceNumber: inv?.number ?? null,
+              organization: inv?.organization ?? null,
+              message: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+            });
+          }
+        } catch (err) {
+          console.error("[BosBooks] Reading a payment's refunds failed", err);
+          // An OpError: Stripe or PayPal isn't connected any more, so asking every hour won't help.
+          next = now + (err instanceof OpError ? REFUND_PENDING_MS : REFUND_RETRY_MS);
+        }
+      }
+      // Another refund asked for meanwhile keeps its own time.
+      setRefundCheck(db, orderSourceId, next, at);
+    }
+    return refundsPendingAt(db, now);
+  } catch (err) {
+    console.error("[BosBooks] Checking refunds failed", err);
+    return null;
+  }
 }
 
 /** The answer to a request whose refund was already made: the same refund, flagged as a replay. */
@@ -395,6 +531,11 @@ async function createRefund(
   const idempotencyKey = requestId
     ? `freshbos-refund-${payment.sourceId}-${requestId}`
     : `freshbos-refund-${payment.sourceId}-${state.refunds.length}-${amountMinor}`;
+  // From here the gateway may refund without BosBooks hearing of it: the alarm looks until it's known.
+  const earlierCheck = refundCheckOf(ctx.db, order.sourceId);
+  const checkAt = Date.now() + REFUND_FIRST_CHECK_MS;
+  setRefundCheck(ctx.db, order.sourceId, checkAt);
+  await ctx.services.scheduleAlarm?.(checkAt);
   let refund;
   try {
     refund = await gateway.refund({
@@ -415,6 +556,8 @@ async function createRefund(
     // tab): it may go through, so it's said plainly and the request id kept (#766).
     if (status === 409 || status === 429) throw refundInProgress();
     const declined = typeof status === "number" && status >= 400 && status < 500;
+    // An earlier refund may still be on its way: its own check stays.
+    if (declined) setRefundCheck(ctx.db, order.sourceId, earlierCheck);
     throw new OpError(
       502,
       err instanceof Error ? err.message : `${gateway.name} couldn't refund the payment`,
@@ -455,6 +598,11 @@ async function createRefund(
       `${gateway.name} refunded ${fromThousandths(amountMinor)} ${state.currency}, but BosBooks couldn't record it: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  setRefundCheck(
+    ctx.db,
+    order.sourceId,
+    applied.state.pendingMinor > 0 ? Date.now() + REFUND_PENDING_MS : null,
+  );
   return {
     ok: true as const,
     data: refundStateDto(applied.state),

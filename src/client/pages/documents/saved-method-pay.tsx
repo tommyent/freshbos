@@ -187,15 +187,20 @@ function requestId(): string {
 }
 
 /**
- * Charges the saved method for one invoice (`token`, `amount` blank pays the balance), or for several
+ * Charges the saved method the `amount` the page shows, for one invoice (`token`) or for several
  * together in one charge (`invoices`, #604).
  */
 export async function payWithSavedMethod(
   t: Translate,
   method: SavedMethod,
   input: (
-    | { token: string; amount?: string; invoices?: undefined }
-    | { invoices: Array<{ token: string; amount?: string }>; token?: undefined; amount?: undefined }
+    | { token: string; amount: string; currencyCode?: string; invoices?: undefined }
+    | {
+        invoices: Array<{ token: string; amount: string; currencyCode: string }>;
+        token?: undefined;
+        amount?: undefined;
+        currencyCode?: undefined;
+      }
   ) & { formatAmount: (amount: string) => string },
 ): Promise<SavedPayOutcome> {
   const name = savedMethodName(t, method);
@@ -207,7 +212,8 @@ export async function payWithSavedMethod(
       savedMethodId: method.id,
       invoices: input.invoices,
       token: input.token,
-      amount: input.amount || undefined,
+      amount: input.amount,
+      currencyCode: input.currencyCode,
     });
     if (!res.ok) return { kind: "error", message: clientPayError(t, res) };
     const data = res.data.data ?? {};

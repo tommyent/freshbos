@@ -2274,7 +2274,9 @@ export function InvoiceDetailPage() {
   const duplicating = useRef(false);
   // Mark as Paid in progress: a second click does nothing until it's done.
   const markingPaid = useRef(false);
-  const attachments = useDocumentAttachments("invoice", invoiceId);
+  // A deleted invoice has none: asking for them only shows an error.
+  const isOpenable = Boolean(data?.data) && Number(data?.data.visibilityState ?? 0) !== 1;
+  const attachments = useDocumentAttachments("invoice", isOpenable ? invoiceId : undefined);
 
   const [showPayment, setShowPayment] = useState(false);
   const [showChargeCard, setShowChargeCard] = useState(false);
@@ -2686,7 +2688,7 @@ export function InvoiceDetailPage() {
           text:
             h.kind === "payment"
               ? `Payment of ${moneyCode(h.amount, p.currencyCode ?? currency)} recorded (${h.detail ?? "Payment"})`
-              : `Refund of ${moneyCode(h.amount, p.currencyCode ?? currency)}${h.detail ? ` (${h.detail})` : ""}`,
+              : `${h.kind === "refund" ? "Refund of" : "Bank took back"} ${moneyCode(h.amount, p.currencyCode ?? currency)}${h.detail ? ` (${h.detail})` : ""}`,
         })),
       ),
       ...recordChangeEvents(recordChanges),
@@ -3039,11 +3041,15 @@ export function InvoiceDetailPage() {
           </button>
         </div>
 
-        <AutoPayBar
-          invoiceSourceId={inv.sourceId}
-          currency={inv.currencyCode ?? defaultCurrency()}
-        />
-        <PayPalHoldBar invoiceSourceId={inv.sourceId} />
+        {!isDeleted && (
+          <>
+            <AutoPayBar
+              invoiceSourceId={inv.sourceId}
+              currency={inv.currencyCode ?? defaultCurrency()}
+            />
+            <PayPalHoldBar invoiceSourceId={inv.sourceId} />
+          </>
+        )}
 
         {/* Client Outstanding Invoices Info Alert Banner */}
         {clientOutstandingInvoices.length > 0 && (
@@ -3145,8 +3151,12 @@ export function InvoiceDetailPage() {
                 : null
           }
         />
-        <DocumentAttachments kind="invoice" sourceId={inv.sourceId} />
-        <DocumentComments kind="invoice" sourceId={inv.sourceId} />
+        {!isDeleted && (
+          <>
+            <DocumentAttachments kind="invoice" sourceId={inv.sourceId} />
+            <DocumentComments kind="invoice" sourceId={inv.sourceId} />
+          </>
+        )}
 
         {overpaidBy > 0 ? (
           <div className="credit-notice" role="status">

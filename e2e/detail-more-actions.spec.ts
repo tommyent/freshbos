@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { create, expect, test, uniq } from "./helpers";
+import { api, create, createClient, expect, test, uniq } from "./helpers";
 
 /** Opens More Actions and reads its items. */
 async function openMenu(within: Page | Locator) {
@@ -73,4 +73,27 @@ test("an open expense's More Actions: Archive and Delete, also on a phone", asyn
   const { menu } = await openMenu(page.getByRole("dialog"));
   await menu.getByRole("menuitem", { name: "Delete" }).click();
   await expect(page.getByText("Expense deleted")).toBeVisible();
+});
+
+test("a deleted invoice or estimate opens without an error", async ({ page }) => {
+  const client = await createClient(page);
+  const refused: string[] = [];
+  page.on("response", (r) => {
+    if (r.status() >= 400) refused.push(`${r.status()} ${new URL(r.url()).pathname}`);
+  });
+  for (const kind of ["invoices", "estimates"]) {
+    const doc = await create(page, kind, {
+      clientSourceId: client.sourceId,
+      lines: [{ name: "Work", qty: 1, unitCost: 100 }],
+    });
+    await api(page, "DELETE", `/api/resources/${kind}/${doc.sourceId}`);
+    await page.goto(`/${kind}/${doc.sourceId}`);
+    const restore = page.getByRole("button", { name: "Restore", exact: true });
+    await expect(restore).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    // Restored again: the deleted lists are counted by other tests.
+    await restore.click();
+    await expect(restore).toBeHidden();
+    expect(refused).toEqual([]);
+  }
 });

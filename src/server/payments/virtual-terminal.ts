@@ -8,11 +8,12 @@
  * reaches BosBooks. Or staff charge the client's saved card or bank account off-session (metadata
  * saved_method = "1"). The payment is recorded once, from a PaymentIntent read from Stripe (the
  * confirm call, or the charge's own answer) or Stripe's verified webhook (payment_intent.succeeded),
- * whichever comes first.
+ * whichever comes first. When neither comes (the browser closed, and the webhook was missed), the
+ * alarm reads a typed card's PaymentIntent from Stripe (runTypedChargeStep).
  */
 import { metadataKind } from "./metadata";
 import { trackAutomaticChanges } from "../audit/record-changes";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { DatabaseClient, SqliteDatabase } from "../../db/client";
 import { invoices, onlinePaymentOrders } from "../../db/schema";
 import { todayISO } from "../../shared/business";
@@ -28,6 +29,7 @@ import {
   savedMethodFromPaymentIntent,
 } from "../stripe";
 import type { SavedCardDetails, StripeConfig } from "../stripe";
+import { oneAtATime } from "./charge-lock";
 import {
   cardChargeStateOf,
   clearCardChargeFor,
@@ -263,7 +265,18 @@ export type TypedChargeState = {
   /** The Charge Card request (form, amount, save) it was made for: the same one reuses it. */
   key: string;
   at: string;
+  /** When the alarm next asks Stripe about it (epoch ms). */
+  check_at?: number;
 };
+
+/** First look at a typed card's PaymentIntent, if nothing has recorded it by then. */
+export const TYPED_CHARGE_FIRST_CHECK_MS = 15 * 60 * 1000;
+/** One still open in staff's form, still going through, or that Stripe couldn't be asked about. */
+const TYPED_CHARGE_RECHECK_MS = 60 * 60 * 1000;
+/** A form left open this long is given up: its PaymentIntent is canceled, so it can't charge later. */
+const TYPED_CHARGE_LIFETIME_MS = 24 * 60 * 60 * 1000;
+/** Looked at per alarm run; the rest wait for the next run, scheduled right away. */
+const TYPED_CHARGE_BATCH = 10;
 
 export function typedChargeOf(inv: { rawJson: unknown }): TypedChargeState | null {
   const raw = isRecord(inv.rawJson) ? inv.rawJson : {};
@@ -274,12 +287,17 @@ export function typedChargeOf(inv: { rawJson: unknown }): TypedChargeState | nul
 export function setTypedCharge(
   db: DatabaseClient,
   invoiceSourceId: string,
-  next: Omit<TypedChargeState, "at"> | null,
+  next: Omit<TypedChargeState, "at" | "check_at"> | null,
 ): void {
   const inv = db.select().from(invoices).where(eq(invoices.sourceId, invoiceSourceId)).get();
   if (!inv) return;
   const raw = isRecord(inv.rawJson) ? { ...inv.rawJson } : {};
-  if (next) raw.card_typed = { ...next, at: new Date().toISOString() };
+  if (next)
+    raw.card_typed = {
+      ...next,
+      at: new Date().toISOString(),
+      check_at: Date.now() + TYPED_CHARGE_FIRST_CHECK_MS,
+    };
   else if (!("card_typed" in raw)) return;
   else delete raw.card_typed;
   db.update(invoices).set({ rawJson: raw }).where(eq(invoices.sourceId, invoiceSourceId)).run();
@@ -300,8 +318,9 @@ const CANCELABLE = new Set(["requires_payment_method", "requires_confirmation", 
  * card is canceled in Stripe, so it can't be confirmed as well. Stripe decides between a cancel and a
  * confirm, so whichever comes second fails. Returns "none" when nothing is left open (canceled, or
  * there was none), "recorded" when staff's card went through first (its payment is recorded now), or
- * "clearing" when it is still going through. Call it while holding the invoice
- * (../payments/charge-lock.ts). Throws when Stripe can't be reached.
+ * "clearing" when it is still going through. `keepOpen` (the alarm) leaves one that hasn't taken money
+ * as it is: "kept". Call it while holding the invoice (../payments/charge-lock.ts). Throws when Stripe
+ * can't be reached.
  */
 export async function settleTypedCharge(
   deps: {
@@ -311,7 +330,7 @@ export async function settleTypedCharge(
     stripe: StripeConfig;
   },
   invoiceSourceId: string,
-  opts: { keepKey?: string } = {},
+  opts: { keepKey?: string; keepOpen?: boolean } = {},
 ): Promise<"none" | "recorded" | "clearing" | "kept"> {
   const { db, stripe } = deps;
   const inv = db.select().from(invoices).where(eq(invoices.sourceId, invoiceSourceId)).get();
@@ -323,6 +342,7 @@ export async function settleTypedCharge(
   let intent = await getStripePaymentIntentFull(stripe, id);
   let status = String(intent?.status ?? "canceled");
   if (CANCELABLE.has(status)) {
+    if (opts.keepOpen) return "kept";
     status = await cancelStripePaymentIntent(stripe, id, `freshbos-vt-cancel-${id}`);
     if (status !== "canceled") intent = await getStripePaymentIntentFull(stripe, id);
   }
@@ -344,4 +364,71 @@ export async function settleTypedCharge(
     return "recorded";
   }
   return "clearing";
+}
+
+const TYPED_OPEN = sql`json_extract(${invoices.rawJson}, '$.card_typed.paymentIntentId') IS NOT NULL`;
+const TYPED_CHECK_AT = sql<number>`COALESCE(json_extract(${invoices.rawJson}, '$.card_typed.check_at'), 0)`;
+
+/** When a typed card's PaymentIntent is next due a look (epoch ms), or null. */
+export function typedChargesPendingAt(db: DatabaseClient, now = Date.now()): number | null {
+  const row = db
+    .select({ at: sql<number | null>`MIN(${TYPED_CHECK_AT})` })
+    .from(invoices)
+    .where(TYPED_OPEN)
+    .get();
+  return row?.at === null || row?.at === undefined ? null : Math.max(Number(row.at), now);
+}
+
+/**
+ * Alarm step: a typed card the browser confirmed with Stripe without telling BosBooks (it closed, or
+ * lost its connection), whose webhook never came, is recorded now. Returns when to run next. Never
+ * throws.
+ */
+export async function runTypedChargeStep(
+  deps: {
+    db: DatabaseClient;
+    sqlite: SqliteDatabase;
+    recordEvent: RecordEvent;
+    stripe: StripeConfig | null;
+  },
+  opts: { now?: number } = {},
+): Promise<number | null> {
+  const { db, stripe } = deps;
+  if (!stripe) return null;
+  const now = opts.now ?? Date.now();
+  try {
+    const due = db
+      .select({ sourceId: invoices.sourceId })
+      .from(invoices)
+      .where(sql`${TYPED_OPEN} AND ${TYPED_CHECK_AT} <= ${now}`)
+      .orderBy(TYPED_CHECK_AT)
+      .limit(TYPED_CHARGE_BATCH)
+      .all();
+    for (const { sourceId } of due)
+      await oneAtATime(db, sourceId, async () => {
+        const inv = db.select().from(invoices).where(eq(invoices.sourceId, sourceId)).get();
+        const typed = inv ? typedChargeOf(inv) : null;
+        // Settled, or staff opened another form, while this waited for the invoice.
+        if (!typed || (typed.check_at ?? 0) > now) return;
+        const keepOpen = now - (Date.parse(typed.at) || 0) < TYPED_CHARGE_LIFETIME_MS;
+        try {
+          await settleTypedCharge({ ...deps, stripe }, sourceId, { keepOpen });
+        } catch (err) {
+          console.error("[BosBooks] Checking a typed card's charge failed", err);
+        }
+        // Still open, still going through, or Stripe couldn't be asked: looked at again later.
+        db.update(invoices)
+          .set({
+            rawJson: sql`json_set(${invoices.rawJson}, '$.card_typed.check_at', ${now + TYPED_CHARGE_RECHECK_MS})`,
+          })
+          .where(
+            sql`${invoices.sourceId} = ${sourceId} AND json_extract(${invoices.rawJson}, '$.card_typed.paymentIntentId') = ${typed.paymentIntentId}`,
+          )
+          .run();
+      });
+    return typedChargesPendingAt(db, now);
+  } catch (err) {
+    console.error("[BosBooks] Checking typed card charges failed", err);
+    return null;
+  }
 }

@@ -224,10 +224,11 @@ export type ImportJobDeps = {
   /** Runs once the job completes (the Durable Object records imported invoices' stock: inventory.ts). */
   onCompleted?: () => void;
   /**
-   * Runs after records deleted in FreshBooks were marked deleted here, with FreshBooks' copies, so
-   * the Durable Object can bring the balances that depend on them up to date (#389).
+   * Runs after records deleted in FreshBooks were marked deleted here, with FreshBooks' copies, and
+   * for the payments of paymentsOutsideBalances, so the Durable Object can bring the balances that
+   * depend on them up to date (#389).
    */
-  onRecordsDeleted?: (endpointId: string, records: JsonRecord[]) => void;
+  refreshBalances?: (endpointId: string, records: JsonRecord[]) => void;
   /**
    * The same database through Drizzle. The importers use it to compare the books on or before the
    * lock date before and after each write, and roll back any write that changes them (#211).
@@ -639,6 +640,8 @@ async function prepareStep(
         const identity = identityOf(row);
         const ctx = importContext(deps, row, identity);
         linkTimeEntriesToInvoices(deps.sqlite);
+        for (const { endpointId, records } of paymentsOutsideBalances(deps.sqlite, row.id))
+          if (records.length) deps.refreshBalances?.(endpointId, records);
         const logoId = importLogoFile(ctx, findImportedLogoSrc(deps.sqlite));
         importBusinessSettings(deps.sqlite, identity, logoId);
         return { advance: true };
@@ -646,6 +649,33 @@ async function prepareStep(
     case "files":
       return prepareFiles(deps, client, row);
   }
+}
+
+/**
+ * Payments that the invoice, credit or bill they belong to doesn't count yet: this run added the
+ * payment and kept the record from an earlier import, or replaced the record with FreshBooks' copy,
+ * which doesn't know a payment recorded in BosBooks.
+ */
+function paymentsOutsideBalances(sqlite: SqliteDatabase, jobId: string) {
+  const find = (endpointId: string, table: string, parent: string, column: string, as: string) => ({
+    endpointId,
+    records: sqlite
+      .prepare(
+        `SELECT 1 AS added, p.${column} AS ${as}, ${table === "payments" ? "p.client_source_id" : "NULL"} AS clientid
+           FROM "${table}" p
+           JOIN source_records r ON r.endpoint_id = '${parent}' AND r.source_id = p.${column}
+           LEFT JOIN source_records s ON s.endpoint_id = '${endpointId}' AND s.source_id = p.source_id
+          WHERE COALESCE(p.visibility_state, 0) != 1
+            AND ((s.export_id = @jobId AND r.export_id != @jobId)
+              OR (s.source_id IS NULL AND r.export_id = @jobId))`,
+      )
+      .all({ jobId }) as JsonRecord[],
+  });
+  return [
+    find("payments", "payments", "invoices", "invoice_source_id", "invoiceid"),
+    find("payments", "payments", "creditNotes", "credit_note_source_id", "creditid"),
+    find("billPayments", "bill_payments", "bills", "bill_source_id", "billid"),
+  ];
 }
 
 async function prepareIdentity(
@@ -818,7 +848,7 @@ async function prepareDeleted(
     );
     const resource = state.progress.resources.find((r) => r.id === step.id)!;
     addDeleted(state, resource, result, new Date(nowOf(deps)).toISOString());
-    if (result.deleted.length) deps.onRecordsDeleted?.(endpoint.id, result.deleted);
+    if (result.deleted.length) deps.refreshBalances?.(endpoint.id, result.deleted);
     const more =
       endpoint.supportsPagination && row.page < (fetched.pages || 1) && fetched.data.length > 0;
     return more ? { advance: false, page: row.page + 1 } : { advance: true };

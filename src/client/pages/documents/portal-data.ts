@@ -287,7 +287,9 @@ const CLIENT_ERROR_KEYS: Record<string, DocumentStringKey> = {
   payment_recorded: "paymentJustRecorded",
   already_paid: "invoicePaidInFull",
   not_payable: "notPayableOnline",
-  invalid_amount: "invalidPayAmount",
+  // The pages check what is typed: an amount the server refuses is no longer the one due.
+  invalid_amount: "balanceChanged",
+  deposit_changed: "balanceChanged",
   invalid_tip: "enterValidTip",
   mixed_currency: "portalOneCurrency",
   payment_unavailable: "payError",
