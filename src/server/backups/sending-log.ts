@@ -98,14 +98,22 @@ const CARRIED: Array<{ table: string; where: string; parent?: [column: string, t
     where: "created_at >= ?",
     parent: ["profile_source_id", "recurring_profiles"],
   },
-  { table: "retainer_periods", where: "created_at >= ?", parent: ["retainer_source_id", "retainers"] },
+  {
+    table: "retainer_periods",
+    where: "created_at >= ?",
+    parent: ["retainer_source_id", "retainers"],
+  },
   // Not a late fee: its line went with the invoice, so it's added again, which sends nothing.
   {
     table: "invoice_automation_runs",
     where: "created_at >= ? AND kind = 'reminder'",
     parent: ["invoice_source_id", "invoices"],
   },
-  { table: "autobill_retries", where: "updated_at >= ?", parent: ["invoice_source_id", "invoices"] },
+  {
+    table: "autobill_retries",
+    where: "updated_at >= ?",
+    parent: ["invoice_source_id", "invoices"],
+  },
   { table: "notification_emails", where: "updated_at >= ?" },
   // Payments that were booked: Stripe and PayPal may tell of them again, or be asked. Not a saved
   // card, which these books can have back, nor a dispute, whose later parts go with the first.
@@ -196,9 +204,7 @@ const PART = 500_000;
 
 /** A value of app_meta of any length, in parts. */
 function setLong(sqlite: SqliteDatabase, key: string, value: string | null): void {
-  sqlite
-    .prepare("DELETE FROM app_meta WHERE substr(key, 1, ?) = ?")
-    .run(key.length + 1, `${key}:`);
+  sqlite.prepare("DELETE FROM app_meta WHERE substr(key, 1, ?) = ?").run(key.length + 1, `${key}:`);
   for (let part = 0; value && part * PART < value.length; part++)
     setMeta(
       sqlite,
@@ -239,12 +245,18 @@ export function takeSendingLog({ db, sqlite }: Books, to: string): SendingLog {
 
   const rows: BooksLog["rows"] = {};
   for (const { table, where } of CARRIED)
-    rows[table] = read(table, [], () => all(sqlite, `SELECT * FROM ${table} WHERE ${where}`, since));
+    rows[table] = read(table, [], () =>
+      all(sqlite, `SELECT * FROM ${table} WHERE ${where}`, since),
+    );
   // The text of an email that went out isn't needed again.
   for (const mail of rows.notification_emails!) if (mail.status !== "pending") mail.body = "";
   for (const [table, column] of AGREEMENT_TABLES)
     rows[table] = read(table, [], () =>
-      all(sqlite, `SELECT * FROM ${table} WHERE ${column} IN (${SIGNED_SINCE}) ORDER BY rowid`, since),
+      all(
+        sqlite,
+        `SELECT * FROM ${table} WHERE ${column} IN (${SIGNED_SINCE}) ORDER BY rowid`,
+        since,
+      ),
     );
   const schedule = (table: ScheduleTable) =>
     read(table, [], () => {
@@ -278,9 +290,15 @@ export function takeSendingLog({ db, sqlite }: Books, to: string): SendingLog {
       ),
     ),
     rows,
-    schedules: { recurring_profiles: schedule("recurring_profiles"), retainers: schedule("retainers") },
+    schedules: {
+      recurring_profiles: schedule("recurring_profiles"),
+      retainers: schedule("retainers"),
+    },
     invoices: read("invoices", [], () =>
-      all(sqlite, `SELECT source_id AS id, ${PAID} AS paid, ${PAYMENT_STATE} AS state FROM invoices`),
+      all(
+        sqlite,
+        `SELECT source_id AS id, ${PAID} AS paid, ${PAYMENT_STATE} AS state FROM invoices`,
+      ),
     ),
     credits: read("credit_notes", [], () =>
       all(
@@ -290,21 +308,19 @@ export function takeSendingLog({ db, sqlite }: Books, to: string): SendingLog {
     ),
     billed: { time_entries: billed("time_entries"), expenses: billed("expenses") },
     marks: read("app_meta", [], () =>
-      all(
-        sqlite,
-        "SELECT key, value FROM app_meta WHERE substr(key, 1, ?) = ?",
-        MARK.length,
-        MARK,
-      ),
+      all(sqlite, "SELECT key, value FROM app_meta WHERE substr(key, 1, ?) = ?", MARK.length, MARK),
     ),
     numbers: read("invoices", {}, () => highestNumbers(sqlite)),
     waits: read("app_meta", null, () => billingWaitsSince(sqlite)),
     lost: read("app_events", [], () =>
       // Cloudflare can go back to minutes before `to`: the restored books say which of these are lost.
+      // What an earlier restore lost came before what was entered after it.
       [
         ...(getLong<LastRestore>(sqlite, LAST_RESTORE_KEY)?.lost ?? []),
         ...changesSince(sqlite, new Date(Date.parse(to) - MARGIN_MS).toISOString()),
-      ].slice(-MAX_LOST),
+      ]
+        .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+        .slice(-MAX_LOST),
     ),
   };
   const left = read("app_meta", [], () => getLong<BooksLog[]>(sqlite, LEFT_KEY) ?? []);
@@ -449,7 +465,8 @@ function writeBooks({ db, sqlite }: Books, log: BooksLog): BooksLog {
     );
   left.invoices = writePayments(sqlite, log.invoices);
   left.credits = writeCredits(sqlite, log.credits);
-  for (const table of BILLED_TABLES) left.billed[table] = writeBilled(sqlite, table, log.billed[table]);
+  for (const table of BILLED_TABLES)
+    left.billed[table] = writeBilled(sqlite, table, log.billed[table]);
   for (const { key, value } of log.marks)
     if (key.startsWith(MARK) && Number(value) > Number(getMeta(sqlite, key) ?? 0))
       setMeta(sqlite, key, value);

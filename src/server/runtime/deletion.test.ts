@@ -22,7 +22,11 @@ import { configureEmailBinding } from "../services/email-service";
 import type { EmailBinding } from "../services/email-service";
 import { writeSettingsSection } from "../settings-store";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
-import { createTeamMemberRecord, listTeamMembers } from "../services/auth-service";
+import {
+  activateInvitedMember,
+  createTeamMemberRecord,
+  listTeamMembers,
+} from "../services/auth-service";
 
 vi.mock("cloudflare:sockets", () => ({ connect: () => null }));
 const { FreshbosDatabaseDO } = await import("./database-do");
@@ -1680,6 +1684,50 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     ]);
   });
 
+  it("lists each record as it was last, also when it goes back once more, further", async () => {
+    const b = await business();
+    await b.signIn();
+    const call = async (method: string, op: string, input: Row) => {
+      const res = (await b.call(method, op, { resource: "clients", ...input })) as Row;
+      expect(res, JSON.stringify(res)).toMatchObject({ ok: true });
+    };
+    const id = (name: string) =>
+      b.rows("clients").find((c) => c.organization === name)!.sourceId as string;
+    const add = (organization: string) =>
+      call("POST", "resources.create", { body: { organization, email: "ap@example.com" } });
+    await add("Hooli");
+    const further = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    await add("Initech");
+    await add("Umbrella");
+    // In the same millisecond as the restore point, and after it.
+    const back = await b.save("a moment");
+    await call("PUT", "resources.update", { sourceId: id("Umbrella"), body: { note: "Net 30" } });
+    vi.setSystemTime(new Date("2027-01-07T15:00:00Z"));
+    const [hooli, initech, umbrella] = [id("Hooli"), id("Initech"), id("Umbrella")];
+    await call("PUT", "resources.update", {
+      sourceId: initech,
+      body: { organization: "Initech Example" },
+    });
+    await call("DELETE", "resources.delete", { sourceId: hooli });
+    vi.setSystemTime(new Date("2027-01-08T15:00:00Z"));
+    const lost = async () => (await b.backups()).lastRestore.lost;
+    await back();
+    expect(await lost()).toMatchObject([
+      { name: "Umbrella", change: "changed" },
+      { name: "Initech Example", change: "changed" },
+      { name: "Hooli", change: "deleted" },
+    ]);
+    await b.signIn();
+    await call("DELETE", "resources.delete", { sourceId: umbrella });
+    vi.setSystemTime(new Date("2027-01-09T15:00:00Z"));
+    await further();
+    expect(await lost()).toMatchObject([
+      { name: "Initech Example", change: "new" },
+      { name: "Hooli", change: "deleted" },
+    ]);
+  });
+
   it("can still be undone when the earlier books were updated on the way back", async () => {
     const b = await business();
     b.t.sqlite.prepare("DELETE FROM schema_migrations WHERE id >= 73").run();
@@ -2026,23 +2074,41 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
   });
 
   it("invites someone again who was deleted since: their login is gone", async () => {
-    const { b, lee, login } = await team();
+    const { b, service, businessId, pat, lee, login } = await team();
     expect(await login(lee.email, "Lees-password-1")).toBe(200);
-    // From an import: never had a login.
-    const profile = { firstName: "Kim", email: "kim@example.com", role: "employee" };
-    const kim = createTeamMemberRecord(b.t.db, profile, { status: "Active" }).userSourceId;
-    await b.save("a moment");
-    const at = new Date().toISOString();
+    expect(await login(pat.email, "Pats-password-1")).toBe(200);
+    // Has a login from another business, and joined from the business menu.
+    const email = "noa@example.com";
+    const noa = createTeamMemberRecord(b.t.db, { firstName: "Noa", email }).userSourceId;
+    const theirs = { name: "Noa", email, roleLabel: null };
+    for (const biz of [service.createBusiness("Example Studio").businessId, businessId])
+      service.ensureMember(biz, noa, theirs);
+    activateInvitedMember(b.t.db, noa);
     const member = (id = lee.id) =>
       listTeamMembers(b.t.db).find((m) => m.userSourceId === id) as unknown as Row;
     const { sourceId } = member();
+    await b.signIn();
+    const setStatus = async (id: string, status: string) =>
+      expect(
+        await b.call("PUT", "team.update", { sourceId: member(id).sourceId, body: { status } }),
+      ).toMatchObject({ ok: true });
+    await setStatus(pat.id, "Suspended");
+    await b.save("a moment");
+    const at = new Date().toISOString();
     vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
     await b.signIn();
-    expect(await b.call("DELETE", "team.remove", { sourceId })).toMatchObject({ ok: true });
+    for (const id of [lee.id, pat.id, noa])
+      expect(
+        await b.call("DELETE", "team.remove", { sourceId: member(id).sourceId }),
+      ).toMatchObject({ ok: true });
     vi.setSystemTime(new Date("2027-01-07T15:00:00Z"));
     await b.goBack({ at });
     expect(member()).toMatchObject({ status: "Invited", hasPassword: false });
-    expect(member(kim)).toMatchObject({ status: "Active" });
+    expect(member(noa)).toMatchObject({ status: "Invited" });
+    expect(member(pat.id)).toMatchObject({ status: "Suspended" });
+    await b.signIn();
+    await setStatus(pat.id, "Active");
+    expect(member(pat.id)).toMatchObject({ status: "Invited" });
     expect(await login(lee.email, "Lees-password-1")).toBe(401);
 
     await b.signIn();

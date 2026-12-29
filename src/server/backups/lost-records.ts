@@ -187,32 +187,24 @@ export function eachOnce(changes: LostRecord[]): LostRecord[] {
 export function stillLost(sqlite: SqliteDatabase, lost: LostRecord[]): LostRecord[] {
   if (!lost.length) return [];
   const first = lost.reduce((at, r) => (r.at < at ? r.at : at), lost[0]!.at);
-  const here = new Set(
-    (
-      sqlite
-        .prepare(
-          `SELECT received_at || ' ' || COALESCE(${field("sourceId")}, '') AS change
-           FROM app_events WHERE received_at >= ? AND json_valid(payload_json)`,
-        )
-        .all(first) as Array<{ change: string }>
-    ).map((e) => e.change),
-  );
-  return lost.filter((r) => !here.has(`${r.at} ${r.sourceId}`));
+  const key = (r: LostRecord) => [r.at, r.kind, r.sourceId, r.change].join(" ");
+  const here = new Set(changesFrom(sqlite, ">=", first).map(key));
+  return lost.filter((r) => !here.has(key(r)));
 }
 
 /** What going back to how the books were at `since` (ISO) loses. */
 export const lostSince = (sqlite: SqliteDatabase, since: string): LostRecord[] =>
   eachOnce(changesSince(sqlite, since));
 
-/** Every change after `since` (ISO), oldest first, with what its record says now. */
-export function changesSince(sqlite: SqliteDatabase, since: string): LostRecord[] {
+/** The changes after `at` (ISO), or from it on, oldest first, without what their records say. */
+function changesFrom(sqlite: SqliteDatabase, from: ">" | ">=", at: string): LostRecord[] {
   const events = sqlite
     .prepare(
       `SELECT type, received_at AS at, ${field("resource")} AS resource, ${field("sourceId")} AS id,
          json_extract(payload_json, '$.audit.action') AS action
-       FROM app_events WHERE received_at > ? AND json_valid(payload_json) ORDER BY app_events.id`,
+       FROM app_events WHERE received_at ${from} ? AND json_valid(payload_json) ORDER BY app_events.id`,
     )
-    .all(since) as Array<Record<"type" | "at" | "resource" | "id" | "action", string | null>>;
+    .all(at) as Array<Record<"type" | "at" | "resource" | "id" | "action", string | null>>;
 
   const changes: LostRecord[] = [];
   for (const e of events) {
@@ -229,7 +221,12 @@ export function changesSince(sqlite: SqliteDatabase, since: string): LostRecord[
     const { kind } = LISTED[e.resource]!;
     changes.push({ ...blank, resource: e.resource, sourceId: String(e.id), change, at, kind });
   }
+  return changes;
+}
 
+/** Every change after `since` (ISO), oldest first, with what its record says now. */
+export function changesSince(sqlite: SqliteDatabase, since: string): LostRecord[] {
+  const changes = changesFrom(sqlite, ">", since);
   for (const [resource, listed] of Object.entries(LISTED)) {
     const mine = changes.filter((r) => r.resource === resource);
     if (!mine.length) continue;

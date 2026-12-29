@@ -1152,13 +1152,13 @@ export function deleteTeamMemberRecord(db: AppDatabase, userSourceId: string): T
 
 /**
  * The books went back to before this member was deleted, but their login is gone: they're Invited,
- * as when they're undeleted. Someone who never had a login stays as they are.
+ * as when they're undeleted. Someone suspended or archived is once they're let in again.
  */
 export function inviteAgain(db: AppDatabase, userSourceId: string): void {
   const found = findTeamMemberByUserId(db, userSourceId);
-  if (!found || !(found.member.hasPassword || found.member.lastLoginAt)) return;
+  if (!found || found.member.status === "Invited") return;
   const raw = { ...(isRecord(found.userRow.rawJson) ? found.userRow.rawJson : {}) };
-  raw.hasPassword = false;
+  Object.assign(raw, { hasPassword: false, restoreAsInvited: true });
   db.update(users).set({ rawJson: raw }).where(eq(users.sourceId, userSourceId)).run();
   if (found.member.status === "Active" && !isLastActiveOwner(db, found.member))
     updateTeamMemberRecord(db, userSourceId, { status: "Invited" });
