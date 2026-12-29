@@ -252,8 +252,8 @@ or one of your backup codes, which is then used up):
   database goes back to about that moment. Limits:
   - Only the business you're in is restored. Sign-ins, passwords and
     two-factor settings live in a separate login directory and stay as they
-    are, unless a backup file was restored since: then everyone gets back the
-    sign-in they had before that file. Files in R2 stay as they are.
+    are, unless a backup file was restored since: then what that file changed
+    about them is undone. Files in R2 stay as they are.
   - Cloudflare finds the nearest point it has, so the result is _about_ the
     moment you picked. Times within a few minutes of the 30-day edge are
     refused, since the history may expire before the restore runs.

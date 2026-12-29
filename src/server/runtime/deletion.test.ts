@@ -1904,8 +1904,8 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     expect([await works(old.token), await works(recent.token)]).toEqual(["works", "refused"]);
 
     await goBack();
-    // Who's suspended is up to the books, which let Pat in again when they say so.
-    expect(statusOf(pat.id)).toBe("inactive");
+    // Who's suspended is up to the books, and Pat isn't in these.
+    expect(statusOf(pat.id)).toBe("active");
     expect(await login(lee.email, "Lees-password-1")).toBe(401);
     expect(await login(lee.email, "Lees-password-2")).toBe(200);
     expect([await works(old.token), await works(recent.token)]).toEqual(["refused", "works"]);
@@ -1999,31 +1999,62 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     expect(await works(pats.token)).toBe("refused");
   });
 
-  it("lets someone in again who joined later, once the books went back too far and forward again", async () => {
+  it.each(["a file of other books", "nothing"])(
+    "lets someone in again who joined later, once the books went back too far and forward again, with %s restored in between",
+    async (between) => {
+      const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
+      const { b, service, businessId, pat, login, works } = await team();
+      const tooFar = await b.save("a moment");
+      vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+      const { userSourceId } = createTeamMemberRecord(
+        b.t.db,
+        { firstName: "Kim", email: "kim@example.com", role: "admin" },
+        { status: "Active" },
+      );
+      const kim = { name: "Kim", email: "kim@example.com", roleLabel: "Owner" };
+      service.setPassword(businessId, userSourceId, kim, "Kims-password-1", {
+        revokeSessions: false,
+      });
+      const { token } = service.createApiToken(businessId, userSourceId, { name: "Script" });
+      const right = await b.save("a moment");
+      vi.setSystemTime(new Date("2027-01-07T15:00:00Z"));
+      if (between !== "nothing") await b.restoreCopy(wrong);
+      vi.setSystemTime(new Date("2027-01-08T15:00:00Z"));
+      await tooFar();
+      // The books don't know Kim, so the directory doesn't count on them either.
+      expect(service.membershipStatus(businessId, userSourceId)).toBe("inactive");
+      expect(await works(token)).toBe("refused");
+      vi.setSystemTime(new Date("2027-01-09T15:00:00Z"));
+      await right();
+      expect(await works(token)).toBe("works");
+      expect(await login(kim.email, "Kims-password-1")).toBe(200);
+      expect(await login(pat.email, "Pats-password-1")).toBe(200);
+      // Back again, and invited: that's not in before they accept.
+      await tooFar();
+      service.inviteMember(businessId, userSourceId, null);
+      expect(await works(token)).toBe("refused");
+    },
+  );
+
+  it("doesn't let someone back in who had the owner's address in the wrong books, and works elsewhere too", async () => {
     const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
-    const { b, service, businessId, pat, login } = await team();
-    const tooFar = await b.save("a moment");
-    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
-    const { userSourceId } = createTeamMemberRecord(
-      b.t.db,
-      { firstName: "Kim", email: "kim@example.com", role: "admin" },
-      { status: "Active" },
-    );
-    const kim = { name: "Kim", email: "kim@example.com", roleLabel: null };
-    service.setPassword(businessId, userSourceId, kim, "Kims-password-1", {
+    const { b, service, businessId, works } = await team();
+    const { sqlite } = b.t.directory;
+    const other = service.createBusiness("Example Studio").businessId;
+    await b.restoreCopy(wrong);
+    const profile = { name: "Jane", email: TEST_OWNER.email, roleLabel: null };
+    service.setPassword(businessId, "user-again", profile, "Another-password-1", {
       revokeSessions: false,
     });
-    const right = await b.save("a moment");
-    vi.setSystemTime(new Date("2027-01-07T15:00:00Z"));
-    await b.restoreCopy(wrong);
-    vi.setSystemTime(new Date("2027-01-08T15:00:00Z"));
-    await tooFar();
-    await login(kim.email, "Kims-password-1");
-    expect((await b.t.request("GET", "/api/clients")).status).toBe(403);
-    vi.setSystemTime(new Date("2027-01-09T15:00:00Z"));
-    await right();
-    expect(await login(kim.email, "Kims-password-1")).toBe(200);
-    expect(await login(pat.email, "Pats-password-1")).toBe(200);
+    sqlite
+      .prepare(
+        "INSERT INTO business_memberships (user_id, business_id, status, created_at) VALUES (?, ?, 'active', ?)",
+      )
+      .run("user-again", other, new Date().toISOString());
+    const { token } = service.createApiToken(businessId, "user-again", { name: "Script" });
+    await b.goBack({ id: (await b.backups()).undoPointId });
+    expect(service.membershipStatus(businessId, "user-again")).not.toBe("active");
+    expect(await works(token)).toBe("refused");
   });
 
   it("asks nobody for a second factor they never finished setting up", async () => {

@@ -2760,6 +2760,20 @@ export class DirectoryService {
     memberIds: string[],
     inactiveIds: string[] = [],
   ): void {
+    this.sqlite.transaction(() => {
+      this.undoFiles(businessId, id, memberIds);
+      // Who works here is up to the books. Someone they don't know is back when they go forward again.
+      const set = this.sqlite.prepare(
+        "UPDATE business_memberships SET status = ? WHERE user_id = ? AND business_id = ? AND status = ?",
+      );
+      for (const person of this.memberIds(businessId))
+        if (memberIds.includes(person) && !inactiveIds.includes(person))
+          set.run("active", person, businessId, "inactive");
+        else set.run("inactive", person, businessId, "active");
+    })();
+  }
+
+  private undoFiles(businessId: string, id: string, memberIds: string[]): void {
     if (id === this.signInsOf(businessId)) return;
     const changes: Array<Change<SignIns>> = [];
     let found = false;
@@ -2798,15 +2812,15 @@ export class DirectoryService {
       // First who goes: their address may be that of someone who comes back.
       for (const [person, { member }] of wanted)
         if (!member.length && now[person]!.member.length) this.removeMember(businessId, person);
-      // Others the books don't know can't open them, and stay for when the books go forward again.
       const emails = known.flatMap(([, { user }]) => user.map((row) => row.email));
-      for (const person of this.memberIds(businessId))
-        if (!memberIds.includes(person) && emails.includes(this.loginEmailOf(person)))
-          this.removeMember(businessId, person);
+      const gone = this.memberIds(businessId).filter(
+        (person) => !memberIds.includes(person) && emails.includes(this.loginEmailOf(person)),
+      );
+      for (const person of gone) this.removeMember(businessId, person);
       const invitedElsewhere = this.idsInvitedElsewhere(businessId);
       for (const other of this.inviteeIdsElsewhere(businessId)) invitedElsewhere.add(other);
       for (const [person, signIn] of wanted) {
-        if (!signIn.member.length) continue;
+        if (!signIn.member.length || gone.includes(person)) continue;
         // Someone who's also in another business keeps their login as it is (replaceMembers).
         const own =
           this.otherMembershipCount(businessId, person) === 0 && !invitedElsewhere.has(person);
@@ -2819,9 +2833,7 @@ export class DirectoryService {
           .prepare("DELETE FROM business_memberships WHERE user_id = ? AND business_id = ?")
           .run(person, businessId);
         insertRow(this.sqlite, "business_memberships", signIn.member[0]!);
-        if (signIn.member[0]!.status !== "active") this.cutAccess(businessId, person);
       }
-      for (const person of inactiveIds) this.cutAccess(businessId, person);
     });
   }
 
