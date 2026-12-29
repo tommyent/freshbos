@@ -2779,7 +2779,7 @@ export class DirectoryService {
       ...Object.keys(after),
     ]);
     this.changeSignIns(businessId, id, people, (now) => {
-      const wanted = Object.entries(now).map(
+      const back = Object.entries(now).map(
         ([person, signIn]) =>
           [
             person,
@@ -2792,15 +2792,21 @@ export class DirectoryService {
             ),
           ] as const,
       );
+      // The people in the books first: someone else may have the same address.
+      const known = back.filter(([person]) => memberIds.includes(person));
+      const wanted = [...known, ...back.filter(([person]) => !memberIds.includes(person))];
       // First who goes: their address may be that of someone who comes back.
       for (const [person, { member }] of wanted)
         if (!member.length && now[person]!.member.length) this.removeMember(businessId, person);
+      // Others the books don't know can't open them, and stay for when the books go forward again.
+      const emails = known.flatMap(([, { user }]) => user.map((row) => row.email));
       for (const person of this.memberIds(businessId))
-        if (!memberIds.includes(person)) this.removeMember(businessId, person);
+        if (!memberIds.includes(person) && emails.includes(this.loginEmailOf(person)))
+          this.removeMember(businessId, person);
       const invitedElsewhere = this.idsInvitedElsewhere(businessId);
       for (const other of this.inviteeIdsElsewhere(businessId)) invitedElsewhere.add(other);
       for (const [person, signIn] of wanted) {
-        if (!signIn.member.length || !memberIds.includes(person)) continue;
+        if (!signIn.member.length) continue;
         // Someone who's also in another business keeps their login as it is (replaceMembers).
         const own =
           this.otherMembershipCount(businessId, person) === 0 && !invitedElsewhere.has(person);

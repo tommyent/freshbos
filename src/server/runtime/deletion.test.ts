@@ -1999,6 +1999,33 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     expect(await works(pats.token)).toBe("refused");
   });
 
+  it("lets someone in again who joined later, once the books went back too far and forward again", async () => {
+    const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
+    const { b, service, businessId, pat, login } = await team();
+    const tooFar = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    const { userSourceId } = createTeamMemberRecord(
+      b.t.db,
+      { firstName: "Kim", email: "kim@example.com", role: "admin" },
+      { status: "Active" },
+    );
+    const kim = { name: "Kim", email: "kim@example.com", roleLabel: null };
+    service.setPassword(businessId, userSourceId, kim, "Kims-password-1", {
+      revokeSessions: false,
+    });
+    const right = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-07T15:00:00Z"));
+    await b.restoreCopy(wrong);
+    vi.setSystemTime(new Date("2027-01-08T15:00:00Z"));
+    await tooFar();
+    await login(kim.email, "Kims-password-1");
+    expect((await b.t.request("GET", "/api/clients")).status).toBe(403);
+    vi.setSystemTime(new Date("2027-01-09T15:00:00Z"));
+    await right();
+    expect(await login(kim.email, "Kims-password-1")).toBe(200);
+    expect(await login(pat.email, "Pats-password-1")).toBe(200);
+  });
+
   it("asks nobody for a second factor they never finished setting up", async () => {
     const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
     const { b, lee } = await team();
