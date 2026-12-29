@@ -16,6 +16,7 @@
  *   the payment if it succeeded (the webhook does the same; whichever is first records it, once).
  */
 import { metadataKind } from "../payments/metadata";
+import { recordDeclinedCharge, stripeDeclineReason } from "../payments/declined-charges";
 import { stripeCurrencyProblem } from "../payments/stripe-currencies";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -685,6 +686,21 @@ export async function chargeSavedMethod(
       );
     const sca = result.code === "authentication_required";
     const message = sca ? actor.scaMessage : result.message.replace(/^Stripe: /, "").slice(0, 300);
+    // Stripe declined it: listed under Online Payments → Declined (#1545). Never money received.
+    if (result.paymentIntentId)
+      recordDeclinedCharge(ctx.db, {
+        gateway: "Stripe",
+        attemptId: result.paymentIntentId,
+        chargeId: result.paymentIntentId,
+        currency,
+        invoices: [
+          { invoiceSourceId: inv.sourceId, amountMinor: currencyMinor(amountText, currency) },
+        ],
+        clientSourceId: card.clientSourceId,
+        reason: stripeDeclineReason(result.code, result.message),
+        code: result.code,
+        kind: actor.source === "client-portal" ? "client_portal" : "charge_card",
+      });
     ctx.services.recordEvent("invoice.card_charge_failed", actor.source, {
       ...actor.fields,
       invoiceSourceId: inv.sourceId,

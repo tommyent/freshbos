@@ -146,6 +146,7 @@ import {
   toThousandths,
 } from "../../shared/money";
 import { stripeConvertedFeeNote } from "../../shared/gateway-amounts";
+import { isNoMoneyOrderStatus } from "../../shared/online-payment-list";
 import { documentLineBasesMinor, spreadDiscountMinor } from "../../shared/document-math";
 import { comparisonPeriod, mergeComparisonRows, parseCompareMode } from "./report-compare";
 import {
@@ -7112,8 +7113,11 @@ function buildReport(
     }
 
     case "online-payments": {
+      // A declined attempt (#1545) took no money: never in Gross, Fees or Net.
       const allOrders = visible(db.select().from(onlinePaymentOrders).all()).filter(
-        (o) => (o.currencyCode || baseCurrency).toUpperCase() === currency,
+        (o) =>
+          (o.currencyCode || baseCurrency).toUpperCase() === currency &&
+          !isNoMoneyOrderStatus(o.status),
       );
       const payIds = [
         ...new Set(

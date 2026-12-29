@@ -25,13 +25,31 @@ export function normalizeOnlineStatus(status: unknown, fallback: OnlineStatus): 
   if (!st) return fallback;
   if (["success", "succeeded", "paid", "complete", "completed", "captured", "settled"].includes(st))
     return "Succeeded";
-  if (["declined", "failed", "failure", "error", "canceled", "cancelled"].includes(st))
-    return "Declined";
+  if ((NO_MONEY_ORDER_STATUSES as readonly string[]).includes(st)) return "Declined";
   if (["pending", "processing", "authorized", "requires_action"].includes(st)) return "Pending";
   if (["partially_refunded", "partially refunded", "partial_refund"].includes(st))
     return "Partially Refunded";
   if (["refunded", "refund"].includes(st)) return "Refunded";
   return "Unknown";
+}
+
+/**
+ * Stored gateway statuses that mean the charge took no money (listed under Declined). A declined
+ * attempt is kept in online_payment_orders so the owner sees it (#1545), but it is never money
+ * received: every reader that counts money or looks up a paid order leaves these out.
+ */
+export const NO_MONEY_ORDER_STATUSES = [
+  "declined",
+  "failed",
+  "failure",
+  "error",
+  "canceled",
+  "cancelled",
+] as const;
+
+/** True for an order whose charge took no money (a declined attempt). */
+export function isNoMoneyOrderStatus(status: unknown): boolean {
+  return normalizeOnlineStatus(status, "Unknown") === "Declined";
 }
 
 /** The amount refunded on an order, from its raw JSON; null when none was recorded. */
@@ -61,6 +79,8 @@ export type OnlineTx = {
   normalizedStatus: OnlineStatus;
   /** What was refunded, when the payment was refunded in full or in part. */
   refundedAmount: string | null;
+  /** Why the gateway declined it, in plain words (a declined attempt only). */
+  declineReason: string | null;
   amount: string | null;
   feeAmount: string | null;
   netAmount: string | null;
@@ -125,6 +145,7 @@ export function onlineTxFromOrder(
     status: o.status ?? null,
     normalizedStatus: normalizeOnlineStatus(o.status, "Unknown"),
     refundedAmount: refundedAmountOf(raw),
+    declineReason: str(raw.decline_reason),
     amount: o.amount ?? null,
     feeAmount: str(o.feeAmount),
     netAmount: str(o.netAmount),
@@ -169,6 +190,7 @@ export function onlineTxFromPayment(
     // A recorded payment means the money was received.
     normalizedStatus: normalizeOnlineStatus(order?.status, "Succeeded"),
     refundedAmount: refundedAmountOf(raw),
+    declineReason: null,
     amount: p.amount ?? null,
     feeAmount: str(order?.fee) ?? str(raw?.fee),
     netAmount: null,

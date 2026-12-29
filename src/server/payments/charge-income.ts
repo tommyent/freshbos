@@ -1,4 +1,5 @@
 import { and, eq, or, sql } from "drizzle-orm";
+import { tookMoney } from "./order-status";
 import type { DatabaseClient } from "../../db/client";
 import { onlinePaymentOrders, otherIncomes } from "../../db/schema";
 import { CARD_ROUNDING_CATEGORY, TIPS_CATEGORY } from "../../shared/other-income-categories";
@@ -78,6 +79,7 @@ export function onlineIncome(db: DatabaseClient, income: Record<string, unknown>
       and(
         eq(onlinePaymentOrders.chargeId, transaction_id),
         eq(onlinePaymentOrders.gateway, gateway),
+        tookMoney,
       ),
     )
     .get();

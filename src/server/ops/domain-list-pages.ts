@@ -1020,7 +1020,7 @@ function onlineTransactions(ctx: OpContext): OnlineTx[] {
       `SELECT o.source_id, o.payment_source_id, o.invoice_source_id, o.client_source_id, o.gateway,
          o.charge_id, o.transaction_date, o.status, o.amount, o.fee_amount, o.net_amount,
          o.currency_code, ${raw("$.card_type")} AS card_type, ${raw("$.brand")} AS brand,
-         ${raw("$.refunded_amount")} AS refunded_amount,
+         ${raw("$.refunded_amount")} AS refunded_amount, ${raw("$.decline_reason")} AS decline_reason,
          (SELECT i.invoice_number FROM invoices i WHERE i.source_id = o.invoice_source_id) AS invoice_number
        FROM online_payment_orders o
        ORDER BY o.transaction_date DESC, o.id DESC`,
@@ -1046,6 +1046,7 @@ function onlineTransactions(ctx: OpContext): OnlineTx[] {
             card_type: o.card_type,
             brand: o.brand,
             refunded_amount: o.refunded_amount,
+            decline_reason: o.decline_reason,
           },
         },
         {

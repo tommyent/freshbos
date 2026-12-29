@@ -12,6 +12,7 @@
  * in its currency (it rounds to zero) gets no expense: it is marked `fee_expense_skipped`, so it isn't
  * tried again on every run.
  */
+import { tookMoney } from "./order-status";
 import { and, eq, gt, gte, like, or, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import { expenseCategories, expenses, onlinePaymentOrders } from "../../db/schema";
@@ -97,6 +98,7 @@ function feeExpenseDue(from: string) {
       like(onlinePaymentOrders.sourceId, "paypal-%"),
     ),
     gte(onlinePaymentOrders.transactionDate, from),
+    tookMoney,
     gt(sql`CAST(${onlinePaymentOrders.feeAmount} AS REAL)`, 0),
     sql`json_extract(${onlinePaymentOrders.rawJson}, '$.fee_expense_source_id') IS NULL`,
     sql`json_extract(${onlinePaymentOrders.rawJson}, '$.fee_expense_skipped') IS NULL`,

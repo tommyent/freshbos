@@ -32,6 +32,7 @@
  * before the payments (#909). A refund's split, once recorded, is kept: later refunds and repeated
  * webhooks never move it.
  */
+import { tookMoney } from "./order-status";
 import { EXTRA_KINDS, loadChargeIncome } from "./charge-income";
 import type { ExtraKind } from "./charge-income";
 import { trackAutomaticChanges } from "../audit/record-changes";
@@ -121,6 +122,7 @@ export function stripeOrderForPayment(
         and(
           eq(onlinePaymentOrders.paymentSourceId, paymentSourceId),
           eq(onlinePaymentOrders.gateway, "Stripe"),
+          tookMoney,
         ),
       )
       .get() ?? null
@@ -160,6 +162,7 @@ export function paypalOrderForPayment(
         and(
           eq(onlinePaymentOrders.paymentSourceId, paymentSourceId),
           eq(onlinePaymentOrders.gateway, "PayPal"),
+          tookMoney,
         ),
       )
       .get() ?? null
@@ -173,7 +176,11 @@ export function paypalOrderForCapture(db: DatabaseClient, captureId: string): Or
       .select()
       .from(onlinePaymentOrders)
       .where(
-        and(eq(onlinePaymentOrders.chargeId, captureId), eq(onlinePaymentOrders.gateway, "PayPal")),
+        and(
+          eq(onlinePaymentOrders.chargeId, captureId),
+          eq(onlinePaymentOrders.gateway, "PayPal"),
+          tookMoney,
+        ),
       )
       .get() ?? null
   );
@@ -192,6 +199,7 @@ export function stripeOrderForPaymentIntent(
         and(
           eq(onlinePaymentOrders.chargeId, paymentIntentId),
           eq(onlinePaymentOrders.gateway, "Stripe"),
+          tookMoney,
         ),
       )
       .get() ?? null
@@ -560,6 +568,7 @@ export function sharedChargeOrders(db: DatabaseClient, paymentIntentId: string):
       and(
         eq(onlinePaymentOrders.chargeId, paymentIntentId),
         eq(onlinePaymentOrders.gateway, "Stripe"),
+        tookMoney,
       ),
     )
     .all()

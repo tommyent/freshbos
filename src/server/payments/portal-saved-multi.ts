@@ -19,6 +19,7 @@ import { recordStripeEventOnce } from "../services/auth-store";
 import { fromStripeAmount } from "../stripe";
 import { portalAllocations, recordPortalInvoicesPayment } from "../ops/client-portal-pay";
 import { cardChargeStateOf, clearCardChargeFor, setCardChargeState } from "./saved-cards";
+import { recordDeclinedCharge, stripeDeclineReason } from "./declined-charges";
 
 type RecordEvent = (type: string, source: string, payload: Record<string, unknown>) => void;
 type Deps = { db: DatabaseClient; sqlite: SqliteDatabase; recordEvent: RecordEvent };
@@ -105,6 +106,25 @@ export function recordPortalSavedFailure(
   const message = String(intent.last_payment_error?.message ?? "The payment failed").slice(0, 300);
   const currency = String(intent.currency ?? "").toUpperCase();
   return inTransaction(deps.db, () => {
+    // Listed under Online Payments → Declined, once per PaymentIntent (#1545).
+    const code =
+      typeof intent.last_payment_error?.decline_code === "string"
+        ? intent.last_payment_error.decline_code
+        : typeof intent.last_payment_error?.code === "string"
+          ? intent.last_payment_error.code
+          : null;
+    if (currency)
+      recordDeclinedCharge(deps.db, {
+        gateway: "Stripe",
+        attemptId: paymentIntentId,
+        chargeId: paymentIntentId,
+        currency,
+        invoices: allocations,
+        clientSourceId: typeof meta.client_source_id === "string" ? meta.client_source_id : null,
+        reason: stripeDeclineReason(code, message),
+        code,
+        kind: "client_portal",
+      });
     const failed: Array<NonNullable<ReturnType<typeof pendingFor>>> = [];
     for (const a of allocations) {
       const found = pendingFor(deps.db, a.invoiceSourceId, paymentIntentId);

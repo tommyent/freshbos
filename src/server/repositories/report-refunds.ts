@@ -15,6 +15,7 @@
  * dated on the refund's day. A payment whose amounts don't add up that way (edited by hand since)
  * is left as it is.
  */
+import { tookMoney } from "../payments/order-status";
 import { and, inArray, isNotNull, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import { onlinePaymentOrders, payments } from "../../db/schema";
@@ -91,6 +92,7 @@ export function loadReportRefunds(db: DatabaseClient): ReportRefunds {
         and(
           inArray(onlinePaymentOrders.paymentSourceId, ids.slice(i, i + 90)),
           inArray(onlinePaymentOrders.gateway, ["Stripe", "PayPal"]),
+          tookMoney,
         ),
       )
       .all())

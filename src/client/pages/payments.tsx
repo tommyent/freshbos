@@ -2868,6 +2868,7 @@ export function OnlinePaymentsPage() {
                     cardType: tx.cardType ?? "",
                     chargeId: tx.chargeId ?? "",
                     status: tx.normalizedStatus,
+                    reason: tx.declineReason ?? "",
                     refunded: tx.refundedAmount ?? "",
                     feesPaid: tx.feeAmount ?? "",
                     amount: tx.amount ?? "",
@@ -3195,6 +3196,7 @@ export function OnlinePaymentsPage() {
                       </td>
                       <td>
                         <StatusBadge status={tx.normalizedStatus} />
+                        {tx.declineReason && <div className="cell-sub">{tx.declineReason}</div>}
                       </td>
                       <td
                         style={{ color: "var(--text-muted)" }}
@@ -3357,6 +3359,12 @@ export function OnlinePaymentsPage() {
             <dd>
               <StatusBadge status={selectedTx.normalizedStatus} />
             </dd>
+            {selectedTx.declineReason && (
+              <>
+                <dt>Reason</dt>
+                <dd>{selectedTx.declineReason}</dd>
+              </>
+            )}
           </dl>
         </Modal>
       )}

@@ -25,6 +25,7 @@
  * unfilled for this reason (`status: "other_currency"`, no exchange rate kept) are read again by the
  * alarm step. When no rate can be found the fee stays empty rather than in the wrong currency.
  */
+import { tookMoney } from "./order-status";
 import { and, eq, isNull, like, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import { expenses, onlinePaymentOrders } from "../../db/schema";
@@ -78,6 +79,7 @@ function missingFee(cutoffDate: string) {
     isNull(onlinePaymentOrders.feeAmount),
     like(onlinePaymentOrders.sourceId, "stripe-%"),
     like(onlinePaymentOrders.chargeId, "pi_%"),
+    tookMoney,
     sql`${onlinePaymentOrders.transactionDate} >= ${cutoffDate}`,
     // Not looked at yet, or settled in another currency before the fee was converted (#476).
     sql`(${STATUS} IS NULL OR (${STATUS} = 'other_currency' AND ${RATE_TYPE} IS NULL))`,
@@ -97,6 +99,7 @@ function ordersOf(db: DatabaseClient, paymentIntentId: string): OrderRow[] {
         eq(onlinePaymentOrders.gateway, "Stripe"),
         eq(onlinePaymentOrders.chargeId, paymentIntentId),
         like(onlinePaymentOrders.sourceId, "stripe-%"),
+        tookMoney,
       ),
     )
     .orderBy(onlinePaymentOrders.id)

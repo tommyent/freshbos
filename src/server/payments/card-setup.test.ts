@@ -702,9 +702,12 @@ describe("Request card details", () => {
     expect(res.json.email).toBe("ap@acme.example.com");
     expect(sent).toHaveLength(1);
     expect(sent[0].to).toEqual(["ap@acme.example.com"]);
-    expect(sent[0].subject).toBe(`${TEST_BUSINESS.name} asks for your payment details`);
+    expect(sent[0].subject).toBe(`Add a payment method for your ${TEST_BUSINESS.name} invoices`);
     expect(sent[0].text).toMatch(/^Hi Ada,/);
-    expect(sent[0].text).toContain("nothing is charged now");
+    expect(sent[0].text).toContain(
+      "Please add a credit card or bank account for automatic payments",
+    );
+    expect(sent[0].text).not.toContain("default");
     const link = sent[0].text.match(/https:\/\/books\.example\.com\/portal\?card=add#token=(\S+)/);
     expect(link).not.toBeNull();
     const token = decodeURIComponent(link![1]);
@@ -773,7 +776,7 @@ describe("Request card details", () => {
     expect(sent).toHaveLength(2);
   });
 
-  it("asks to add another card or bank account when one is already on file (#377, #1260)", async () => {
+  it("says the new method becomes the default instead of the one on file (#377, #1260, #1542)", async () => {
     const s = await setup();
     fakeStripe();
     const sent = captureEmail(s.t);
@@ -802,18 +805,18 @@ describe("Request card details", () => {
     resetDurableRateLimit(s.t.sqlite, "portal-link-email:billing@globex.example.com");
     s.t.setCookie(s.staffCookie);
     expect((await s.t.request("POST", "/api/clients/c-acme/card-request")).status).toBe(200);
-    expect(sent[0].subject).toBe(`${TEST_BUSINESS.name} asks you to add another payment method`);
-    expect(sent[0].text).toContain("add another card or bank account");
-    expect(sent[0].text).toContain("you can choose which one is your default");
-    expect(sent[0].text).toContain("Add another card or bank account with this link.");
-    expect(sent[0].text).not.toMatch(/update|replaces/i);
+    expect(sent[0].subject).toBe(`Add a payment method for your ${TEST_BUSINESS.name} invoices`);
+    expect(sent[0].text).toContain(
+      "It becomes your default for automatic payments instead of Visa ending 4242, unless you choose otherwise.",
+    );
     expect(sent[0].text).toMatch(/\/portal\?card=add#token=/);
 
     // In the client's language too.
     expect((await s.t.request("POST", "/api/clients/c-globex/card-request")).status).toBe(200);
     expect(sent[1].subject).toBe(
-      `${TEST_BUSINESS.name} vous demande d'ajouter un autre moyen de paiement`,
+      `Ajoutez un moyen de paiement pour vos factures ${TEST_BUSINESS.name}`,
     );
+    expect(sent[1].text).toContain("à la place de Visa ending 1881");
   });
 
   it("gives a custom template the method on file as {{saved_method}}, or leaves its line out", async () => {
@@ -859,7 +862,9 @@ describe("Request card details", () => {
     s.t.setCookie(s.staffCookie);
     const res = await s.t.request("POST", "/api/clients/c-globex/card-request");
     expect(res.status, JSON.stringify(res.json)).toBe(200);
-    expect(sent[0].subject).toBe(`${TEST_BUSINESS.name} vous demande vos informations de paiement`);
+    expect(sent[0].subject).toBe(
+      `Ajoutez un moyen de paiement pour vos factures ${TEST_BUSINESS.name}`,
+    );
   });
 
   it("is for owners and admins, needs Stripe, and the client's email", async () => {

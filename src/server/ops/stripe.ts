@@ -64,6 +64,11 @@ import {
   VIRTUAL_TERMINAL_KIND,
 } from "../payments/virtual-terminal";
 import { recordFeeExpenses } from "../payments/fee-expenses";
+import {
+  failedChargeOfIntent,
+  recordDeclinedCharge,
+  stripeDeclineReason,
+} from "../payments/declined-charges";
 import { stripeFeeFromCharge } from "../payments/stripe-fees";
 import { CARD_SETUP_KIND, markSetupIntentFailed, settleSetupIntent } from "../payments/card-setup";
 import { createTypedResource, inTransaction, withStoredAmounts } from "../repositories/resources";
@@ -293,7 +298,7 @@ export async function paymentIntentEvent(
   intent: Record<string, any>,
 ) {
   if (metadataKind(intent.metadata) === VIRTUAL_TERMINAL_KIND)
-    return virtualTerminalEvent(ctx, stripe, type, intent);
+    return virtualTerminalEvent(ctx, stripe, type, eventId, intent);
   if (metadataKind(intent.metadata) === PORTAL_SAVED_KIND) {
     // Several invoices paid together with the saved method in the client portal (#604).
     const deps = { db: ctx.db, sqlite: ctx.sqlite, recordEvent: ctx.services.recordEvent };
@@ -873,9 +878,11 @@ async function virtualTerminalEvent(
   ctx: IntentRecorder,
   stripe: StripeConfig,
   type: string,
+  eventId: string,
   intent: Record<string, any>,
 ) {
   if (type === "payment_intent.payment_failed") {
+    recordDeclinedVirtualTerminal(ctx, eventId, intent);
     const updated = recordVirtualTerminalFailure(
       { db: ctx.db, recordEvent: ctx.services.recordEvent },
       intent,
@@ -900,6 +907,48 @@ async function virtualTerminalEvent(
     "stripe-webhook",
   );
   return { ok: true as const, ...(recorded ? {} : { duplicate: true }) };
+}
+
+/**
+ * A Charge Card PaymentIntent Stripe declined: listed under Online Payments → Declined (#1545). A
+ * saved method is charged once per PaymentIntent (its answer may have listed it already); a typed
+ * card can be tried again on the same one, so each failed charge is its own attempt.
+ */
+function recordDeclinedVirtualTerminal(
+  ctx: IntentRecorder,
+  eventId: string,
+  intent: Record<string, any>,
+) {
+  const meta = isRecord(intent.metadata) ? intent.metadata : {};
+  const paymentIntentId = stringOrNull(intent.id);
+  const invoiceSourceId = stringOrNull(meta.invoice_source_id);
+  const currency = String(intent.currency ?? "").toUpperCase();
+  const amount = Number(intent.amount);
+  if (!paymentIntentId || !invoiceSourceId || !currency || !(amount > 0)) return;
+  const inv = ctx.db
+    .select({ sourceId: invoices.sourceId })
+    .from(invoices)
+    .where(eq(invoices.sourceId, invoiceSourceId))
+    .get();
+  if (!inv) return;
+  const code =
+    stringOrNull(intent.last_payment_error?.decline_code) ??
+    stringOrNull(intent.last_payment_error?.code);
+  recordDeclinedCharge(ctx.db, {
+    gateway: "Stripe",
+    attemptId:
+      meta.saved_method === "1"
+        ? paymentIntentId
+        : (failedChargeOfIntent(intent) ?? (eventId || paymentIntentId)),
+    chargeId: paymentIntentId,
+    currency,
+    invoices: [
+      { invoiceSourceId, amountMinor: currencyMinor(fromStripeAmount(amount, currency), currency) },
+    ],
+    reason: stripeDeclineReason(code, intent.last_payment_error?.message),
+    code,
+    kind: meta.client_portal === "1" ? "client_portal" : "charge_card",
+  });
 }
 
 /** A Checkout session for invoices: one invoice, or several from the client portal. */
@@ -985,6 +1034,26 @@ function checkoutDeclinedEvent(
     if (!recordStripeEventOnce(sqlite, `declined:${eventId}`, "online_payment_declined"))
       return { ok: true as const, duplicate: true };
     if (session) markCheckoutClearing(db, session, false);
+    // Listed under Online Payments → Declined (#1545): each card the client tried, or the debit.
+    const paymentIntentId = stringOrNull(intent?.id ?? session?.payment_intent);
+    const code =
+      stringOrNull(intent?.last_payment_error?.decline_code) ??
+      stringOrNull(intent?.last_payment_error?.code);
+    recordDeclinedCharge(db, {
+      gateway: "Stripe",
+      attemptId: intent
+        ? (failedChargeOfIntent(intent) ?? eventId)
+        : (paymentIntentId ?? stringOrNull(session?.id) ?? eventId),
+      chargeId: paymentIntentId,
+      currency,
+      invoices:
+        metadataKind(meta) === "invoice"
+          ? [{ invoiceSourceId: inv.sourceId, amountMinor }]
+          : (portalAllocations(meta, currency) ?? [{ invoiceSourceId: inv.sourceId, amountMinor }]),
+      reason: intent ? stripeDeclineReason(code, message) : message,
+      code,
+      kind: "checkout",
+    });
     services.recordEvent("invoice.online_payment_declined", "stripe-webhook", {
       invoiceSourceId: inv.sourceId,
       invoiceNumber: inv.invoiceNumber,
@@ -1056,6 +1125,24 @@ function autoBillEvent(
       0,
       300,
     );
+    // Listed under Online Payments → Declined, once per PaymentIntent (the charge's own answer may
+    // have listed it already, #1545). Also a late or stale failure: it was still a declined attempt.
+    const declinedOf = declinedOfIntent(intent, meta);
+    const code =
+      stringOrNull(intent.last_payment_error?.decline_code) ??
+      stringOrNull(intent.last_payment_error?.code);
+    if (declinedOf.amountMinor !== null && declinedOf.currency)
+      recordDeclinedCharge(db, {
+        gateway: "Stripe",
+        attemptId: paymentIntentId,
+        chargeId: paymentIntentId,
+        currency: declinedOf.currency,
+        invoices: [{ invoiceSourceId: inv.sourceId, amountMinor: declinedOf.amountMinor }],
+        clientSourceId: declinedOf.clientSourceId,
+        reason: stripeDeclineReason(code, message),
+        code,
+        kind: "autobill",
+      });
     // Already reported when Stripe declined the charge outright; an earlier attempt's failure
     // arriving late says nothing new; a paid invoice stays paid.
     const alreadyReported =

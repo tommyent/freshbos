@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { tookMoney } from "../payments/order-status";
 import {
   actionSavesMoney,
   canonicalMoneyKind,
@@ -8718,13 +8719,14 @@ function assertInvoiceLinksMovable(
     db
       .select({ gateway: onlinePaymentOrders.gateway })
       .from(onlinePaymentOrders)
-      .where(eq(onlinePaymentOrders.invoiceSourceId, invoiceSourceId))
+      // A declined attempt took no money: the invoice can still move (#1545).
+      .where(and(eq(onlinePaymentOrders.invoiceSourceId, invoiceSourceId), tookMoney))
       .get() ??
     (activePaymentIds.length
       ? db
           .select({ gateway: onlinePaymentOrders.gateway })
           .from(onlinePaymentOrders)
-          .where(inArray(onlinePaymentOrders.paymentSourceId, activePaymentIds))
+          .where(and(inArray(onlinePaymentOrders.paymentSourceId, activePaymentIds), tookMoney))
           .get()
       : undefined);
   if (order) {

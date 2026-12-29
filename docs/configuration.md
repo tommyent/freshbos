@@ -291,10 +291,12 @@ file before any invoice, for AutoPay (and Retry payment) to charge:
   days) that signs them in to their client account at **Add a payment method**.
   The email is the **Payment details request** template in Settings → Email,
   translated into the client's language; the link is left out of the copy kept in
-  Sent Emails. When the client already has a card or bank account on file the
-  button reads **Request another card**, and the built-in text asks them to
-  add another card or bank account: the one on file stays saved, and they choose
-  which one is the default. A customised template is sent as written for
+  Sent Emails. The built-in text asks in one sentence for a credit card or bank
+  account for automatic payments. When the client already has one on file the
+  button reads **Request another card**, and the email adds that the new one
+  becomes their default for automatic payments instead of the one on file, unless
+  they choose otherwise (the one on file stays saved, and a recurring template that
+  names it keeps charging it). A customised template is sent as written for
   both: use `{{saved_method}}` ("Visa ending 4242") for the method on file; a line
   with it is left out on a first request. Each new link replaces the one before, so at most one request is
   emailed per client a minute: clicking again sooner doesn't send another.

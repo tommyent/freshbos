@@ -44,6 +44,7 @@ import {
   updateOwnCardCharge,
 } from "../payments/saved-cards";
 import { PORTAL_SAVED_KIND, recordPortalSavedPayment } from "../payments/portal-saved-multi";
+import { recordDeclinedCharge, stripeDeclineReason } from "../payments/declined-charges";
 import { chargeSavedCardPatiently, getStripePaymentIntentFull, isBankMethodType } from "../stripe";
 import type { StripeConfig } from "../stripe";
 import { requireFullPortalAccess, requirePortalAuth } from "./client-portal";
@@ -424,6 +425,22 @@ async function payMany(
           "client-portal",
         );
       const sca = result.code === "authentication_required";
+      // Stripe declined it: listed under Online Payments → Declined (#1545). Never money received.
+      if (result.paymentIntentId)
+        recordDeclinedCharge(ctx.db, {
+          gateway: "Stripe",
+          attemptId: result.paymentIntentId,
+          chargeId: result.paymentIntentId,
+          currency,
+          invoices: allocations.map((a) => ({
+            invoiceSourceId: a.inv.sourceId,
+            amountMinor: a.amountMinor,
+          })),
+          clientSourceId: client.sourceId,
+          reason: stripeDeclineReason(result.code, result.message),
+          code: result.code,
+          kind: "client_portal",
+        });
       // Which invoices, card and amount, so the owner's notice reads like a failed debit's (#620, #696).
       ctx.services.recordEvent("client_portal.saved_method_charge_failed", "client-portal", {
         clientSourceId: client.sourceId,

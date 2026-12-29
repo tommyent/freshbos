@@ -8,6 +8,7 @@
  *
  * Every event carries the dispute as it is now, so one delivered twice or late changes nothing.
  */
+import { tookMoney } from "./order-status";
 import { and, eq, sql } from "drizzle-orm";
 import type { DatabaseClient } from "../../db/client";
 import { invoices, onlinePaymentOrders, payments } from "../../db/schema";
@@ -38,9 +39,11 @@ export function recordDispute(
   { taken, returned, won, fee, dueBy }: StripeDispute,
 ): boolean {
   const paymentIntentId = taken.paymentIntentId ?? "";
+  // A declined attempt on the same PaymentIntent took no money, so it can't be disputed (#1545).
   const charge = and(
     eq(onlinePaymentOrders.chargeId, paymentIntentId),
     eq(onlinePaymentOrders.gateway, "Stripe"),
+    tookMoney,
   );
   const paid = db
     .select({

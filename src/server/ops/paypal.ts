@@ -29,7 +29,7 @@ import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { invoices, onlinePaymentOrders, payments } from "../../db/schema";
 import { todayISO } from "../../shared/business";
-import { formatMinor } from "../../shared/money";
+import { currencyMinor, formatMinor } from "../../shared/money";
 import { logWebhook, webhookOutcome } from "./webhook-log";
 import { isRecord, stringOrNull } from "../app-helpers";
 import { applyStripeRefunds, paypalOrderForCapture } from "../payments/refunds";
@@ -55,6 +55,11 @@ import {
   refundUnappliedPaymentCredit,
 } from "../payments/unapplied-payment";
 import { recordFeeExpenses } from "../payments/fee-expenses";
+import {
+  isPayPalDeclineIssue,
+  paypalDeclineReason,
+  recordDeclinedCharge,
+} from "../payments/declined-charges";
 import { settlePriorCheckout } from "../payments/checkout-reconcile";
 import { expireStripeCheckoutSession } from "../stripe";
 import { recordStripeEventOnce } from "../services/auth-store";
@@ -395,6 +400,9 @@ async function captureForInvoice(
     if (isPayPalRefusal(err)) {
       // PayPal refused it: nothing was captured.
       updateOrderNote(ctx, invoiceSourceId, orderId, { capturing: false });
+      // The client's payment was declined (not a stale order): listed under Declined (#1545).
+      if (isPayPalDeclineIssue(err.issue))
+        recordPayPalDecline(ctx, inv, note, orderId, orderId, err.issue, err.message);
       throw paypalFailure(err);
     }
     // Still unknown: the invoice stays held; the reconcile step reads the order back soon.
@@ -420,6 +428,9 @@ async function captureForInvoice(
       capturedMinor += capture.amountMinor;
       if (recordPayPalCapture(ctx, { ...capture, orderId: capture.orderId ?? orderId })) recorded++;
     } else if (capture.status === "PENDING") pending = true;
+    else if (capture.status === "DECLINED" || capture.status === "FAILED")
+      // PayPal took no money: listed under Online Payments → Declined (#1545).
+      recordPayPalDecline(ctx, inv, note, orderId, capture.id, capture.status, null);
   }
   return {
     ok: true as const,
@@ -432,6 +443,35 @@ async function captureForInvoice(
         }
       : {}),
   };
+}
+
+/** A PayPal payment that was declined, listed under Online Payments → Declined (#1545). */
+function recordPayPalDecline(
+  ctx: PayPalRecorder,
+  inv: InvoiceRow,
+  note: OrderNote,
+  orderId: string,
+  attemptId: string,
+  issue: string | null,
+  message: string | null,
+) {
+  const currency = (inv.currencyCode || getBusinessProfile(ctx.db).currency).toUpperCase();
+  recordDeclinedCharge(ctx.db, {
+    gateway: "PayPal",
+    attemptId,
+    chargeId: orderId,
+    currency,
+    // PayPal's amounts are in hundredths: the charge the client tried, tip included.
+    invoices: [
+      {
+        invoiceSourceId: inv.sourceId,
+        amountMinor: currencyMinor(formatMinor(note.chargeMinor), currency),
+      },
+    ],
+    reason: paypalDeclineReason(issue, message),
+    code: issue,
+    kind: "paypal",
+  });
 }
 
 /** PayPal answered no (not its own error, a conflict or rate limiting, which say nothing). */

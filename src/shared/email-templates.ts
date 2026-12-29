@@ -266,7 +266,7 @@ export const EMAIL_TEMPLATE_TYPES: EmailTemplateType[] = [
     id: "card_request",
     label: "Payment details request",
     description:
-      "Sent with Request card details (or Request another card, when a card is on file) on a client's page or a recurring template with AutoPay. The built-in text asks to add another card or bank account (and says the client picks the default) when the client already has one; your own text is sent as written, so use {{saved_method}} for that case.",
+      "Sent with Request card details (or Request another card, when a card is on file) on a client's page or a recurring template with AutoPay. The built-in text asks for a credit card or bank account for automatic payments and, when the client already has one, says the new one becomes their default instead of it; your own text is sent as written, so use {{saved_method}} for that case.",
     fields: [
       ...CLIENT_FIELDS,
       {

@@ -291,40 +291,48 @@ describe("Receipt for one payment of several invoices (#766)", () => {
   });
 });
 
-describe("Payment details request email (#1260)", () => {
-  it("asks for a card or bank account when none is on file", () => {
-    const email = defaultClientEmail({ language: "en", kind: "card_request" });
-    expect(email.subject).toBe("{{company_name}} asks for your payment details");
-    expect(email.body).toContain(
-      "{{company_name}} would like you to add a card or bank account for automatic payments",
+describe("Payment details request email (#1260, #1542)", () => {
+  it("asks in one sentence for a card or bank account when none is on file", () => {
+    const email = defaultClientEmail({ language: "en", kind: "card_request", hasName: true });
+    expect(email.subject).toBe("Add a payment method for your {{company_name}} invoices");
+    expect(email.body).toBe(
+      [
+        "Hi {{client_first_name}},",
+        "",
+        "Please add a credit card or bank account for automatic payments on your {{company_name}} invoices:",
+        "{{sign_in_link}}",
+        "",
+        "{{signature}}",
+      ].join("\n"),
     );
-    expect(email.body).toContain("Add your payment details with this link.");
-    expect(email.body).not.toMatch(/another|default/i);
   });
 
-  it("asks to add another one, and says the client picks the default, when one is on file", () => {
+  it("says the new one becomes the default instead of the one on file", () => {
     const email = defaultClientEmail({
       language: "en",
       kind: "card_request",
       hasSavedMethod: true,
     });
-    expect(email.subject).toBe("{{company_name}} asks you to add another payment method");
-    expect(email.body).toContain("add another card or bank account");
-    expect(email.body).toContain("you can choose which one is your default");
-    expect(email.body).toContain("Add another card or bank account with this link.");
-    expect(email.body).toContain("{{sign_in_link}}");
-    expect(`${email.subject}\n${email.body}`).not.toMatch(/update|replace/i);
+    expect(email.subject).toBe("Add a payment method for your {{company_name}} invoices");
+    expect(email.body).toContain(
+      "{{sign_in_link}}\n\nIt becomes your default for automatic payments instead of {{saved_method}}, unless you choose otherwise.",
+    );
+    expect(email.body).not.toMatch(/Stripe|charged now|expires|works once/i);
   });
 
-  it("uses the add-another text in every language", () => {
+  it("is translated, with its placeholders, in every language", () => {
     for (const language of DOCUMENT_LANGUAGES) {
       const t = DOCUMENT_STRINGS[language];
       const first = defaultClientEmail({ language, kind: "card_request" });
       const another = defaultClientEmail({ language, kind: "card_request", hasSavedMethod: true });
-      expect(first.body).toContain(t.cardRequestLink);
-      expect(another.body).toContain(t.cardAnotherLink);
-      expect(another.body).toContain(t.cardAnotherIntro.replace("{business}", "{{company_name}}"));
-      expect(another.subject).not.toBe(first.subject);
+      expect(first.subject).toContain("{{company_name}}");
+      expect(first.body).toContain(
+        `${t.cardRequestIntro.replace("{business}", "{{company_name}}")}\n{{sign_in_link}}`,
+      );
+      expect(first.body).not.toContain("{{saved_method}}");
+      expect(another.body).toContain(t.cardRequestDefault.replace("{method}", "{{saved_method}}"));
+      expect(another.body).toContain("{{saved_method}}");
+      expect(`${first.subject}${another.body}`).not.toMatch(/\{(business|method)\}/);
     }
   });
 });
