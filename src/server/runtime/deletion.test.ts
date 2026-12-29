@@ -1251,6 +1251,31 @@ describe.each(WAYS)("books put back from %s", { timeout: 60_000 }, (how) => {
     expect(b.t.db.select().from(schema.creditNotes).get()!.remainingAmount).toBe("0.00");
   });
 
+  it("uses no more of an overpayment than was paid by then", async () => {
+    const b = await business();
+    const paid = b.invoice();
+    for (const [amount, date] of [
+      ["250.00", "2027-01-02"],
+      ["100.00", "2027-02-01"],
+    ])
+      createTypedResource(b.t.db, "payments", {
+        invoiceSourceId: paid.sourceId,
+        amount,
+        date,
+        type: "Check",
+      });
+    b.template("2027-01-10");
+    const goBack = await b.save(how);
+    await b.on("2027-01-10");
+    expect(b.stripe.charges).toEqual([]);
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await goBack();
+    b.template("2027-01-20", { lines: [{ name: "Support", qty: 1, unitCost: 150 }] });
+    // 150 by then, of which 100 went toward the invoice that's gone.
+    await b.on("2027-01-20");
+    expect(b.stripe.charges).toMatchObject([{ amount: 10000 }]);
+  });
+
   it("bills hours and expenses that were only on a draft", async () => {
     const b = await business();
     b.template("2027-01-10", { unbilled: { time: true, expenses: true, format: "detailed" } });
@@ -1308,6 +1333,29 @@ describe.each(WAYS)("books put back from %s", { timeout: 60_000 }, (how) => {
     await b.pass(2);
     expect(b.rows("invoices")).toMatchObject([{ createDate: "2027-01-09" }]);
     expect(b.stripe.charges).toHaveLength(1);
+  });
+
+  it("bills nothing that night for what was paused since", async () => {
+    const b = await business();
+    b.template("2027-01-10");
+    createTypedResource(b.t.db, "retainers", {
+      clientSourceId: b.client.sourceId,
+      title: "Support",
+      startDate: "2027-01-10",
+      frequency: "Monthly",
+      amount: 1500,
+      sendEmail: true,
+    });
+    const goBack = await b.save(how);
+    vi.setSystemTime(new Date("2027-01-08T15:00:00Z"));
+    b.t.db.update(schema.recurringProfiles).set({ status: "Paused" }).run();
+    b.t.db.update(schema.retainers).set({ status: "inactive" }).run();
+    // Three in the morning on the day both would have billed.
+    vi.setSystemTime(new Date("2027-01-10T08:00:00Z"));
+    await goBack();
+    await b.pass(2);
+    expect(b.rows("invoices")).toEqual([]);
+    expect(b.stripe.charges).toEqual([]);
   });
 
   it("sends no email about a credit that's gone", async () => {
@@ -1892,6 +1940,82 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     expect(service.findUserByEmail(pat.email)!.userId).toBe("user-namesake");
     expect(await works(lees.token)).toBe("works");
     expect(businessId).not.toBe(other);
+  });
+
+  it("lets nobody back in who was removed after the last of two restored files", async () => {
+    const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
+    const { b, service, businessId, pat, lee, login } = await team();
+    const { sqlite } = b.t.directory;
+    const secondFactor = () =>
+      sqlite.prepare("SELECT 1 FROM auth_two_factor WHERE user_id = ?").get(lee.id);
+    sqlite
+      .prepare(
+        "INSERT INTO auth_two_factor (id, secret, backup_codes, user_id) VALUES (?, ?, ?, ?)",
+      )
+      .run("tf-lee", "secret", "codes", lee.id);
+    sqlite.prepare("UPDATE auth_user SET two_factor_enabled = 1 WHERE id = ?").run(lee.id);
+    const own = await b.copy();
+    const goBack = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    // The wrong file, and then the right one.
+    await b.restoreCopy(wrong);
+    await b.restoreCopy(own);
+    expect(await login(pat.email, "Pats-password-1")).toBe(200);
+    expect(secondFactor()).toBeTruthy();
+    service.removeMember(businessId, pat.id, { deleted: true });
+    sqlite.prepare("DELETE FROM auth_two_factor WHERE user_id = ?").run(lee.id);
+    sqlite.prepare("UPDATE auth_user SET two_factor_enabled = 0 WHERE id = ?").run(lee.id);
+
+    await goBack();
+    expect(await login(pat.email, "Pats-password-1")).toBe(401);
+    expect(secondFactor()).toBeUndefined();
+    expect(await login(lee.email, "Lees-password-1")).toBe(200);
+  });
+
+  it("gives everyone their sign-in back, also when they were added again by hand meanwhile", async () => {
+    const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
+    const { b, service, businessId, pat, lee, login, works } = await team();
+    const { sqlite } = b.t.directory;
+    const other = service.createBusiness("Example Studio").businessId;
+    const join = sqlite.prepare(
+      "INSERT INTO business_memberships (user_id, business_id, status, created_at) VALUES (?, ?, 'active', ?)",
+    );
+    for (const { id } of [pat, lee]) join.run(id, other, new Date().toISOString());
+    const pats = pat.token();
+    await b.restoreCopy(wrong);
+    // In the wrong books someone new gets the owner's address, and Lee is invited.
+    const profile = { name: "Jane", email: TEST_OWNER.email, roleLabel: null };
+    service.setPassword(businessId, "user-again", profile, "Another-password-1", {
+      revokeSessions: false,
+    });
+    service.inviteMember(businessId, lee.id, null);
+    // The other business lets Pat go, who has no login at all then.
+    service.removeMember(other, pat.id, { deleted: true });
+
+    await b.goBack({ id: (await b.backups()).undoPointId });
+    expect((await b.signIn()).status).toBe(200);
+    expect(service.findUserByEmail(TEST_OWNER.email)!.userId).not.toBe("user-again");
+    expect(await login(lee.email, "Lees-password-1")).toBe(200);
+    expect(await works(pats.token)).toBe("refused");
+  });
+
+  it("asks nobody for a second factor they never finished setting up", async () => {
+    const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
+    const { b, lee } = await team();
+    const { sqlite } = b.t.directory;
+    sqlite
+      .prepare(
+        "INSERT INTO auth_two_factor (id, secret, backup_codes, user_id) VALUES (?, ?, ?, ?)",
+      )
+      .run("tf-lee", "secret", "codes", lee.id);
+    await b.restoreCopy(wrong);
+    await b.goBack({ id: (await b.backups()).undoPointId });
+    const { json } = await b.t.request("POST", "/api/auth/login", {
+      email: lee.email,
+      password: "Lees-password-1",
+    });
+    expect(json).toMatchObject({ ok: true });
+    expect(json).not.toMatchObject({ twoFactorRequired: true });
   });
 
   it("bills nothing again when it goes back past a file of another business", async () => {

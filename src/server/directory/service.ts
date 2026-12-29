@@ -293,30 +293,51 @@ const looks = (r: Record<string, unknown>) =>
     r.id,
     r.password,
     r.secret,
+    r.enabled,
     r.issuer,
     r.subject,
     r.status,
     Boolean(r.revoked_at),
   ]);
+const sameRows = (a: SignIn[keyof SignIn], b: SignIn[keyof SignIn]) =>
+  a.map(looks).sort().join() === b.map(looks).sort().join();
 const same = (a: SignIn, b: SignIn) =>
-  (Object.keys(NO_SIGN_IN) as Array<keyof SignIn>).every(
-    (part) => a[part].map(looks).sort().join() === b[part].map(looks).sort().join(),
-  );
+  (Object.keys(NO_SIGN_IN) as Array<keyof SignIn>).every((part) => sameRows(a[part], b[part]));
 
-/** `now` without what changed `before` into `after`. What changed since then stays as it is. */
-function withoutChange(now: SignIn, after: SignIn, before: SignIn): SignIn {
-  // Removed since.
-  if (!now.member.length && after.member.length) return now;
+type Change<T> = { before: T; after: T };
+/** What `now` was before `changes` (newest first), or before what someone changed since any of them. */
+function undone<T>(now: T, changes: Array<Change<T>>, equal: (a: T, b: T) => boolean): T {
+  let value = now;
+  for (const { before, after } of changes) {
+    if (!equal(value, after)) break;
+    value = before;
+  }
+  return value;
+}
+
+/** Each part of a sign-in on its own, and each token, passkey and link. */
+function withoutChanges(now: SignIn, changes: Array<Change<SignIn>>): SignIn {
   const whole = (part: keyof SignIn) =>
-    now[part].map(looks).sort().join() === after[part].map(looks).sort().join()
-      ? before[part]
-      : now[part];
+    undone(
+      now[part],
+      changes.map(({ before, after }) => ({ before: before[part], after: after[part] })),
+      sameRows,
+    );
   const each = (part: keyof SignIn) => {
-    const [n, a, b] = [now, after, before].map((one) => new Set(one[part].map(looks)));
-    return [
-      ...now[part].filter((r) => !a!.has(looks(r)) || b!.has(looks(r))),
-      ...before[part].filter((r) => !a!.has(looks(r)) && !n!.has(looks(r))),
-    ];
+    const row = (one: SignIn, key: string) => one[part].find((r) => looks(r) === key);
+    const all = [now, ...changes.flatMap(({ before, after }) => [before, after])];
+    return [...new Set(all.flatMap((one) => one[part].map(looks)))]
+      .map((key) =>
+        undone(
+          row(now, key),
+          changes.map(({ before, after }) => ({
+            before: row(before, key),
+            after: row(after, key),
+          })),
+          (a, b) => !a === !b,
+        ),
+      )
+      .filter((r) => r !== undefined);
   };
   return {
     user: now.user.length ? now.user : whole("user"),
@@ -2673,7 +2694,11 @@ export class DirectoryService {
         {
           user: rows("SELECT * FROM auth_user WHERE id = ?", id),
           password: rows("SELECT * FROM auth_account WHERE user_id = ?", id),
-          twoFactor: rows("SELECT * FROM auth_two_factor WHERE user_id = ?", id),
+          // `enabled`: they finished setting it up.
+          twoFactor: rows(
+            "SELECT t.*, u.two_factor_enabled AS enabled FROM auth_two_factor t JOIN auth_user u ON u.id = t.user_id WHERE t.user_id = ?",
+            id,
+          ),
           auth_passkey: rows("SELECT * FROM auth_passkey WHERE user_id = ?", id),
           oidc_links: rows("SELECT * FROM oidc_links WHERE user_id = ?", id),
           auth_api_tokens: rows(
@@ -2736,7 +2761,7 @@ export class DirectoryService {
     inactiveIds: string[] = [],
   ): void {
     if (id === this.signInsOf(businessId)) return;
-    const changes: Array<{ before: SignIns; after: SignIns }> = [];
+    const changes: Array<Change<SignIns>> = [];
     let found = false;
     for (const row of this.sqlite
       .prepare(
@@ -2758,33 +2783,38 @@ export class DirectoryService {
         ([person, signIn]) =>
           [
             person,
-            changes.reduce(
-              (so_far, { before, after }) =>
-                withoutChange(so_far, after[person] ?? NO_SIGN_IN, before[person] ?? NO_SIGN_IN),
+            withoutChanges(
               signIn,
+              changes.map(({ before, after }) => ({
+                before: before[person] ?? NO_SIGN_IN,
+                after: after[person] ?? NO_SIGN_IN,
+              })),
             ),
           ] as const,
       );
       // First who goes: their address may be that of someone who comes back.
       for (const [person, { member }] of wanted)
         if (!member.length && now[person]!.member.length) this.removeMember(businessId, person);
+      for (const person of this.memberIds(businessId))
+        if (!memberIds.includes(person)) this.removeMember(businessId, person);
       const invitedElsewhere = this.idsInvitedElsewhere(businessId);
       for (const other of this.inviteeIdsElsewhere(businessId)) invitedElsewhere.add(other);
       for (const [person, signIn] of wanted) {
-        if (!signIn.member.length) continue;
+        if (!signIn.member.length || !memberIds.includes(person)) continue;
         // Someone who's also in another business keeps their login as it is (replaceMembers).
         const own =
           this.otherMembershipCount(businessId, person) === 0 && !invitedElsewhere.has(person);
         if (own) this.setLogin(person, now[person]!, signIn);
-        // Their address is someone else's login by now.
-        const exists = this.sqlite.prepare("SELECT 1 FROM auth_user WHERE id = ?").get(person);
-        if (signIn.user.length && !exists) continue;
+        // Their address is someone else's login by now, or their login is gone: they're invited again.
+        if (!this.sqlite.prepare("SELECT 1 FROM auth_user WHERE id = ?").get(person)) continue;
         this.replaceRows("auth_api_tokens", now[person]!.auth_api_tokens, signIn.auth_api_tokens);
-        this.replaceRows("business_memberships", now[person]!.member, signIn.member);
+        // They may be invited meanwhile.
+        this.sqlite
+          .prepare("DELETE FROM business_memberships WHERE user_id = ? AND business_id = ?")
+          .run(person, businessId);
+        insertRow(this.sqlite, "business_memberships", signIn.member[0]!);
         if (signIn.member[0]!.status !== "active") this.cutAccess(businessId, person);
       }
-      for (const person of this.memberIds(businessId, "active"))
-        if (!memberIds.includes(person)) this.removeMember(businessId, person);
       for (const person of inactiveIds) this.cutAccess(businessId, person);
     });
   }
@@ -2804,9 +2834,13 @@ export class DirectoryService {
     if (!this.sqlite.prepare("SELECT 1 FROM auth_user WHERE id = ?").get(person)) return;
     this.sqlite
       .prepare("UPDATE auth_user SET two_factor_enabled = ?, updated_at = ? WHERE id = ?")
-      .run(signIn.twoFactor.length ? 1 : 0, Date.now(), person);
+      .run(signIn.twoFactor.some((row) => row.enabled) ? 1 : 0, Date.now(), person);
     this.replaceRows("auth_account", now.password, signIn.password);
-    this.replaceRows("auth_two_factor", now.twoFactor, signIn.twoFactor);
+    this.replaceRows(
+      "auth_two_factor",
+      now.twoFactor,
+      signIn.twoFactor.map(({ enabled: _enabled, ...row }) => row),
+    );
     this.replaceRows("auth_passkey", now.auth_passkey, signIn.auth_passkey);
     this.replaceRows("oidc_links", now.oidc_links, signIn.oidc_links);
   }
@@ -2816,10 +2850,7 @@ export class DirectoryService {
     now: Array<Record<string, unknown>>,
     next: Array<Record<string, unknown>>,
   ): void {
-    const keys = {
-      oidc_links: ["issuer", "subject"],
-      business_memberships: ["user_id", "business_id"],
-    }[table] ?? ["id"];
+    const keys = table === "oidc_links" ? ["issuer", "subject"] : ["id"];
     for (const row of now)
       this.sqlite
         .prepare(`DELETE FROM ${table} WHERE ${keys.map((k) => `${k} = ?`).join(" AND ")}`)

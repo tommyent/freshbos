@@ -18258,7 +18258,7 @@ function executeSyncResourceAction(
       let availableMinor: number | undefined;
       // What went toward invoices that a restore took away (src/server/backups/sending-log.ts): only
       // a person applies that part again.
-      const usedBefore = (cn: { rawJson: unknown }) =>
+      const usedBefore = (cn: Pick<typeof creditNotes.$inferSelect, "rawJson">) =>
         options.allowDraftInvoice && isRecord(cn.rawJson)
           ? toMinor(num(cn.rawJson.used_before_restore), 3)
           : 0;
@@ -18282,22 +18282,20 @@ function executeSyncResourceAction(
                 (inv.currencyCode || baseCurrency).toUpperCase()
             )
               return false;
-            const before = usedBefore(cn);
-            availableMinor = before ? toMinor(num(cn.amount), 3) - before : undefined;
-            if (issueDate) {
-              if (cn.date && cn.date.slice(0, 10) > issueDate) return false;
-              if (overpaymentInvoiceSourceId(cn))
-                availableMinor = Math.min(
-                  availableMinor ?? Infinity,
-                  availableOverpayment(
+            if (issueDate && cn.date && cn.date.slice(0, 10) > issueDate) return false;
+            availableMinor =
+              issueDate && overpaymentInvoiceSourceId(cn)
+                ? availableOverpayment(
                     db,
                     cn,
                     creditPayments(db, cn),
                     cn.currencyCode || baseCurrency,
                     issueDate,
-                  ),
-                );
-            }
+                  )
+                : undefined;
+            const held = usedBefore(cn) - toMinor(num(cn.paidAmount), 3);
+            if (held > 0)
+              availableMinor = (availableMinor ?? creditUsage(db, cn).remainingMinor) - held;
             return availableMinor === undefined || availableMinor > 0;
           });
         creditNoteSourceId = availableCredit?.sourceId ?? null;

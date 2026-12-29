@@ -19,15 +19,15 @@ import { addDays, resumeTemplateSchedule, zonedMorning } from "./recurring";
 import { resumeRetainers } from "./retainers";
 
 /** The first date whose recurring work, which runs that morning (scheduleAlarmAt), is after `time`. */
-export function firstDateAfter(db: AppServices["db"], time: Date): string {
+function firstDateAfter(db: AppServices["db"], time: Date): string {
   const { timezone } = loadReportBusinessInfo(db);
   const day = todayISO(timezone, time);
   return zonedMorning(day, timezone) > time.getTime() ? day : addDays(day, 1);
 }
 
 /** Today's work may run right after midnight, and again until it's done: from here on it hasn't yet. */
-export const tomorrow = (db: AppServices["db"]): string =>
-  addDays(todayISO(loadReportBusinessInfo(db).timezone), 1);
+export const tomorrow = (db: AppServices["db"], time = new Date()): string =>
+  addDays(todayISO(loadReportBusinessInfo(db).timezone, time), 1);
 
 /**
  * `since`: when it was deleted. `at`: when its restore was asked for. `next`: the first date that's

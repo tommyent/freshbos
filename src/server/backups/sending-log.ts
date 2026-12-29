@@ -26,7 +26,7 @@ import type { AppServices } from "../app-context";
 import { OpError } from "../ops/types";
 import { dueProfiles, resumeTemplateSchedule } from "../recurring/recurring";
 import { dueRetainers, resumeRetainers } from "../recurring/retainers";
-import { firstDateAfter, tomorrow } from "../recurring/resume-business";
+import { tomorrow } from "../recurring/resume-business";
 import { highestNumbers, LOST_NUMBERS } from "../repositories/document-numbers";
 import { perDatabase } from "../runtime/per-database";
 import { deleteMeta, getMeta, setMeta } from "../services/auth-store";
@@ -441,7 +441,7 @@ function writeBooks({ db, sqlite }: Books, log: BooksLog): BooksLog {
     }
   }
   writeAgreements(sqlite, log.rows, left.rows);
-  const from = firstDateAfter(db, new Date(log.at));
+  const from = tomorrow(db, new Date(log.at));
   for (const table of SCHEDULE_TABLES)
     left.schedules[table] = log.schedules[table].filter(
       (one) => !writeSchedule({ db, sqlite }, table, one, from),
