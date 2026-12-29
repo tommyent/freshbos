@@ -529,19 +529,14 @@ export function AutoPayBar({
   );
 }
 
-/**
- * A PayPal payment whose capture answer was lost holds the invoice until PayPal says what happened
- * (#659). BosBooks asks PayPal again itself; if PayPal was removed from Settings it can't, so owners
- * and admins can release the hold after checking the order in PayPal.
- */
-/** An invoice that was paid before the books were restored (src/server/backups/sending-log.ts). */
+/** An invoice that had more paid before the books were restored (src/server/backups/sending-log.ts). */
 export function PaidBeforeRestoreBar({
   invoiceSourceId,
-  paid,
+  missing,
 }: {
   invoiceSourceId: string;
-  /** What was paid, formatted. */
-  paid: string;
+  /** What was paid and isn't recorded here any more, formatted. */
+  missing: string;
 }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -562,8 +557,8 @@ export function PaidBeforeRestoreBar({
   return (
     <div className="saved-card-bar" role="status" style={{ marginBottom: 14 }}>
       <span>
-        {paid} was paid on this invoice before these books were restored. Add that payment again.
-        Until then the client isn't reminded or charged, and can't pay it online.
+        A payment of {missing} on this invoice is gone since these books were restored. Add it
+        again. Until then the client isn't reminded or charged, and can't pay it online.
       </span>
       {can("POST", path) ? (
         <button type="button" className="btn sm" onClick={notPaid} disabled={busy}>
@@ -574,6 +569,11 @@ export function PaidBeforeRestoreBar({
   );
 }
 
+/**
+ * A PayPal payment whose capture answer was lost holds the invoice until PayPal says what happened
+ * (#659). BosBooks asks PayPal again itself; if PayPal was removed from Settings it can't, so owners
+ * and admins can release the hold after checking the order in PayPal.
+ */
 export function PayPalHoldBar({ invoiceSourceId }: { invoiceSourceId: string }) {
   const qc = useQueryClient();
   const toast = useToast();

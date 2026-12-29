@@ -258,13 +258,13 @@ describe("PUT /api/time-intake/:source/:day", () => {
       });
     const synced = (await send([draft()])).json.data[0].timeEntrySourceId;
 
-    const { restoreId } = runRestore(t.sqlite, {
+    const { restoreId } = runRestore(t, {
       step: "start",
       tables: tables.map((table) => ({ ...table, rows: table.rows.length })),
     }) as { restoreId: string };
     for (const { name, rows } of tables)
-      if (rows.length) runRestore(t.sqlite, { step: "rows", restoreId, table: name, rows });
-    runRestore(t.sqlite, { step: "commit", restoreId });
+      if (rows.length) runRestore(t, { step: "rows", restoreId, table: name, rows });
+    runRestore(t, { step: "commit", restoreId });
 
     const { externalId: _, ...byHand } = { ...draft(), note: "By hand" };
     expect(t.sqlite.prepare("SELECT count(*) n FROM time_intake_links").get()).toEqual({ n: 0 });

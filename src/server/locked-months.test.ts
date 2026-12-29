@@ -463,13 +463,13 @@ it("starts over when a backup from before these figures is restored", async () =
   await api("POST", "resources/expenses", { vendor: "Newer", date: "2026-01-17", amount: 24 });
   await lock("2026-02-28");
 
-  const { restoreId } = runRestore(app.sqlite, {
+  const { restoreId } = runRestore(app, {
     step: "start",
     tables: tables.map((table) => ({ ...table, rows: table.rows.length })),
   }) as { restoreId: string };
   for (const { name, rows } of tables)
-    if (rows.length) runRestore(app.sqlite, { step: "rows", restoreId, table: name, rows });
-  runRestore(app.sqlite, { step: "commit", restoreId });
+    if (rows.length) runRestore(app, { step: "rows", restoreId, table: name, rows });
+  runRestore(app, { step: "commit", restoreId });
   await lock("2026-02-28");
   expect(await changes()).toEqual([]);
 });

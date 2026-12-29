@@ -325,13 +325,13 @@ describe("the key", () => {
       return { name, columns: Object.keys(rows[0] ?? {}), rows };
     });
     expect(tables.map(({ name }) => name)).not.toContain("plugin_connections");
-    const { restoreId } = runRestore(t.sqlite, {
+    const { restoreId } = runRestore(t, {
       step: "start",
       tables: tables.map((table) => ({ ...table, rows: table.rows.length })),
     }) as { restoreId: string };
     for (const { name, rows } of tables)
-      if (rows.length) runRestore(t.sqlite, { step: "rows", restoreId, table: name, rows });
-    runRestore(t.sqlite, { step: "commit", restoreId });
+      if (rows.length) runRestore(t, { step: "rows", restoreId, table: name, rows });
+    runRestore(t, { step: "commit", restoreId });
     expect(t.sqlite.prepare("SELECT * FROM plugin_connections").all()).toEqual([]);
   });
 

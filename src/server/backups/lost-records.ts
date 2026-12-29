@@ -22,7 +22,7 @@ export type LostRecord = {
   currency: string | null;
 };
 
-/** The list is kept with the books and shown on one page. */
+/** shortcut: the list the books keep has the newest 5,000; page it when someone enters more in 30 days. */
 export const MAX_LOST = 5000;
 
 const clientOf = (id: string) =>
@@ -165,10 +165,39 @@ const CHANGES = {
   restore: "restored",
 } as const;
 
+const field = (path: string) =>
+  `COALESCE(json_extract(payload_json, '$.audit.${path}'), json_extract(payload_json, '$.${path}'))`;
+
+/** Each record once, as it was last. */
+export function addLost(found: Map<string, LostRecord>, r: LostRecord): void {
+  const key = `${r.resource} ${r.sourceId || `${r.kind} ${r.at}`}`;
+  // Made since and changed after that: still new.
+  const isNew = found.get(key)?.change === "new";
+  found.delete(key);
+  // Made and deleted since: nothing is lost.
+  if (isNew && r.change === "deleted") return;
+  found.set(key, { ...r, change: isNew ? "new" : r.change });
+}
+
+/** Without the ones whose change these books have. */
+export function stillLost(sqlite: SqliteDatabase, lost: LostRecord[]): LostRecord[] {
+  if (!lost.length) return [];
+  const first = lost.reduce((at, r) => (r.at < at ? r.at : at), lost[0]!.at);
+  const here = new Set(
+    (
+      sqlite
+        .prepare(
+          `SELECT received_at || ' ' || COALESCE(${field("sourceId")}, '') AS change
+           FROM app_events WHERE received_at >= ? AND json_valid(payload_json)`,
+        )
+        .all(first) as Array<{ change: string }>
+    ).map((e) => e.change),
+  );
+  return lost.filter((r) => !here.has(`${r.at} ${r.sourceId}`));
+}
+
 /** What was made, changed or deleted after `since` (ISO), oldest first. */
 export function lostSince(sqlite: SqliteDatabase, since: string): LostRecord[] {
-  const field = (path: string) =>
-    `COALESCE(json_extract(payload_json, '$.audit.${path}'), json_extract(payload_json, '$.${path}'))`;
   const events = sqlite
     .prepare(
       `SELECT type, received_at AS at, ${field("resource")} AS resource, ${field("sourceId")} AS id,
@@ -183,35 +212,17 @@ export function lostSince(sqlite: SqliteDatabase, since: string): LostRecord[] {
     const blank = { number: null, name: "", date: at.slice(0, 10), amount: null, currency: null };
     if (IMPORTS[e.type!]) {
       const kind = IMPORTS[e.type!]!;
-      found.set(`${e.type} ${at}`, {
-        ...blank,
-        resource: "import",
-        sourceId: "",
-        change: "new",
-        at,
-        kind,
-      });
+      addLost(found, { ...blank, resource: "import", sourceId: "", change: "new", at, kind });
       continue;
     }
     const change =
       CHANGES[(e.action ?? e.type!.slice(e.type!.lastIndexOf(".") + 1)) as keyof typeof CHANGES];
     if (!change || !e.resource || !e.id || !LISTED[e.resource]) continue;
-    const key = `${e.resource} ${e.id}`;
-    const before = found.get(key);
-    found.set(key, {
-      ...blank,
-      resource: e.resource,
-      sourceId: String(e.id),
-      // Made since and changed after that: still new.
-      change: before?.change === "new" && change !== "deleted" ? "new" : change,
-      at,
-      kind: LISTED[e.resource]!.kind,
-    });
-    // Made and deleted since: nothing is lost.
-    if (before?.change === "new" && change === "deleted") found.delete(key);
+    const { kind } = LISTED[e.resource]!;
+    addLost(found, { ...blank, resource: e.resource, sourceId: String(e.id), change, at, kind });
   }
 
-  const lost = [...found.values()].slice(-MAX_LOST);
+  const lost = [...found.values()];
   for (const [resource, listed] of Object.entries(LISTED)) {
     const mine = new Map(lost.filter((r) => r.resource === resource).map((r) => [r.sourceId, r]));
     if (!mine.size) continue;

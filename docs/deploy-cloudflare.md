@@ -284,6 +284,8 @@ keeps 30 days. They aren't available in local development.
 - **Clients aren't billed twice.** Recurring invoices, retainers, reminders and
   card charges that already went out don't go out again, also when you go back
   several times. New invoices get numbers after the ones clients already have.
+- **What an invoice that's gone had used up** (hours, expenses, credit) isn't put
+  on a recurring invoice again. Put it on the invoice when you enter that again.
 - **An invoice that was paid since** is unpaid in the restored books. It says so
   on the invoice, and the client isn't reminded, charged or asked to pay online
   until you add the payment again or choose **It wasn't paid**.

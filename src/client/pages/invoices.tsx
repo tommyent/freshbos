@@ -2062,7 +2062,7 @@ export function InvoiceDetailPage() {
             {inv.paidBeforeRestore ? (
               <PaidBeforeRestoreBar
                 invoiceSourceId={inv.sourceId}
-                paid={money(inv.paidBeforeRestore, currency)}
+                missing={money(Number(inv.paidBeforeRestore) - amountPaid, currency)}
               />
             ) : null}
           </>

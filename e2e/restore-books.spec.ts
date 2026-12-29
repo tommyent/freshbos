@@ -43,12 +43,20 @@ test("restoring a backup file lists what was entered since, and asks nobody to p
     await make("expenses", { vendor, amount, date: today(), currencyCode: "USD" });
 
   await page.goto(`/settings/backups?business=${biz}`);
-  await page.locator('input[type="file"][accept^=".sql"]').setInputFiles({
-    name: "database.sql",
-    mimeType: "application/sql",
-    buffer: Buffer.from(String(backup)),
-  });
+  const choose = (sql: string) =>
+    page.locator('input[type="file"][accept^=".sql"]').setInputFiles({
+      name: "database.sql",
+      mimeType: "application/sql",
+      buffer: Buffer.from(sql),
+    });
   const dialog = page.getByRole("dialog", { name: "Restore from backup" });
+  const others = String(backup).replace(/('books_of',\s*)'[^']+'/, "$1'biz_another'");
+  expect(others).not.toBe(String(backup));
+  await choose(others);
+  await expect(dialog).toContainText("This file isn't from these books.");
+  await expectNoSeriousViolations(page, "restore dialog of another file", testInfo);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await choose(String(backup));
   await expect(dialog).toContainText("You would lose what was entered since");
   for (const text of ["1 invoice, $900.00", "1 payment, $250.00", "2 expenses, $85.15"])
     await expect(dialog.getByRole("listitem").filter({ hasText: text })).toBeVisible();
@@ -72,8 +80,8 @@ test("restoring a backup file lists what was entered since, and asks nobody to p
 
   // The invoice is unpaid again in these books, and says that it was paid.
   await page.goto(`/invoices/${paid.sourceId}?business=${biz}`);
-  const bar = page.getByRole("status").filter({ hasText: "before these books were restored" });
-  await expect(bar).toContainText("$250.00 was paid");
+  const bar = page.getByRole("status").filter({ hasText: "since these books were restored" });
+  await expect(bar).toContainText("A payment of $250.00 on this invoice is gone");
   await bar.getByRole("button", { name: "It wasn't paid" }).click();
   await expect(bar).toHaveCount(0);
 

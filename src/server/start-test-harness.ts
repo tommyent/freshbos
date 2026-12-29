@@ -176,11 +176,12 @@ const databaseNamespace = {
       restart: async (doName: string) => {
         if (doName !== name) return;
         backend().restarts = (backend().restarts ?? 0) + 1;
-        const { sqlite, recordEvent, directory } = backend().services;
+        const { services } = backend();
+        const { sqlite, directory } = services;
         const kept = await directory.keptRestore(name);
         if (kept) {
           markApplied(sqlite, "");
-          finishRestore(sqlite, kept, recordEvent);
+          finishRestore(services, kept);
         }
         Object.assign(replacing(sqlite), { on: false, restartBy: null });
         throw new Error("Durable Object reset because its code was updated");

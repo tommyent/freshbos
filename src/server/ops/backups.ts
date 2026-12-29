@@ -21,19 +21,21 @@ import { APP_NAME, REPO_URL } from "../../shared/app-info";
 import { APP_VERSION } from "../../shared/version";
 import {
   bookmarkForTime,
-  createRestorePoint,
-  PITR_WINDOW_MS,
   getRestorePoint,
   isRestorable,
   listRestorePoints,
+  PITR_WINDOW_MS,
   pitrConfigured,
   PitrUnavailableError,
+  recordRestorePoint,
+  restorePointNow,
   scheduleRestore,
 } from "../backups/restore-points";
 import type { RestorePoint, RestoreTarget } from "../backups/restore-points";
 import { lostSince } from "../backups/lost-records";
 import {
   billingWaitsSince,
+  booksName,
   forgetLastRestore,
   lastRestore,
   replacingBooks,
@@ -124,7 +126,6 @@ export const status = defineOp({
   run: async (ctx) => {
     const session = requireOwner(ctx);
     const points = listRestorePoints(ctx.sqlite, 100);
-    const newest = points[0];
     const { current } = schemaStatus(ctx.sqlite);
     return {
       ok: true as const,
@@ -132,14 +133,16 @@ export const status = defineOp({
       /** "Restore to a moment": the earliest time Cloudflare still has (30 days back), and now. */
       momentWindow: { earliest: new Date(Date.now() - PITR_WINDOW_MS).toISOString() },
       restorePoints: points.map(pointForClient),
-      /** The newest point is from right before a restore: "Undo the last restore" restores it. */
-      undoPointId: newest && newest.kind !== "update" && isRestorable(newest) ? newest.id : null,
+      /** From right before the last restore: "Undo the last restore" restores it. */
+      undoPointId: points.find((p) => p.kind !== "update" && isRestorable(p))?.id ?? null,
       /** From right before the update these books had last: "Undo the last update" restores it. */
       updatePointId:
         points.find((p) => p.kind === "update" && p.schemaTo === current && isRestorable(p))?.id ??
         null,
       /** What the last restore took away, until the owner puts the list away. */
       lastRestore: lastRestore(ctx.sqlite),
+      /** Whose books these are: a backup file says it too, unless it's older than that. */
+      books: booksName(ctx.sqlite),
       billingWaits: billingWaitsSince(ctx.sqlite) !== null,
       twoFactorRequired: await ctx.services.identity.hasTwoFactor(session.userSourceId),
       appVersion: APP_VERSION,
@@ -173,7 +176,7 @@ export const listDone = defineOp({
 /**
  * POST /api/backups/start-billing: automatic billing waited for the owner, because BosBooks can't
  * know what went out after this backup (../backups/sending-log.ts). From here on it goes on; what
- * came due before now isn't sent after all.
+ * came due before now isn't sent after all, what was due as the backup was made included.
  */
 export const startBilling = defineOp({
   access: "session",
@@ -187,7 +190,7 @@ export const startBilling = defineOp({
         db: ctx.db,
         sqlite: ctx.sqlite,
         recordEvent: ctx.services.recordEvent,
-        since: new Date(since),
+        since: new Date(Date.parse(since) - 86_400_000),
         at: new Date(),
         why: "Automatic billing was waiting for you after a restore",
       });
@@ -286,16 +289,19 @@ export const restore = defineOp({
   input: BackupRestoreInput,
   run: async (ctx, { grant: token, restore: step }) => {
     const grant = takeGrant(ctx, token, "restore");
-    if (step.step !== "commit") return runRestore(ctx.sqlite, step);
-    const point = await createRestorePoint(
-      ctx.sqlite,
-      "before_restore",
-      "Before restoring a backup file",
-      APP_VERSION,
-    );
-    const result = await replacingBooks(ctx.sqlite, ctx.services.alarmDone, () =>
-      runRestore(ctx.sqlite, step),
-    );
+    if (step.step !== "commit") return runRestore(ctx, step);
+    const { result, point } = await replacingBooks(ctx.sqlite, ctx.services.alarmDone, async () => {
+      const before = await restorePointNow(
+        ctx.sqlite,
+        "before_restore",
+        "Before restoring a backup file",
+        APP_VERSION,
+      );
+      return {
+        result: runRestore(ctx, step),
+        point: before && recordRestorePoint(ctx.sqlite, before),
+      };
+    });
     // Members of other businesses have no password in a backup: restored to a new install, they
     // need a reset before they can sign in (docs/multiple-businesses.md).
     const { membersWithoutPassword } = await forgetRestoredCaches(ctx.services);
@@ -352,7 +358,7 @@ async function goBack<T extends RestoreTarget>(
       ctx.services.alarmDone,
       async () => {
         const point = await target();
-        await scheduleRestore(ctx.sqlite, point, {
+        await scheduleRestore(ctx, point, {
           appVersion: APP_VERSION,
           by,
           reason,

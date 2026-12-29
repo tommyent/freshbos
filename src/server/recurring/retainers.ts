@@ -359,11 +359,15 @@ export function resumeRetainer(
 }
 
 /**
- * A deleted business restored: each picks up with the first period that starts on or after `from`,
- * one that is paused or deleted itself too, or resuming it later bills them.
+ * A deleted business restored: each (or just `sourceId`) picks up with the first period that starts on
+ * or after `from`, one that is paused or deleted itself too, or resuming it later bills them.
  */
-export function resumeRetainers(db: DatabaseClient, from: string): void {
-  for (const r of db.select().from(retainers).all())
+export function resumeRetainers(db: DatabaseClient, from: string, sourceId?: string): void {
+  for (const r of db
+    .select()
+    .from(retainers)
+    .where(sourceId ? eq(retainers.sourceId, sourceId) : undefined)
+    .all())
     skipPeriods(db, { ...r, status: "active", visibilityState: 0 }, (start) => start < from);
 }
 

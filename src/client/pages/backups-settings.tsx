@@ -48,6 +48,7 @@ type BackupsStatus = {
   undoPointId: number | null;
   updatePointId: number | null;
   lastRestore: { at: string; restoredTo: string; lost: LostRecord[] } | null;
+  books: string | null;
   billingWaits: boolean;
   twoFactorRequired: boolean;
   appVersion: string;
@@ -71,7 +72,8 @@ type Pending =
   | { kind: "restorePoint"; point: RestorePoint }
   | { kind: "moment"; at: string }
   | { kind: "download" }
-  | { kind: "upload"; file: File };
+  /** `chosenAt` tells one file from the next: in a query key every File is `{}`. */
+  | { kind: "upload"; file: File; chosenAt: number };
 
 export function BackupsSettingsPage() {
   const session = useSession();
@@ -260,7 +262,7 @@ export function BackupsSettingsPage() {
           onChange={(e) => {
             const file = e.target.files?.[0];
             e.target.value = "";
-            if (file) setPending({ kind: "upload", file });
+            if (file) setPending({ kind: "upload", file, chosenAt: Date.now() });
           }}
         />
         <div>
@@ -277,6 +279,7 @@ export function BackupsSettingsPage() {
       {pending ? (
         <ConfirmDialog
           pending={pending}
+          books={data?.books ?? null}
           twoFactorRequired={data?.twoFactorRequired ?? false}
           onClose={() => setPending(null)}
           onDone={() => {
@@ -371,6 +374,9 @@ function BillingWaits({ onDone }: { onDone: () => unknown }) {
 const SHOWN = 10;
 
 /** What the last restore took away, for the owner to enter again. */
+/** The most the books keep of it (src/server/backups/lost-records.ts). */
+const MAX_LOST = 5000;
+
 function LostList({
   restoredTo,
   lost,
@@ -394,6 +400,7 @@ function LostList({
       <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
         The books went back to {formatWhen(restoredTo)}, so these aren't in them any more. Enter
         again what you need. Clients aren't sent or charged again what already went out.
+        {lost.length >= MAX_LOST ? ` These are the newest ${MAX_LOST}.` : ""}
       </p>
       <div style={{ overflowX: "auto" }}>
         <table className="table" style={{ width: "100%" }}>
@@ -451,14 +458,21 @@ function newestIn(tables: ReturnType<typeof parseBackupSql>["tables"]): string |
   return at?.length ? at.reduce((a, b) => (b > a ? b : a)) : null;
 }
 
+/** Whose books a backup file says it has. Older files don't say. */
+const booksIn = (tables: ReturnType<typeof parseBackupSql>["tables"]) =>
+  tables.find((t) => t.name === "app_meta")?.rows.find((r) => r.key === "books_of")?.value;
+
 /** Asks for the password (and two-factor code), then does what `pending` says. */
 function ConfirmDialog({
   pending,
+  books,
   twoFactorRequired,
   onClose,
   onDone,
 }: {
   pending: Pending;
+  /** Whose books these are. */
+  books: string | null;
   twoFactorRequired: boolean;
   onClose: () => void;
   onDone: () => void;
@@ -491,6 +505,7 @@ function ConfirmDialog({
           ? newestIn(file.data.tables)
           : null;
   const undo = pending.kind === "restorePoint" && pending.point.kind !== "update";
+  const from = file.data && booksIn(file.data.tables);
 
   const title =
     pending.kind === "download"
@@ -600,7 +615,11 @@ function ConfirmDialog({
           </p>
         ) : null}
         {pending.kind !== "download" ? (
-          <WouldLose since={backTo} file={pending.kind === "upload"} />
+          <WouldLose
+            since={backTo}
+            file={pending.kind === "upload"}
+            foreign={Boolean(from && from !== books)}
+          />
         ) : null}
         {pending.kind !== "download" ? (
           <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>

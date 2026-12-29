@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { files } from "../db/schema";
-import { configurePitr, createRestorePoint } from "./backups/restore-points";
+import { configurePitr, recordRestorePoint, restorePointNow } from "./backups/restore-points";
 import { oneAtATime } from "./payments/charge-lock";
 import { readablePdf } from "./pdf-test-text";
 import { enableBooksCache } from "./repositories/request-cache";
@@ -182,9 +182,10 @@ describe("two businesses in one isolate", { timeout: 30_000 }, () => {
     configurePitr(a.t.sqlite, pitr);
     expect((await a.t.request("GET", "/api/backups")).json.pitrAvailable).toBe(true);
     expect((await b.t.request("GET", "/api/backups")).json.pitrAvailable).toBe(false);
-    expect(await createRestorePoint(b.t.sqlite, "before_restore", "Globex", "1.0.0")).toBeNull();
+    expect(await restorePointNow(b.t.sqlite, "before_restore", "Globex", "1.0.0")).toBeNull();
     expect(pitr.getCurrentBookmark).not.toHaveBeenCalled();
-    const point = await createRestorePoint(a.t.sqlite, "before_restore", "Acme", "1.0.0");
+    const now = await restorePointNow(a.t.sqlite, "before_restore", "Acme", "1.0.0");
+    const point = recordRestorePoint(a.t.sqlite, now!);
     expect(point).toMatchObject({ bookmark: "0000aaaa-acme" });
     expect(pitr.getCurrentBookmark).toHaveBeenCalledTimes(1);
     // Restoring in Globex never reaches Acme's object.

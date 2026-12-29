@@ -13,7 +13,9 @@ import { compareBackupFolders, VALID_BACKUP_FOLDER } from "./folders";
 import type { SqliteDatabase } from "../../db/d1-adapter";
 import { BackupFormatError, parseBackupSqlStream } from "../../scripts/lib/backup-file";
 import type { RuntimeEnv } from "../app-context";
-import type { RestorePoint } from "../backups/restore-points";
+import { recordRestorePoint } from "../backups/restore-points";
+import type { restorePointNow } from "../backups/restore-points";
+import type { Books } from "../backups/sending-log";
 import type { FileStorage } from "../file-storage";
 import { createStreamingRestore, runRestore } from "../ops/admin-restore";
 import { OpError } from "../ops/types";
@@ -150,14 +152,15 @@ const LEGACY_WARNING =
  * A wrong passphrase, corrupt/truncated archive, or incompatible backup throws `OpError(400, ...)`
  * and drops staging tables without modifying live data.
  */
-export async function restoreOffsiteDatabase(deps: {
-  sqlite: SqliteDatabase;
-  client: OffsiteDestination;
-  pathPrefix: string;
-  folder: string;
-  passphrase: string;
-  createRestorePoint?: () => Promise<RestorePoint | null>;
-}): Promise<RestoreOffsiteDatabaseResult> {
+export async function restoreOffsiteDatabase(
+  deps: Books & {
+    client: OffsiteDestination;
+    pathPrefix: string;
+    folder: string;
+    passphrase: string;
+    restorePointNow?: () => ReturnType<typeof restorePointNow>;
+  },
+): Promise<RestoreOffsiteDatabaseResult> {
   const folder = deps.folder.trim().replaceAll(/^\/+|\/+$/g, "");
   if (!VALID_BACKUP_FOLDER.test(folder)) {
     throw new OpError(400, "Choose a valid backup folder.");
@@ -231,9 +234,10 @@ export async function restoreOffsiteDatabase(deps: {
     });
     const restoreId = staging.finalize();
     if (legacy) console.warn(`Off-site restore: ${folder}: ${LEGACY_WARNING}`);
-    const point = deps.createRestorePoint ? await deps.createRestorePoint() : null;
-    const committed = runRestore(deps.sqlite, { step: "commit", restoreId });
+    const before = deps.restorePointNow ? await deps.restorePointNow() : null;
+    const committed = runRestore(deps, { step: "commit", restoreId });
     if (committed.step !== "commit") throw new OpError(500, "Restore did not commit.");
+    const point = before && recordRestorePoint(deps.sqlite, before);
     return {
       tables: committed.tables,
       rows: committed.rows,

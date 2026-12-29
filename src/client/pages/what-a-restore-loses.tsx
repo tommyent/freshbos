@@ -62,19 +62,30 @@ export function lostInNumbers(lost: LostRecord[]): string[] {
 export function WouldLose({
   since,
   file,
+  foreign = false,
 }: {
   /** The moment the books go back to (ISO 8601), once it's known. */
   since: string | null;
   /** It's a backup file. */
   file: boolean;
+  /** The file isn't from these books. */
+  foreign?: boolean;
 }) {
   const { data, error } = useQuery({
     queryKey: ["backups-lost", since],
-    enabled: since !== null,
+    enabled: since !== null && !foreign,
     queryFn: () =>
       apiGet<{ lost: LostRecord[] }>(`/api/backups/lost?since=${encodeURIComponent(since!)}`),
     gcTime: 0,
   });
+  if (foreign)
+    return (
+      <div className="notice warn">
+        <strong>This file isn't from these books.</strong> It's from another business or another
+        install, and replaces everything in here. Nothing goes out to clients by itself until you
+        turn it on.
+      </div>
+    );
   if (!since) return null;
   const numbers = data && lostInNumbers(data.lost);
   return (

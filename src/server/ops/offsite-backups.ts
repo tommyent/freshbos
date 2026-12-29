@@ -14,7 +14,7 @@
  */
 import { z } from "zod";
 import { APP_VERSION } from "../../shared/version";
-import { createRestorePoint } from "../backups/restore-points";
+import { restorePointNow } from "../backups/restore-points";
 import { OffsiteStorageError } from "../offsite/destination";
 import {
   buildGoogleAuthorizeUrl,
@@ -674,13 +674,14 @@ export const restore = defineOp({
       const { config, client } = savedDestination(ctx);
       const result = await replacingBooks(ctx.sqlite, ctx.services.alarmDone, () =>
         restoreOffsiteDatabase({
+          db: ctx.db,
           sqlite: ctx.sqlite,
           client,
           pathPrefix: config.pathPrefix,
           folder: input.folder,
           passphrase: input.passphrase,
-          createRestorePoint: () =>
-            createRestorePoint(
+          restorePointNow: () =>
+            restorePointNow(
               ctx.sqlite,
               "before_restore",
               `Before restoring off-site backup ${input.folder}`,

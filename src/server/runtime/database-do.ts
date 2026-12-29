@@ -177,6 +177,8 @@ const DEMO_WIPE_WAIT_MS = 20_000;
 const ALARM_WAIT_MS = 20_000;
 /** How soon the alarm looks again when the books are being replaced. */
 const REPLACING_RETRY_MS = 60_000;
+/** The directory may keep what these books must know first (settleRestore). */
+const UNSETTLED = `${APP_NAME} can't reach its login directory right now. Try again in a moment.`;
 
 export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   private db!: DatabaseClient;
@@ -302,7 +304,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       if (restoreId) {
         const kept = await this.directory().keptRestore(this.doName);
         if (kept) {
-          finishRestore(this.sqlite!, kept, this.services.recordEvent);
+          finishRestore(this.services, kept);
           await this.services.identity.returnSignIns();
         }
         this.settled = true;
@@ -1140,7 +1142,8 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     if (misrouted) return misrouted;
     const deleted = await this.deletion.refuses(op);
     if (deleted) return deleted;
-    await this.settleRestore();
+    if (!(await this.settleRestore()))
+      return { ok: false, status: 503, error: UNSETTLED, headers: [] };
     const goingBack = this.goingBack();
     if (goingBack) return goingBack;
     if (
@@ -1249,6 +1252,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     const recovery = await this.inRecovery();
     if (recovery) return { ok: false, reason: recoveryMessage(recovery) };
     if (await this.deletion.closed()) return { ok: false, reason: "Unknown recipient." };
+    if (!(await this.settleRestore())) return { ok: false, reason: UNSETTLED };
     return ingestReceiptEmail(this.services, email);
   }
 

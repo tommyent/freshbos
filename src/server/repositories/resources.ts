@@ -6537,6 +6537,8 @@ export function recomputeCreditNoteBalance(
   const remainingAmount = round2(Math.max(0, totalCredit - usedAmount), currency);
 
   const raw = isRecord(cn.rawJson) ? { ...cn.rawJson } : {};
+  // Used again: from here on it's a credit like any other.
+  if (usedAmount >= Number(raw.used_before_restore ?? 0)) delete raw.used_before_restore;
   if (checkDates && usedAmount > 0) availableOverpayment(db, cn, creditPays, currency);
   raw.amount = moneyObj(totalCredit, currency);
   raw.paid = moneyObj(remainingAmount, currency);
@@ -7661,6 +7663,7 @@ function releaseTimeEntries(db: DatabaseClient, ids: string[]): Set<string> {
     const raw = isRecord(te.rawJson) ? { ...te.rawJson } : {};
     raw.billed = false;
     raw.invoice_id = null;
+    delete raw.billed_before_restore;
     const projectClient = te.projectSourceId
       ? (db
           .select({ client: projects.clientSourceId })
@@ -9117,7 +9120,7 @@ function releaseInvoicedExpenses(
     .where(eq(expenses.invoiceSourceId, invoiceSourceId))
     .all()) {
     if (!which(exp.sourceId)) continue;
-    const raw = isRecord(exp.rawJson) ? exp.rawJson : {};
+    const { billed_before_restore: _held, ...raw } = isRecord(exp.rawJson) ? exp.rawJson : {};
     const status = exp.billable ? 1 : 0;
     db.update(expenses)
       .set({ status, invoiceSourceId: null, rawJson: { ...raw, status, invoiceid: null } })
@@ -16302,6 +16305,10 @@ function generateInvoiceFromTime(
   const clientOf = (te: { clientSourceId: string | null; projectSourceId: string | null }) =>
     te.clientSourceId ?? rates.project(te.projectSourceId)?.clientSourceId ?? null;
 
+  // A recurring template's unbilled time and expenses line (unbilledTimeLinesForClient) only pulls
+  // what is there to bill without review: logged time, never a flat price with no time (#313), and
+  // a project it can't price is left out rather than stopping all of the client's time.
+  const unbilledLine = body.preview === true && body.unbilledLine === true;
   const allTe = db
     .select()
     .from(timeEntries)
@@ -16310,7 +16317,12 @@ function generateInvoiceFromTime(
   // Only time that can be billed: not billed already (never twice), billable, logged (not a running
   // timer). This applies to explicit ids too.
   const billable = (t: (typeof allTe)[number]) =>
-    !t.billed && t.billable !== false && !t.activeTimer && num(t.duration) > 0;
+    !t.billed &&
+    t.billable !== false &&
+    !t.activeTimer &&
+    num(t.duration) > 0 &&
+    // Billed before the books were restored (src/server/backups/sending-log.ts): only staff can again.
+    !(unbilledLine && isRecord(t.rawJson) && t.rawJson.billed_before_restore);
   const selected =
     targetIds.length > 0
       ? allTe.filter((t) => targetIds.includes(t.sourceId) && billable(t))
@@ -16348,10 +16360,6 @@ function generateInvoiceFromTime(
   if (projectFilter && !filterProject) return { ok: false, error: "Project not found" };
   if (filterProject && isFlatRateProject(filterProject) && targetIds.length === 0)
     flatIds.add(filterProject.sourceId);
-  // A recurring template's unbilled time and expenses line (unbilledTimeLinesForClient) only pulls
-  // what is there to bill without review: logged time, never a flat price with no time (#313), and
-  // a project it can't price is left out rather than stopping all of the client's time.
-  const unbilledLine = body.preview === true && body.unbilledLine === true;
   // A client's flat-rate projects with no unbilled time (or the ones picked in projectSourceIds) bill
   // their price too, as one invoiced from its own page does (#242).
   if (targetIds.length === 0 && !projectFilter && (clientFilter || projectSet) && !unbilledLine) {
@@ -18267,6 +18275,9 @@ function executeSyncResourceAction(
               (cn.currencyCode || baseCurrency).toUpperCase() !==
                 (inv.currencyCode || baseCurrency).toUpperCase()
             )
+              return false;
+            // It went toward an invoice before the books were restored (src/server/backups/sending-log.ts).
+            if (options.allowDraftInvoice && isRecord(cn.rawJson) && cn.rawJson.used_before_restore)
               return false;
             if (!issueDate) return true;
             if (cn.date && cn.date.slice(0, 10) > issueDate) return false;

@@ -9,6 +9,12 @@
  * - a restore point, a moment, an undo (./restore-points.ts): kept meanwhile in the login directory,
  *   which no restore touches, and written at the object's next start (src/server/runtime/database-do.ts).
  *
+ * Time doesn't go back with the books: what was due until now was seen to by the books being
+ * replaced, so a schedule goes on with its next date. What went out also used something up, which the
+ * earlier books still have: a payment, credit, hours, expenses. That's noted on the record
+ * (`paid_before_restore`, `used_before_restore`, `billed_before_restore`), and nothing uses it again by
+ * itself; staff can, to enter what's missing again.
+ *
  * Every restore hands on all of it, also what has no place in the restored books (a payment on an
  * invoice they don't have yet): the next restore may go forward again. So the books being replaced
  * always know best. Only a file from elsewhere (an old install) has a history nobody here knows:
@@ -16,17 +22,24 @@
  */
 import type { SqliteDatabase } from "../../db/d1-adapter";
 import { APP_NAME } from "../../shared/app-info";
+import type { AppServices } from "../app-context";
 import { OpError } from "../ops/types";
-import { splitDocumentNumber } from "../repositories/document-numbers";
+import { dueProfiles, resumeTemplateSchedule } from "../recurring/recurring";
+import { dueRetainers, resumeRetainers } from "../recurring/retainers";
+import { firstDateAfter } from "../recurring/resume-business";
+import { highestNumbers, LOST_NUMBERS } from "../repositories/document-numbers";
 import { perDatabase } from "../runtime/per-database";
 import { deleteMeta, getMeta, setMeta } from "../services/auth-store";
-import { lostSince } from "./lost-records";
+import { addLost, lostSince, MAX_LOST, stillLost } from "./lost-records";
 import type { LostRecord } from "./lost-records";
 
 type Row = Record<string, unknown>;
+export type Books = Pick<AppServices, "db" | "sqlite">;
 
 /** What one business's books say went out. */
 type BooksLog = {
+  /** When it was taken: until then they saw to what was due. */
+  at: string;
   /**
    * The oldest entries of their activity log, which earlier books of the same business have too: of
    * any kind (cleared away after a year), and the first change to a record (kept for years).
@@ -34,12 +47,18 @@ type BooksLog = {
   early: Array<{ id: number; type: string; received_at: string }>;
   /** Rows carried as they are, by table. */
   rows: Record<string, Row[]>;
-  /** Templates and retainers that billed since: their next date, and how many they made. */
-  schedules: Record<ScheduleTable, Array<{ id: string; next: string | null; made: number }>>;
+  /** Templates and retainers: a date that's still to be billed, and how many they made. */
+  schedules: Record<ScheduleTable, Array<{ id: string; due: string | null; made: number }>>;
   /** What was paid on each invoice, and where its online payment stands. */
   invoices: Array<{ id: string; paid: string; state: string | null }>;
-  /** The highest id each table has given out (nextNumericSourceId), and numbers clients have. */
+  /** What was used of each credit. */
+  credits: Array<{ id: string; used: string }>;
+  /** Hours and expenses that were billed, by table. */
+  billed: Record<BilledTable, string[]>;
+  /** The highest id each table has given out (nextNumericSourceId). */
   marks: Array<{ key: string; value: string }>;
+  /** The highest numbers clients have, by kind of document. */
+  numbers: Record<string, string[]>;
   /** Automatic billing waited for the owner already. */
   waits: string | null;
   lost: LostRecord[];
@@ -71,8 +90,6 @@ const LAST_RESTORE_KEY = "last_restore";
 /** Which business's books these are, as this install's login directory names it. */
 const BOOKS_KEY = "books_of";
 const MARK = "source_id_high_water:";
-/** The number of a document that a restore took away, by kind (nextDocumentNumber). */
-const LOST_NUMBER = "lost_document_number:";
 
 /** Rows that say something went out, and the record that has to be there for them. */
 const CARRIED: Array<{ table: string; where: string; parent?: [column: string, table: string] }> = [
@@ -90,6 +107,12 @@ const CARRIED: Array<{ table: string; where: string; parent?: [column: string, t
   },
   { table: "autobill_retries", where: "updated_at >= ?", parent: ["invoice_source_id", "invoices"] },
   { table: "notification_emails", where: "updated_at >= ?" },
+  // Payments that were booked: Stripe and PayPal may tell of them again, or be asked. Not a saved
+  // card, which these books can have back, nor a dispute, whose later parts go with the first.
+  {
+    table: "stripe_events",
+    where: "processed_at >= ? AND id NOT LIKE 'setup:%' AND id NOT LIKE 'dispute-%'",
+  },
 ];
 
 /** Agreements that were out for signature, with who signed them and when. */
@@ -105,7 +128,6 @@ type ScheduleTable = "recurring_profiles" | "retainers";
 /** `set` takes `v`: the next date, and how many it made (writeSchedule). */
 const SCHEDULES = {
   recurring_profiles: {
-    runs: "SELECT profile_source_id FROM recurring_runs WHERE created_at >= ?",
     next: "next_date",
     made: "occurrences",
     total: "total_occurrences",
@@ -113,7 +135,6 @@ const SCHEDULES = {
     set: "next_date = v.next, occurrences = v.made, raw_json = json_set(COALESCE(raw_json, '{}'), '$.next_date', v.next, '$.occurrences_to_date', v.made)",
   },
   retainers: {
-    runs: "SELECT retainer_source_id FROM retainer_periods WHERE created_at >= ?",
     next: "next_issue_date",
     made: "json_extract(raw_json, '$.occurrences')",
     total: "json_extract(raw_json, '$.total_occurrences')",
@@ -138,6 +159,18 @@ const NOTED = "json_extract(raw_json, '$.paid_before_restore')";
 /** An earlier restore's note counts as paid too. */
 const PAID = `CASE WHEN CAST(COALESCE(${NOTED}, 0) AS REAL) > CAST(COALESCE(paid_amount, 0) AS REAL)
   THEN ${NOTED} ELSE COALESCE(paid_amount, '0') END`;
+
+const USED_BEFORE = "json_extract(raw_json, '$.used_before_restore')";
+const USED = `CASE WHEN CAST(COALESCE(${USED_BEFORE}, 0) AS REAL) > CAST(COALESCE(paid_amount, 0) AS REAL)
+  THEN ${USED_BEFORE} ELSE COALESCE(paid_amount, '0') END`;
+
+type BilledTable = keyof typeof BILLED;
+const BILLED = {
+  time_entries: "COALESCE(billed, 0) = 1",
+  expenses: "(COALESCE(status, 0) >= 2 OR invoice_source_id IS NOT NULL)",
+} as const;
+const BILLED_TABLES = ["time_entries", "expenses"] as const;
+const BILLED_BEFORE = "json_extract(raw_json, '$.billed_before_restore') IS NOT NULL";
 
 const HAS_AUDIT =
   "(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.audit.action') END) IS NOT NULL";
@@ -182,7 +215,7 @@ function getLong<T>(sqlite: SqliteDatabase, key: string): T | null {
 // ---------------------------------------------------------------------------
 
 /** What the books, about to go back to how they were at `to`, already sent and charged. */
-export function takeSendingLog(sqlite: SqliteDatabase, to: string): SendingLog {
+export function takeSendingLog({ db, sqlite }: Books, to: string): SendingLog {
   const now = Date.now();
   const since = new Date(Math.min(Date.parse(to), now - REACH_MS) - MARGIN_MS).toISOString();
   let damaged = false;
@@ -208,15 +241,27 @@ export function takeSendingLog(sqlite: SqliteDatabase, to: string): SendingLog {
     );
   const schedule = (table: ScheduleTable) =>
     read(table, [], () => {
-      const { next, made, runs } = SCHEDULES[table];
-      return all<BooksLog["schedules"][ScheduleTable][number]>(
-        sqlite,
-        `SELECT source_id AS id, ${next} AS next, COALESCE(${made}, 0) AS made
-         FROM ${table} WHERE source_id IN (${runs})`,
-        since,
+      // Not seen to yet: it failed, or this morning's work hasn't run.
+      const from = firstDateAfter(db, new Date(now));
+      const due = new Map(
+        table === "retainers"
+          ? dueRetainers(db, from).map((r) => [r.sourceId, r.nextIssueDate!.slice(0, 10)])
+          : dueProfiles(db, from).map((p) => [p.sourceId, p.nextDate!]),
       );
+      return all<{ id: string; made: number }>(
+        sqlite,
+        `SELECT source_id AS id, COALESCE(${SCHEDULES[table].made}, 0) AS made FROM ${table}`,
+      ).map((s) => ({ ...s, due: due.get(s.id) ?? null }));
     });
+  const billed = (table: BilledTable) =>
+    read(table, [], () =>
+      all<{ id: string }>(
+        sqlite,
+        `SELECT source_id AS id FROM ${table} WHERE ${BILLED[table]} OR ${BILLED_BEFORE}`,
+      ).map((r) => r.id),
+    );
   const own: Omit<BooksLog, "damaged"> = {
+    at: new Date(now).toISOString(),
     early: read("app_events", [], () =>
       [`WHERE ${HAS_AUDIT}`, ""].flatMap((where) =>
         all<BooksLog["early"][number]>(
@@ -230,33 +275,40 @@ export function takeSendingLog(sqlite: SqliteDatabase, to: string): SendingLog {
     invoices: read("invoices", [], () =>
       all(sqlite, `SELECT source_id AS id, ${PAID} AS paid, ${PAYMENT_STATE} AS state FROM invoices`),
     ),
-    marks: read("app_meta", [], () =>
-      [MARK, LOST_NUMBER].flatMap((prefix) =>
-        all<BooksLog["marks"][number]>(
-          sqlite,
-          "SELECT key, value FROM app_meta WHERE substr(key, 1, ?) = ?",
-          prefix.length,
-          prefix,
-        ),
+    credits: read("credit_notes", [], () =>
+      all(
+        sqlite,
+        `SELECT source_id AS id, ${USED} AS used FROM credit_notes WHERE CAST(${USED} AS REAL) > 0`,
       ),
     ),
+    billed: { time_entries: billed("time_entries"), expenses: billed("expenses") },
+    marks: read("app_meta", [], () =>
+      all(
+        sqlite,
+        "SELECT key, value FROM app_meta WHERE substr(key, 1, ?) = ?",
+        MARK.length,
+        MARK,
+      ),
+    ),
+    numbers: read("invoices", {}, () => highestNumbers(sqlite)),
     waits: read("app_meta", null, () => billingWaitsSince(sqlite)),
-    lost: read("app_events", [], () => [
-      ...(lastRestore(sqlite)?.lost ?? []),
-      ...lostSince(sqlite, to),
-    ]),
+    lost: read("app_events", [], () =>
+      [...(lastRestore(sqlite)?.lost ?? []), ...lostSince(sqlite, to)].slice(-MAX_LOST),
+    ),
   };
   const left = read("app_meta", [], () => getLong<BooksLog[]>(sqlite, LEFT_KEY) ?? []);
   return {
     id: `${new Date(now).toISOString()} ${crypto.randomUUID()}`,
-    books: read("app_meta", null, () => getMeta(sqlite, BOOKS_KEY)),
+    books: read("app_meta", null, () => booksName(sqlite)),
     logs: [...left, { ...own, damaged }],
   };
 }
 
+export const booksName = (sqlite: SqliteDatabase): string | null => getMeta(sqlite, BOOKS_KEY);
+
 /** Says whose books these are, so a backup file of them is known again (earlierFile). */
 export function nameBooks(sqlite: SqliteDatabase, businessId: string): void {
-  if (getMeta(sqlite, BOOKS_KEY) !== businessId) setMeta(sqlite, BOOKS_KEY, businessId);
+  if (booksName(sqlite) !== businessId) setMeta(sqlite, BOOKS_KEY, businessId);
 }
 
 /**
@@ -276,13 +328,10 @@ export function earlierFile(
     )[0];
   const last = newest("");
   const at = last?.received_at ?? new Date(0).toISOString();
-  const books = getMeta(sqlite, BOOKS_KEY);
-  if (
-    books &&
-    hasTable(sqlite, meta) &&
-    all(sqlite, `SELECT 1 FROM ${meta} WHERE key = ? AND value = ?`, BOOKS_KEY, books).length
-  )
-    return { at, known: true };
+  const theirs = hasTable(sqlite, meta)
+    ? all<{ value: string }>(sqlite, `SELECT value FROM ${meta} WHERE key = ?`, BOOKS_KEY)[0]
+    : undefined;
+  if (theirs) return { at, known: theirs.value === booksName(sqlite) };
   // A file from before the books had a name: these have the newest thing in it.
   const known = newest(`WHERE ${HAS_AUDIT}`) ?? last;
   return { at, known: Boolean(known && hasEvent(sqlite, known)) };
@@ -309,7 +358,7 @@ export const wasApplied = (sqlite: SqliteDatabase, id: string): boolean =>
 
 /** Writes the log into the restored books. */
 export function applySendingLog(
-  sqlite: SqliteDatabase,
+  { db, sqlite }: Books,
   log: SendingLog,
   { at, known }: EarlierBooks,
 ): void {
@@ -320,18 +369,23 @@ export function applySendingLog(
     // Between two restores of the same books, a file of another business may have been restored.
     const [ours, others] = [[], []] as [BooksLog[], BooksLog[]];
     for (const one of log.logs) (sameBooks(sqlite, one) ? ours : others).push(one);
-    const newest = String(
-      all(sqlite, "SELECT max(received_at) AS at FROM app_events")[0]?.at ?? "",
-    );
-    const lost = ours.flatMap((one) => one.lost).filter((r) => r.at > newest);
-    const left = [...others, ...ours.map((one) => writeBooks(sqlite, one, lost))].filter(
+    const found = new Map<string, LostRecord>();
+    for (const r of stillLost(
+      sqlite,
+      ours.flatMap((one) => one.lost),
+    ))
+      addLost(found, r);
+    const lost = [...found.values()];
+    const left = [...others, ...ours.map((one) => writeBooks({ db, sqlite }, one, lost))].filter(
       (one) =>
         one.invoices.length ||
-        Object.values(one.rows).some((rows) => rows.length) ||
-        SCHEDULE_TABLES.some((table) => one.schedules[table].length),
+        one.credits.length ||
+        [one.rows, one.schedules, one.billed].some((tables) =>
+          Object.values(tables).some((those) => those.length),
+        ),
     );
     setLong(sqlite, LEFT_KEY, left.length ? JSON.stringify(left) : null);
-    keepNumbers(sqlite, ours, lost);
+    keepNumbers(sqlite, ours);
     const last: LastRestore = { at: new Date().toISOString(), restoredTo: at, lost };
     setLong(sqlite, LAST_RESTORE_KEY, lost.length ? JSON.stringify(last) : null);
 
@@ -349,13 +403,17 @@ function sameBooks(sqlite: SqliteDatabase, log: BooksLog): boolean {
 }
 
 /** Returns what has no place in these books: they don't have the invoice, template, ... it's about. */
-function writeBooks(sqlite: SqliteDatabase, log: BooksLog, lost: LostRecord[]): BooksLog {
+function writeBooks({ db, sqlite }: Books, log: BooksLog, lost: LostRecord[]): BooksLog {
   const left: BooksLog = {
+    at: log.at,
     early: log.early,
     rows: {},
     schedules: { recurring_profiles: [], retainers: [] },
     invoices: [],
+    credits: [],
+    billed: { time_entries: [], expenses: [] },
     marks: [],
+    numbers: {},
     waits: null,
     lost: [],
     damaged: false,
@@ -375,9 +433,14 @@ function writeBooks(sqlite: SqliteDatabase, log: BooksLog, lost: LostRecord[]): 
     }
   }
   writeAgreements(sqlite, log.rows, left.rows);
+  const from = firstDateAfter(db, new Date(log.at));
   for (const table of SCHEDULE_TABLES)
-    left.schedules[table] = log.schedules[table].filter((one) => !writeSchedule(sqlite, table, one));
+    left.schedules[table] = log.schedules[table].filter(
+      (one) => !writeSchedule({ db, sqlite }, table, one, from),
+    );
   left.invoices = writePayments(sqlite, log.invoices);
+  left.credits = writeCredits(sqlite, log.credits);
+  for (const table of BILLED_TABLES) left.billed[table] = writeBilled(sqlite, table, log.billed[table]);
   for (const { key, value } of log.marks)
     if (key.startsWith(MARK) && Number(value) > Number(getMeta(sqlite, key) ?? 0))
       setMeta(sqlite, key, value);
@@ -409,11 +472,12 @@ function writeAgreements(sqlite: SqliteDatabase, rows: BooksLog["rows"], left: B
   }
 }
 
-/** False: these books don't have it. */
+/** It goes on with its first date after `from`, or the one still to be billed. False: these books don't have it. */
 function writeSchedule(
-  sqlite: SqliteDatabase,
+  { db, sqlite }: Books,
   table: ScheduleTable,
   since: BooksLog["schedules"][ScheduleTable][number],
+  from: string,
 ): boolean {
   const s = SCHEDULES[table];
   const copy = all<{ next: string | null; made: number; total: number }>(
@@ -425,13 +489,15 @@ function writeSchedule(
   if (!copy) return false;
   const made = Math.max(Number(copy.made), Number(since.made));
   const ended = Number(copy.total) > 0 && made >= Number(copy.total);
-  const later = copy.next && since.next && since.next > copy.next ? since.next : copy.next;
   sqlite
     .prepare(
       `UPDATE ${table} SET ${s.set}, status = CASE WHEN v.ended THEN '${s.ended}' ELSE status END
        FROM (SELECT ? AS next, ? AS made, ? AS ended, ? AS id) v WHERE source_id = v.id`,
     )
-    .run(ended ? null : later, made, ended ? 1 : 0, since.id);
+    .run(ended ? null : copy.next, made, ended ? 1 : 0, since.id);
+  // As one that was deleted meanwhile. A paused one skips the dates it missed by itself.
+  if (table === "retainers") resumeRetainers(db, since.due ?? from, since.id);
+  else resumeTemplateSchedule(db, since.id, { visibilityState: 1 }, since.due ?? from);
   return true;
 }
 
@@ -464,20 +530,40 @@ function writePayments(sqlite: SqliteDatabase, invoices: BooksLog["invoices"]) {
   return left;
 }
 
+/** Notes a credit that had more used of it, so no recurring invoice takes it again. */
+function writeCredits(sqlite: SqliteDatabase, credits: BooksLog["credits"]): BooksLog["credits"] {
+  const there = idsOf(sqlite, "credit_notes");
+  const note = sqlite.prepare(
+    `UPDATE credit_notes SET raw_json = json_set(COALESCE(raw_json, '{}'), '$.used_before_restore', ?)
+     WHERE source_id = ? AND CAST(COALESCE(paid_amount, 0) AS REAL) < ?`,
+  );
+  for (const { id, used } of credits) if (there.has(id)) note.run(used, id, Number(used));
+  return credits.filter(({ id }) => !there.has(id));
+}
+
+/** The same for hours and expenses that were billed. */
+function writeBilled(sqlite: SqliteDatabase, table: BilledTable, ids: string[]): string[] {
+  const there = idsOf(sqlite, table);
+  sqlite
+    .prepare(
+      `UPDATE ${table} SET raw_json = json_set(COALESCE(raw_json, '{}'), '$.billed_before_restore', json('true'))
+       WHERE NOT ${BILLED[table]} AND source_id IN (SELECT value FROM json_each(?))`,
+    )
+    .run(JSON.stringify(ids));
+  return ids.filter((id) => !there.has(id));
+}
+
 /** Clients have the documents that are gone: the next one gets a number after theirs. */
-function keepNumbers(sqlite: SqliteDatabase, logs: BooksLog[], lost: LostRecord[]): void {
-  for (const kind of ["invoices", "estimates", "creditNotes"]) {
-    const key = `${LOST_NUMBER}${kind}`;
-    const numbers = [
-      ...logs.flatMap((log) => log.marks.filter((m) => m.key === key).map((m) => m.value)),
-      ...lost.filter((r) => r.resource === kind && r.change === "new").map((r) => r.number ?? ""),
-    ].flatMap((number) => splitDocumentNumber(number.trim()) ?? []);
-    const last = numbers.at(-1);
-    if (!last) continue;
-    const { digits } = numbers
-      .filter((n) => n.prefix === last.prefix && n.suffix === last.suffix)
-      .reduce((a, b) => (Number(b.digits) > Number(a.digits) ? b : a));
-    setMeta(sqlite, key, `${last.prefix}${digits}${last.suffix}`);
+function keepNumbers(sqlite: SqliteDatabase, logs: BooksLog[]): void {
+  const here = highestNumbers(sqlite);
+  const given = highestNumbers(
+    sqlite,
+    logs.map((log) => log.numbers),
+  );
+  for (const [kind, numbers] of Object.entries(given)) {
+    const higher = numbers.filter((number) => !here[kind]?.includes(number));
+    if (higher.length) setMeta(sqlite, `${LOST_NUMBERS}${kind}`, JSON.stringify(higher));
+    else deleteMeta(sqlite, `${LOST_NUMBERS}${kind}`);
   }
 }
 

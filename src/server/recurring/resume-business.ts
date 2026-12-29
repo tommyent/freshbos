@@ -18,6 +18,13 @@ import { resumeRecurringExpenses } from "./recurring-expenses";
 import { addDays, resumeTemplateSchedule, zonedMorning } from "./recurring";
 import { resumeRetainers } from "./retainers";
 
+/** The first date whose recurring work, which runs that morning (scheduleAlarmAt), is after `time`. */
+export function firstDateAfter(db: AppServices["db"], time: Date): string {
+  const { timezone } = loadReportBusinessInfo(db);
+  const day = todayISO(timezone, time);
+  return zonedMorning(day, timezone) > time.getTime() ? day : addDays(day, 1);
+}
+
 /** `since`: when it was deleted. `at`: when its restore was asked for. `why`: starts a sentence. */
 export function resumeBusiness({
   db,
@@ -46,13 +53,7 @@ export function resumeBusiness({
     .run();
   setMeta(sqlite, REOPENED_AT_KEY, at.toISOString());
 
-  // What has a date runs that morning (scheduleAlarmAt).
-  const { timezone } = loadReportBusinessInfo(db);
-  const firstDateAfter = (time: Date) => {
-    const day = todayISO(timezone, time);
-    return zonedMorning(day, timezone) > time.getTime() ? day : addDays(day, 1);
-  };
-  const [from, next] = [firstDateAfter(since), firstDateAfter(at)];
+  const [from, next] = [firstDateAfter(db, since), firstDateAfter(db, at)];
   if (from === next) return;
   // As if each template had been deleted. A paused one skips the dates it missed by itself.
   for (const { sourceId } of db

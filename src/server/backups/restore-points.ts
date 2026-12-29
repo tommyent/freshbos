@@ -30,7 +30,7 @@ import { perDatabase } from "../runtime/per-database";
 import type { MigratableDatabase } from "../../db/migrations";
 import { latestSchemaVersion, schemaStatus } from "../../db/migrations";
 import { APP_NAME } from "../../shared/app-info";
-import type { SqliteDatabase } from "../../db/d1-adapter";
+import type { AppServices } from "../app-context";
 import {
   applySendingLog,
   markApplied,
@@ -38,7 +38,7 @@ import {
   waitForOwner,
   wasApplied,
 } from "./sending-log";
-import type { SendingLog } from "./sending-log";
+import type { Books, SendingLog } from "./sending-log";
 
 export type PitrStorage = {
   getCurrentBookmark(): Promise<string>;
@@ -309,18 +309,20 @@ export async function createUpdateRestorePoint(
   }
 }
 
-/** A restore point now (before restoring a backup file). Null without PITR. */
-export async function createRestorePoint(
+/**
+ * A restore point of right now, before restoring a backup file: the caller saves it once the file is
+ * restored (recordRestorePoint). Null without PITR.
+ */
+export async function restorePointNow(
   sqlite: MigratableDatabase,
   kind: RestorePointKind,
   note: string,
   appVersion: string,
-): Promise<RestorePoint | null> {
-  ensureRestorePointsTable(sqlite);
+): Promise<Omit<RestorePoint, "id"> | null> {
   const bookmark = await currentBookmark(sqlite);
   if (!bookmark) return null;
   const { current } = schemaStatus(sqlite);
-  return recordRestorePoint(sqlite, {
+  return {
     bookmark,
     kind,
     schemaFrom: current,
@@ -328,7 +330,7 @@ export async function createRestorePoint(
     appVersion,
     note,
     createdAt: new Date().toISOString(),
-  });
+  };
 }
 
 /** What a restore goes back to: a saved restore point, or a moment picked in Settings → Backups. */
@@ -390,7 +392,7 @@ export async function restoreAtNextStart(sqlite: object, point: RestoreTarget): 
  * Nothing may change the books in between (replacingBooks).
  */
 export async function scheduleRestore(
-  sqlite: SqliteDatabase,
+  books: Books,
   point: RestoreTarget,
   details: {
     appVersion: string;
@@ -399,9 +401,10 @@ export async function scheduleRestore(
     keep: (id: string, body: string) => Promise<void>;
   },
 ): Promise<void> {
+  const { sqlite } = books;
   const points = listRestorePoints(sqlite, 100);
   const { current } = schemaStatus(sqlite);
-  const log = takeSendingLog(sqlite, point.createdAt);
+  const log = takeSendingLog(books, point.createdAt);
   // These books have it: it's never written into them, should the restore not happen after all.
   markApplied(sqlite, log.id);
   const bookmark = await currentBookmark(sqlite);
@@ -449,16 +452,15 @@ export async function scheduleRestore(
  * again changes nothing, and books that never went back are left as they are.
  */
 export function finishRestore(
-  sqlite: SqliteDatabase,
+  { db, sqlite, recordEvent }: Books & Pick<AppServices, "recordEvent">,
   kept: { id: string; body: string },
-  recordEvent: (type: string, source: string, payload: Record<string, unknown>) => void,
 ): void {
   const carry = JSON.parse(kept.body) as RestoreCarry;
   if (wasApplied(sqlite, kept.id)) return;
   ensureRestorePointsTable(sqlite);
   sqlite.transaction(() => {
     try {
-      applySendingLog(sqlite, carry.log, { at: carry.to, known: true });
+      applySendingLog({ db, sqlite }, carry.log, { at: carry.to, known: true });
     } catch (err) {
       console.error(`[${APP_NAME}] What went out before the restore couldn't be written`, err);
       markApplied(sqlite, kept.id);

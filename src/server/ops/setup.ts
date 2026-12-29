@@ -283,6 +283,7 @@ export const offsiteRestore = defineOp({
       await requireSetupAccess(ctx, input.setupCode);
       const { endpoint, pathPrefix, client } = setupS3Client(ctx, input);
       const result = await restoreOffsiteDatabase({
+        db: ctx.db,
         sqlite: ctx.sqlite,
         client,
         pathPrefix,

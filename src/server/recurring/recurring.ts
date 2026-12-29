@@ -622,6 +622,7 @@ function unbilledLines(
          LEFT JOIN expense_categories c ON c.source_id = e.category_source_id
          LEFT JOIN projects p ON p.source_id = e.project_source_id
          WHERE COALESCE(e.client_source_id, p.client_source_id) = ? AND (e.date IS NULL OR e.date <= ?)
+           AND json_extract(e.raw_json, '$.billed_before_restore') IS NULL
          ORDER BY e.date, e.id`,
       )
       .all(clientSourceId, issueDate) as ProjectExpenseRow[];

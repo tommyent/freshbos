@@ -78,15 +78,15 @@ describe("restoring tables a backup leaves out", () => {
         (c) => c.name,
       );
     const tables = excluded.map((name) => ({ name, columns: columnsOf(name), rows: 1 }));
-    const start = runRestore(t.sqlite, { step: "start", tables }) as { restoreId: string };
+    const start = runRestore(t, { step: "start", tables }) as { restoreId: string };
     for (const table of tables)
-      runRestore(t.sqlite, {
+      runRestore(t, {
         step: "rows",
         restoreId: start.restoreId,
         table: table.name,
         rows: [Object.fromEntries(table.columns.map((c) => [c, "planted"]))],
       });
-    runRestore(t.sqlite, { step: "commit", restoreId: start.restoreId });
+    runRestore(t, { step: "commit", restoreId: start.restoreId });
     // The ones a restore clears (sign-ins, connected apps) are empty; the rest are untouched.
     const cleared = new Set(["auth_sessions", "auth_session", "auth_tokens", "auth_verification"]);
     for (const name of excluded) {
