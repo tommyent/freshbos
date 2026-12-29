@@ -301,8 +301,10 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       nameBooks(this.sqlite!, businessId);
       if (restoreId) {
         const kept = await this.directory().keptRestore(this.doName);
-        if (kept && finishRestore(this.sqlite!, kept, this.services.recordEvent).logins)
-          await this.services.identity.bringBackLogins();
+        if (kept) {
+          finishRestore(this.sqlite!, kept, this.services.recordEvent);
+          await this.services.identity.returnSignIns();
+        }
         this.settled = true;
         await this.directory().forgetRestore(this.doName, restoreId);
       }

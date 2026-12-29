@@ -252,15 +252,15 @@ or one of your backup codes, which is then used up):
   database goes back to about that moment. Limits:
   - Only the business you're in is restored. Sign-ins, passwords and
     two-factor settings live in a separate login directory and stay as they
-    are; so do files in R2.
+    are, unless a backup file was restored since: then everyone gets back the
+    sign-in they had before that file. Files in R2 stay as they are.
   - Cloudflare finds the nearest point it has, so the result is _about_ the
     moment you picked. Times within a few minutes of the 30-day edge are
     refused, since the history may expire before the restore runs.
   - If BosBooks was updated since that moment, the update's database changes
     run again on the restored data when it restarts.
 - **Undo the last restore** goes back to just before the last restore, of
-  either kind above or of a backup file. After a backup file with other people
-  in it, everyone gets the sign-in back that they had before.
+  either kind above or of a backup file.
 - **Download backup.** The same `database.sql` as `pnpm run backup` below,
   streamed to your computer. It holds password hashes, bank credentials and
   Settings secrets: keep it private. Each table's rows are counted as it is

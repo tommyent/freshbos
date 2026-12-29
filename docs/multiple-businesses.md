@@ -184,7 +184,7 @@ set up before you added a business keeps working.
 - Logins live in a separate directory, so restoring a business's books doesn't
   change anyone's password or two-factor. Restoring a backup file signs out
   the people who sign in to that business only, and gives them the backup's
-  passwords, two-factor and access tokens. Anyone who also belongs to another business keeps their sign-in as it is (password, two-factor, sessions and access tokens).
+  passwords, two-factor and access tokens. Anyone who also belongs to another business keeps their sign-in as it is (password, two-factor, sessions and access tokens). Going back to before that restore gives everyone back the sign-in they had.
 - A backup leaves out the password and two-factor of anyone who also belongs
   to another business on the install: they keep their own. Restored to a
   **new** install, those people have no password there yet. The restore says

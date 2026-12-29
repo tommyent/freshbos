@@ -32,7 +32,7 @@ import type { AppServices } from "../app-context";
 import { PASSKEY_SIGN_IN_PATH } from "../auth/handler";
 import type { SerializedRequest, SerializedResponse } from "../auth/handler";
 import { BUSINESS_COOKIE } from "../business-id";
-import { getMeta, SESSION_COOKIE_NAME } from "../services/auth-store";
+import { getMeta, SESSION_COOKIE_NAME, setMeta } from "../services/auth-store";
 import { getBusinessProfile } from "../settings-store";
 import type { IdentityProfile, TokenPurpose } from "../services/auth-store";
 import { setBusinessContext } from "../business-context";
@@ -56,6 +56,9 @@ export const DIRECTORY_DO_NAME = "directory";
 
 /** How long sessions and tokens made by the previous version are looked for in the old tables. */
 export const LATE_CREDENTIAL_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Which of the sign-ins that backup files replaced these books go with (returnSignIns). */
+const SIGN_INS_KEY = "sign_ins";
 
 /** Rows per RPC while copying (Workers RPC carries at most 32 MiB). */
 const IMPORT_PAGE_ROWS = 200;
@@ -321,12 +324,13 @@ export async function pushRestoredIdentity(
   // later as credentials made after the copy (authenticate), for anyone the file lists.
   for (const table of ["auth_session", "auth_api_tokens"])
     if (tableExists(sqlite, table)) sqlite.prepare(`DELETE FROM "${table}"`).run();
-  await deps.directory.replaceMembers(
+  const signIns = await deps.directory.replaceMembers(
     deps.businessId,
     rows,
     memberIds(deps.db),
     inactiveMemberIds(deps.db),
   );
+  setMeta(sqlite, SIGN_INS_KEY, signIns);
   const active = listTeamMembers(deps.db)
     .filter((m) => m.status === "Active")
     .map((m) => m.userSourceId);
@@ -334,21 +338,6 @@ export async function pushRestoredIdentity(
     active.length ? await deps.directory.usersWithCredentials(active) : [],
   );
   return { membersWithoutPassword: active.filter((id) => !withPassword.has(id)).length };
-}
-
-/**
- * After the books went back to right before a restore, when mirrorIdentity ran: a backup file with
- * other people in it took the directory's logins of these members away. They get them back.
- */
-export async function bringBackLogins(deps: Deps & { businessId: string }): Promise<void> {
-  const active = listTeamMembers(deps.db)
-    .filter((m) => m.status === "Active")
-    .map((m) => m.userSourceId);
-  const have = new Set(await deps.directory.usersWithCredentials(active));
-  const saved = deps.sqlite.prepare(
-    "SELECT 1 FROM auth_account WHERE user_id = ? AND password IS NOT NULL",
-  );
-  if (active.some((id) => !have.has(id) && saved.all(id).length)) await pushRestoredIdentity(deps);
 }
 
 /** The business's sign-in calls, with its id and its members' profiles filled in. */
@@ -584,8 +573,14 @@ export function createIdentity(deps: Deps) {
     async afterRestore() {
       return pushRestoredIdentity({ ...deps, businessId: await businessId() });
     },
-    async bringBackLogins() {
-      return bringBackLogins({ ...deps, businessId: await businessId() });
+    /** After these books went back: their members' sign-ins, if a backup file replaced them since. */
+    async returnSignIns() {
+      await dir.returnSignIns(
+        await businessId(),
+        getMeta(deps.sqlite, SIGN_INS_KEY) ?? "",
+        memberIds(deps.db),
+        inactiveMemberIds(deps.db),
+      );
     },
     getOidcConfig: () => dir.getOidcConfig(),
     getOidcPublicStatus: () => dir.getOidcPublicStatus(),

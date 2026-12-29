@@ -497,6 +497,14 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
         body TEXT NOT NULL,
         PRIMARY KEY (do_name, part)
       )`,
+      // The set in use has no replaced_at and no body.
+      `CREATE TABLE IF NOT EXISTS replaced_sign_ins (
+        business_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        replaced_at TEXT,
+        body TEXT,
+        PRIMARY KEY (business_id, id)
+      )`,
     ],
   },
 ];

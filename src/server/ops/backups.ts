@@ -287,8 +287,6 @@ export const restore = defineOp({
   run: async (ctx, { grant: token, restore: step }) => {
     const grant = takeGrant(ctx, token, "restore");
     if (step.step !== "commit") return runRestore(ctx.sqlite, step);
-    // Undoing the restore brings back the logins the file's people take the place of.
-    await ctx.services.identity.mirrorForBackup();
     const point = await createRestorePoint(
       ctx.sqlite,
       "before_restore",
@@ -354,7 +352,6 @@ async function goBack<T extends RestoreTarget>(
       ctx.services.alarmDone,
       async () => {
         const point = await target();
-        await ctx.services.identity.mirrorForBackup();
         await scheduleRestore(ctx.sqlite, point, {
           appVersion: APP_VERSION,
           by,

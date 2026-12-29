@@ -264,6 +264,18 @@ function insertRow(sqlite: SqliteDatabase, table: string, row: Record<string, un
     .run(...columns.map((c) => row[c] as never));
 }
 
+/** A member's sign-in: its tables, and the column that says whose row it is. */
+const SIGN_IN_ROWS = {
+  auth_user: "id",
+  auth_account: "user_id",
+  auth_two_factor: "user_id",
+  auth_passkey: "user_id",
+  oidc_links: "user_id",
+  auth_api_tokens: "user_source_id",
+} as const;
+/** The books can go back 30 days, and no further. */
+const REPLACED_SIGN_INS_MS = 31 * 86_400_000;
+
 export class DirectoryService {
   readonly db: DatabaseClient;
   readonly sqlite: SqliteDatabase;
@@ -2494,7 +2506,9 @@ export class DirectoryService {
     rows: IdentityRows,
     memberIds: string[],
     inactiveIds: string[] = [],
-  ): void {
+    id: string = crypto.randomUUID(),
+  ): string {
+    this.keepSignIns(businessId, id);
     const keep = new Set(memberIds);
     const activeHere = new Set(this.memberIds(businessId, "active"));
     // Suspended or archived since this backup: they had joined, so they're members again.
@@ -2579,6 +2593,73 @@ export class DirectoryService {
       memberIds.filter((id) => ownSet.has(id) || activeHere.has(id) || backHere.has(id)),
     );
     for (const id of inactiveIds) this.cutAccess(businessId, id);
+    return id;
+  }
+
+  /** Keeps the business's sign-ins as they are, before the set `next` takes their place. */
+  private keepSignIns(businessId: string, next: string): void {
+    const members = "SELECT user_id FROM business_memberships WHERE business_id = ? AND status";
+    const body = {
+      members: this.sqlite.prepare(`${members} = 'active'`).all(businessId),
+      rows: Object.fromEntries(
+        Object.entries(SIGN_IN_ROWS).map(([table, whose]) => [
+          table,
+          this.sqlite
+            .prepare(
+              `SELECT * FROM ${table} WHERE ${whose} IN (${members} != 'invited')${table === "auth_api_tokens" ? " AND business_id = ?" : ""}`,
+            )
+            .all(...(table === "auth_api_tokens" ? [businessId, businessId] : [businessId])),
+        ]),
+      ),
+    };
+    const put = this.sqlite.prepare(
+      "INSERT OR REPLACE INTO replaced_sign_ins (business_id, id, replaced_at, body) VALUES (?, ?, ?, ?)",
+    );
+    put.run(businessId, this.signInsOf(businessId), nowIso(), JSON.stringify(body));
+    put.run(businessId, next, null, null);
+  }
+
+  /** Which set of sign-ins the business uses: "" until a backup file is restored. */
+  private signInsOf(businessId: string): string {
+    const row = this.sqlite
+      .prepare("SELECT id FROM replaced_sign_ins WHERE business_id = ? AND replaced_at IS NULL")
+      .get(businessId) as { id: string } | undefined;
+    return row?.id ?? "";
+  }
+
+  /**
+   * The books went back, and use the sign-ins `id`. When a backup file's took their place since, the
+   * members get theirs back as they were then. Otherwise nothing changes, passwords least of all.
+   */
+  returnSignIns(
+    businessId: string,
+    id: string,
+    memberIds: string[],
+    inactiveIds: string[] = [],
+  ): void {
+    if (id === this.signInsOf(businessId)) return;
+    const kept = this.sqlite
+      .prepare("SELECT body FROM replaced_sign_ins WHERE business_id = ? AND id = ?")
+      .get(businessId, id) as { body: string } | undefined;
+    if (!kept) return;
+    const { members, rows } = JSON.parse(kept.body) as {
+      members: Array<{ user_id: string }>;
+      rows: Record<keyof typeof SIGN_IN_ROWS, Array<Record<string, unknown>>>;
+    };
+    this.replaceMembers(businessId, rows as IdentityRows, memberIds, inactiveIds, id);
+    const back = members
+      .map((m) => m.user_id)
+      .filter((userId) => memberIds.includes(userId) && !inactiveIds.includes(userId));
+    // Who also belongs to another business has kept their sign-in, and was a member here.
+    this.addMembers(businessId, back);
+    const own = back.filter((userId) => this.otherMembershipCount(businessId, userId) === 0);
+    for (const [table, whose, ids] of [
+      ["auth_api_tokens", "user_source_id", back],
+      ["auth_passkey", "user_id", own],
+      ["oidc_links", "user_id", own],
+    ] as const)
+      for (const row of rows[table])
+        if (ids.includes(String(row[whose]))) insertRow(this.sqlite, table, row);
   }
 
   // -------------------------------------------------------------------------
@@ -2622,6 +2703,9 @@ export class DirectoryService {
     const now = Date.now();
     this.sqlite.prepare("DELETE FROM oidc_states WHERE expires_at <= ?").run(now);
     this.sqlite.prepare("DELETE FROM oidc_finalize WHERE expires_at <= ?").run(now);
+    this.sqlite
+      .prepare("DELETE FROM replaced_sign_ins WHERE replaced_at < ?")
+      .run(new Date(now - REPLACED_SIGN_INS_MS).toISOString());
   }
 
   // -------------------------------------------------------------------------
@@ -3455,6 +3539,7 @@ export const DIRECTORY_METHODS = [
   "verifyTwoFactorCode",
   "exportMembers",
   "replaceMembers",
+  "returnSignIns",
   "getSecurityAlertsCache",
   "setSecurityAlertsCache",
   "getOidcConfig",

@@ -679,15 +679,13 @@ export const restore = defineOp({
           pathPrefix: config.pathPrefix,
           folder: input.folder,
           passphrase: input.passphrase,
-          createRestorePoint: async () => {
-            await ctx.services.identity.mirrorForBackup();
-            return createRestorePoint(
+          createRestorePoint: () =>
+            createRestorePoint(
               ctx.sqlite,
               "before_restore",
               `Before restoring off-site backup ${input.folder}`,
               APP_VERSION,
-            );
-          },
+            ),
         }),
       );
       await forgetRestoredCaches(ctx.services);

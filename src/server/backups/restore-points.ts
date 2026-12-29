@@ -364,8 +364,6 @@ export type RestoreCarry = {
   log: SendingLog;
   /** The moment the books go back to. */
   to: string;
-  /** That's right before a restore: the books have the logins of then (bringBackLogins). */
-  logins: boolean;
   /** Every restore point known before the restore (the restore rolls the table back too). */
   points: RestorePoint[];
   /** The bookmark for the moment before the restore: restoring it undoes the restore. */
@@ -412,7 +410,6 @@ export async function scheduleRestore(
   const carry: RestoreCarry = {
     log,
     to: point.createdAt,
-    logins: point.kind === "undo" || point.kind === "before_restore",
     points,
     undo: {
       bookmark,
@@ -455,9 +452,9 @@ export function finishRestore(
   sqlite: SqliteDatabase,
   kept: { id: string; body: string },
   recordEvent: (type: string, source: string, payload: Record<string, unknown>) => void,
-): Pick<RestoreCarry, "logins"> {
+): void {
   const carry = JSON.parse(kept.body) as RestoreCarry;
-  if (wasApplied(sqlite, kept.id)) return carry;
+  if (wasApplied(sqlite, kept.id)) return;
   ensureRestorePointsTable(sqlite);
   sqlite.transaction(() => {
     try {
@@ -479,5 +476,4 @@ export function finishRestore(
   } catch (err) {
     console.error(`[${APP_NAME}] Couldn't log the restore in the activity log`, err);
   }
-  return carry;
 }

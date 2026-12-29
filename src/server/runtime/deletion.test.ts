@@ -17,6 +17,7 @@ import { configureEmailBinding } from "../services/email-service";
 import type { EmailBinding } from "../services/email-service";
 import { writeSettingsSection } from "../settings-store";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
+import { createTeamMemberRecord } from "../services/auth-service";
 
 vi.mock("cloudflare:sockets", () => ({ connect: () => null }));
 const { FreshbosDatabaseDO } = await import("./database-do");
@@ -228,8 +229,7 @@ async function business(setUpAt = "2027-01-05T15:00:00Z", owner = TEST_OWNER) {
     return object;
   };
   let object = await start();
-  const signIn = async () => {
-    const { password } = TEST_OWNER;
+  const signIn = async (password = TEST_OWNER.password) => {
     const { email } = t.db.select().from(schema.users).get()!;
     return t.request("POST", "/api/auth/login", { email: email!, password });
   };
@@ -1307,6 +1307,68 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
       expect((await b.signIn()).status, `restore ${restores}`).toBe(200);
     }
     expect(b.rows("clients")).toHaveLength(1);
+  });
+
+  it("signs in again at a moment before the wrong file", async () => {
+    const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
+    const b = await business();
+    const goBack = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    await b.restoreCopy(wrong);
+    await goBack();
+    expect((await b.signIn()).status).toBe(200);
+    expect(b.rows("clients")).toHaveLength(1);
+    // Nobody from the wrong file stays behind.
+    expect(b.t.directory.service.findUserByEmail(ELSE.email)).toBeNull();
+  });
+
+  it("lets the owner of two businesses back in after undoing the wrong file", async () => {
+    const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
+    const b = await business();
+    const { service, sqlite } = b.t.directory;
+    const other = service.createBusiness("Example Studio");
+    const { userId } = service.findUserByEmail(TEST_OWNER.email)!;
+    sqlite
+      .prepare(
+        "INSERT INTO business_memberships (user_id, business_id, status, created_at) VALUES (?, ?, 'active', ?)",
+      )
+      .run(userId, other.businessId, new Date().toISOString());
+    await b.restoreCopy(wrong);
+    await b.goBack({ id: (await b.backups()).undoPointId });
+    expect((await b.signIn()).status).toBe(200);
+    expect((await b.backups()).undoPointId).toEqual(expect.any(Number));
+  });
+
+  it("keeps a password that changed since, when the books go back to someone who left", async () => {
+    const b = await business();
+    const { service } = b.t.directory;
+    const { businessId } = await b.t.services.identity.registration();
+    const pat = createTeamMemberRecord(
+      b.t.db,
+      { firstName: "Pat", email: "pat@example.com", role: "admin" },
+      { status: "Active" },
+    ).userSourceId;
+    const profile = { name: "Pat", email: "pat@example.com", roleLabel: null };
+    service.setPassword(businessId, pat, profile, "Pats-password-1", { revokeSessions: false });
+    const goBack = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    await goBack();
+
+    service.removeMember(businessId, pat, { deleted: true });
+    const jane = service.findUserByEmail(TEST_OWNER.email)!.userId;
+    const janes = { name: "Jane", email: TEST_OWNER.email, roleLabel: null };
+    service.setPassword(businessId, jane, janes, "A-changed-password-2", { revokeSessions: false });
+    const cookie = async () => (await b.signIn("A-changed-password-2")).status;
+    expect(await cookie()).toBe(200);
+    const undone = (await b.call("GET", "backups.status")) as Row;
+    const res = (await b.call("POST", "backups.restorePoint", {
+      id: undone.data.undoPointId,
+      password: "A-changed-password-2",
+    })) as Row;
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    await b.restart();
+    expect(await cookie()).toBe(200);
+    expect((await b.signIn()).status).toBe(401);
   });
 
   it("bills nothing again when it goes back past a file of another business", async () => {

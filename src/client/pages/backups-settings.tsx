@@ -583,7 +583,6 @@ function ConfirmDialog({
             This business's books go back to {pending.kind === "moment" ? "about " : ""}
             <strong>{formatWhen(backTo!)}</strong>. You can undo it afterwards. {APP_NAME} restarts;
             you may need to sign in again.
-            {undo ? "" : " Sign-ins and passwords aren't changed."}
             {pending.kind === "moment"
               ? ` If ${APP_NAME} was updated since then, the update runs again on the restored data.`
               : undo
