@@ -6,7 +6,9 @@ import {
   splitBilledWork,
   templateBody,
   templateSettingsFrom,
+  templateIssuedSortValue,
   templateSettingsProblem,
+  templateStatusLabel,
 } from "./recurring-template";
 import { frequencyLabel, scheduleFromCode, scheduleProblem } from "../recurring-schedule";
 
@@ -250,5 +252,53 @@ describe("recurring template unbilled line and email (#244)", () => {
       ["", "m"],
     ])
       expect(frequencyCode(stored)).toBe(code);
+  });
+});
+
+describe("a recurring template's status and dates (#1549)", () => {
+  it("shows the stored status in the editor, whatever its case, so a change to Active is saved", () => {
+    const of = (status: string | null) => templateSettingsFrom({ status }, "2027-01-01").status;
+    // Imported from FreshBooks: "paused", or "disabled" when it was stopped there.
+    expect(of("paused")).toBe("Paused");
+    expect(of("disabled")).toBe("Paused");
+    expect(of("active")).toBe("Active");
+    expect(of("completed")).toBe("Completed");
+    expect(of(null)).toBe("Active");
+    // Choosing Active in the editor saves Active.
+    const settings = templateSettingsFrom({ status: "paused" }, "2027-01-01");
+    const body = templateBody(
+      {},
+      { ...settings, status: "Active" },
+      {
+        createDate: "2026-12-01",
+        isNew: false,
+      },
+    );
+    expect(body.status).toBe("Active");
+    // Left alone, it stays paused.
+    expect(templateBody({}, settings, { createDate: "2026-12-01", isNew: false }).status).toBe(
+      "Paused",
+    );
+  });
+
+  it("labels the statuses the list filters by", () => {
+    expect(
+      ["paused", "Paused", "disabled", "ACTIVE", "completed", ""].map(templateStatusLabel),
+    ).toEqual(["Paused", "Paused", "Paused", "Active", "Completed", "Active"]);
+  });
+
+  it("sorts by the last issue date, then the next one, with templates not issued yet first", () => {
+    const rows = [
+      { id: "b", last: "2026-11-01", next: "2026-12-01" },
+      { id: "none", last: null, next: "2027-01-05" },
+      { id: "c", last: "2026-12-15", next: "2027-01-15" },
+      { id: "a", last: "2026-11-01", next: null },
+    ];
+    const sorted = [...rows].sort((x, y) =>
+      templateIssuedSortValue(x.last, x.next).localeCompare(
+        templateIssuedSortValue(y.last, y.next),
+      ),
+    );
+    expect(sorted.map((r) => r.id)).toEqual(["none", "a", "b", "c"]);
   });
 });

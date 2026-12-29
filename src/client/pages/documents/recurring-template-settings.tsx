@@ -331,7 +331,7 @@ export function RecurringTemplateSettings({
               >
                 <option value="Active">Active</option>
                 <option value="Paused">Paused</option>
-                {/^(active|paused)$/i.test(value.status) ? null : (
+                {value.status === "Active" || value.status === "Paused" ? null : (
                   <option value={value.status}>{value.status}</option>
                 )}
               </select>

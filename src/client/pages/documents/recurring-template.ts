@@ -52,6 +52,31 @@ export function frequencyCode(value: string | null | undefined): string {
   return `${n === 1 ? "" : n}${m[2]}`;
 }
 
+/**
+ * A template's status as the editor and list show it: "Active", "Paused" or "Completed". Stored in
+ * either case: templates imported from FreshBooks arrive "paused" (or "disabled", a template stopped
+ * in FreshBooks), and the scheduler marks a finished one "completed" (#1549).
+ */
+export function templateStatusLabel(status: string | null | undefined): string {
+  const s = String(status || "Active").trim();
+  if (/^disabled$/i.test(s)) return "Paused";
+  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
+
+/** The statuses a template can have: the list's Status filter (FreshBooks' recurring template filter). */
+export const TEMPLATE_STATUSES = ["Active", "Paused", "Completed"] as const;
+
+/**
+ * The value the list sorts its Last Issued / Next Issue Date column by: the date it last issued an
+ * invoice, then its next issue date (a template not issued yet sorts as the oldest) (#1549).
+ */
+export function templateIssuedSortValue(
+  lastIssueDate: string | null | undefined,
+  nextDate: string | null | undefined,
+): string {
+  return `${lastIssueDate ?? ""}|${nextDate ?? ""}`;
+}
+
 export type TemplateSettingsValues = {
   schedule: ScheduleValues;
   /** Email each invoice to the client (else it's saved as a draft). */
@@ -115,7 +140,8 @@ export function templateSettingsFrom(
     savedPaymentMethodId: tpl?.savedPaymentMethodId ?? "",
     dueOffsetDays:
       Number.isFinite(due) && due >= 0 ? String(Math.round(due)) : String(defaultDueDays),
-    status: tpl?.status || "Active",
+    // In the select's words, so a template imported "paused" shows Paused, not Active (#1549).
+    status: templateStatusLabel(tpl?.status),
     unbilled: {
       time: Boolean(unbilled.time),
       expenses: Boolean(unbilled.expenses),

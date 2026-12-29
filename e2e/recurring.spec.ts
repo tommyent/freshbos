@@ -302,3 +302,58 @@ test("Make Recurring takes back what it turned on, and leaves the schedule out",
   expect(Number(template.amount)).toBe(50);
   expect((await saved).request().postDataJSON().unbilled).toBeNull();
 });
+
+test("an imported paused template: the editor shows Paused, saving Active resumes it, and the list filters and sorts by template status and dates (#1549)", async ({
+  page,
+}) => {
+  const client = await createClient(page);
+  const template = (name: string, nextDate: string) =>
+    create(page, "recurringProfiles", {
+      clientSourceId: client.sourceId,
+      frequency: "m",
+      nextDate,
+      lines: [{ name, qty: 1, unitCost: 100 }],
+    });
+  const early = await template("Early retainer", "2099-01-01");
+  await template("Late retainer", "2099-06-01");
+  // As the FreshBooks import stores it.
+  await api(page, "PUT", `/api/resources/recurringProfiles/${early.sourceId}`, {
+    status: "paused",
+  });
+  const statusOf = async () =>
+    (await api(page, "GET", `/api/resources/recurringProfiles/${early.sourceId}`)).data.status;
+
+  await page.goto("/recurring-templates");
+  await page.getByPlaceholder("Search templates").fill(client.organization);
+  const rows = page.getByRole("table").locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+
+  // Sorted by Last Issued / Next Issue Date: neither has issued, so by the next date.
+  const sortByDates = page.getByRole("button", { name: "Last Issued" });
+  await sortByDates.click();
+  await expect(rows.first()).toContainText("Late retainer");
+  await sortByDates.click();
+  await expect(rows.first()).toContainText("Early retainer");
+
+  // The status filter offers the template's statuses, not an invoice's.
+  await page.getByTitle("Advanced Search").click();
+  const statusFilter = page.locator(".adv-panel select").first();
+  await expect(statusFilter.locator("option")).toHaveText([
+    "All Statuses",
+    "Active",
+    "Paused",
+    "Completed",
+  ]);
+  await statusFilter.selectOption("Paused");
+  await page.locator(".adv-panel").getByRole("button", { name: "Apply" }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Early retainer");
+
+  await rows.first().click();
+  await expect(page).toHaveURL(new RegExp(`/recurring-templates/${early.sourceId}/edit`));
+  const status = page.getByRole("combobox", { name: "Status", exact: true });
+  await expect(status).toHaveValue("Paused");
+  await status.selectOption("Active");
+  await page.getByRole("button", { name: "Save Recurring Template" }).click();
+  await expect.poll(statusOf).toBe("Active");
+});

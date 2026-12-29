@@ -174,6 +174,39 @@ describe("resuming or restoring a recurring template (#325)", () => {
     expect(invoiceCount()).toBe(0);
   });
 
+  it('activates an imported template (stored "paused") from the editor\'s save, as Resume does (#1549)', async () => {
+    const { t, today, missed, template, get, invoiceCount } = await owner();
+    const tpl = await template({ status: "Paused" });
+    // The FreshBooks import stores the status lowercase.
+    t.sqlite
+      .prepare("UPDATE recurring_profiles SET status = 'paused' WHERE source_id = ?")
+      .run(tpl.sourceId);
+    // The editor sends the whole template, its unchanged (past) next date included.
+    const res = await t.request("PUT", `/api/resources/recurringProfiles/${tpl.sourceId}`, {
+      clientSourceId: tpl.clientSourceId,
+      frequency: "m",
+      lines: [{ name: "Hosting", qty: 1, unitCost: 50 }],
+      sendEmail: false,
+      nextDate: missed,
+      totalOccurrences: 0,
+      status: "Active",
+    });
+    expect(res.status).toBe(200);
+    const saved = await get(tpl.sourceId);
+    expect(saved.status).toBe("Active");
+    // The missed dates aren't billed: it picks up at its next date on or after today.
+    expect(saved.nextDate >= today).toBe(true);
+    expect(invoiceCount()).toBe(0);
+    // And Paused from the editor pauses it again.
+    const paused = await t.request("PUT", `/api/resources/recurringProfiles/${tpl.sourceId}`, {
+      status: "Paused",
+    });
+    expect(paused.status).toBe(200);
+    expect(dueProfiles(t.db, addMonths(today, 2)).map((p) => p.sourceId)).not.toContain(
+      tpl.sourceId,
+    );
+  });
+
   it("leaves an active template's past date alone when it's saved", async () => {
     const { t, missed, template, get } = await owner();
     const tpl = await template({ status: "Active" });

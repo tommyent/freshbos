@@ -162,7 +162,13 @@ import {
   documentStyle,
 } from "./documents/line-taxes";
 import { storedDocumentTotals } from "../../shared/stored-totals";
-import { RECURRING_FREQUENCIES, frequencyCode } from "./documents/recurring-template";
+import {
+  RECURRING_FREQUENCIES,
+  TEMPLATE_STATUSES,
+  frequencyCode,
+  templateIssuedSortValue,
+  templateStatusLabel,
+} from "./documents/recurring-template";
 import { useDeleteTemplates, useTemplateBulkActions } from "./documents/recurring-template-actions";
 import { frequencyLabel } from "./recurring-schedule";
 import { NotFoundState, errorMessage, useRunAction } from "./documents/states";
@@ -2734,13 +2740,6 @@ interface RecurringProfileRow {
   lastIssueDate?: string | null;
 }
 
-/** A template's status as a word: "Active", "Paused", "Completed" (stored in either case). */
-function templateStatusLabel(status: string | null | undefined): string {
-  const s = String(status || "Active").trim();
-  if (/^disabled$/i.test(s)) return "Paused";
-  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
-}
-
 /** The template's first line's item name (FreshBooks' Description column), else its description. */
 function templateDescription(r: RecurringProfileRow): string {
   const lines = Array.isArray(r.linesJson) ? (r.linesJson as Raw[]) : [];
@@ -2834,6 +2833,11 @@ export function RecurringTemplatesPage() {
         business.currency,
       ),
     [billing, business.currency, deletedClients],
+  );
+
+  const templateCurrencies = useMemo(
+    () => [...new Set(rows.map((r) => (r.currencyCode ?? defaultCurrency()).toUpperCase()))].sort(),
+    [rows],
   );
 
   // A resumed or restored template picks up at its next date on or after today: the dates it
@@ -2956,6 +2960,9 @@ export function RecurringTemplatesPage() {
       key: "dates",
       header: "Last Issued / Next Issue Date",
       width: "20%",
+      sortable: true,
+      sortValue: (r: RecurringProfileRow) =>
+        templateIssuedSortValue(r.lastIssueDate, templateNextDate(r)),
       render: (r: RecurringProfileRow) => {
         const next =
           /^completed$/i.test(r.status ?? "") || clientDeleted(r) ? null : templateNextDate(r);
@@ -3130,6 +3137,26 @@ export function RecurringTemplatesPage() {
               .includes(q.toLowerCase()),
           );
         }}
+        // A template's own statuses, not an invoice's (#1549); the label reads "paused" and
+        // "disabled" (imported from FreshBooks) as Paused, and a deleted client's as Stopped.
+        filterFields={[
+          {
+            key: "status",
+            label: "Status",
+            type: "select",
+            options: [...TEMPLATE_STATUSES, ...(deletedClients.size ? ["Stopped"] : [])],
+            match: (r: RecurringProfileRow, v: string) =>
+              (clientDeleted(r) ? "Stopped" : templateStatusLabel(r.status)) === v,
+          },
+          {
+            key: "currency",
+            label: "Currency",
+            type: "select",
+            options: templateCurrencies,
+            match: (r: RecurringProfileRow, v: string) =>
+              (r.currencyCode ?? defaultCurrency()).toUpperCase() === v,
+          },
+        ]}
         emptyMessage={
           view === "active"
             ? "No recurring templates yet. Click + to create one."
