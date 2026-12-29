@@ -826,6 +826,7 @@ const PAYMENT_STATE = [
   "card_charge",
   "card_typed",
   "collection_pause",
+  "paid_before_restore",
   "paypal_order_id",
   "paypal_orders",
   "stripe_checkout",

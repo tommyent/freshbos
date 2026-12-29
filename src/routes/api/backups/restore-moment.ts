@@ -7,14 +7,13 @@ import {
   jsonResponse,
   opResponse,
   readJson,
-  restartWithRestore,
+  restartForRestore,
 } from "../../../server/rpc";
 
 /**
  * POST /api/backups/restore-moment `{ at, password, code? }`: restores this business's database to
  * any moment in the last 30 days (Cloudflare point-in-time recovery). The op checks the owner and
- * sets the bookmark; then the database object restarts, which applies it, and the restarted
- * object gets the restore points list back (with an undo point) and logs the restore.
+ * sets the bookmark; then the database object restarts, which applies it.
  */
 export const Route = createFileRoute("/api/backups/restore-moment")({
   server: {
@@ -26,7 +25,7 @@ export const Route = createFileRoute("/api/backups/restore-moment")({
           await readJson(request, RestoreMomentInput),
         );
         if (!result.ok) return opResponse(result);
-        await restartWithRestore(businessOfResult(result), result.data.carry);
+        await restartForRestore(businessOfResult(result));
         return jsonResponse({ ok: true, moment: result.data.moment });
       },
     }),

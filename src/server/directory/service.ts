@@ -295,7 +295,13 @@ export class DirectoryService {
   registerBusiness(
     doName: string,
     name: string,
-  ): { businessId: string; identityImportedAt: string | null; membersChecked: boolean } {
+  ): {
+    businessId: string;
+    identityImportedAt: string | null;
+    membersChecked: boolean;
+    /** Its books were put back and don't have what keepRestore keeps for them yet. */
+    restoreId: string | null;
+  } {
     const existing = this.sqlite
       .prepare("SELECT id, name, identity_imported_at FROM businesses WHERE do_name = ?")
       .get(doName) as { id: string; name: string; identity_imported_at: string | null } | undefined;
@@ -306,13 +312,40 @@ export class DirectoryService {
         businessId: existing.id,
         identityImportedAt: existing.identity_imported_at,
         membersChecked: getMeta(this.sqlite, membersCheckedKey(existing.id)) !== null,
+        restoreId: this.keptRestore(doName)?.id ?? null,
       };
     }
     const id = newBusinessId();
     this.sqlite
       .prepare("INSERT INTO businesses (id, do_name, name, created_at) VALUES (?, ?, ?, ?)")
       .run(id, doName, name, nowIso());
-    return { businessId: id, identityImportedAt: null, membersChecked: false };
+    return { businessId: id, identityImportedAt: null, membersChecked: false, restoreId: null };
+  }
+
+  /** Keeps what the Durable Object `doName` hands on to its own earlier books, which a restore can't touch here. */
+  keepRestore(doName: string, id: string, body: string): void {
+    this.sqlite.transaction(() => {
+      this.sqlite.prepare("DELETE FROM kept_restores WHERE do_name = ?").run(doName);
+      for (let part = 0; part === 0 || part * KEPT_PART < body.length; part++)
+        this.sqlite
+          .prepare(
+            "INSERT INTO kept_restores (do_name, part, restore_id, body) VALUES (?, ?, ?, ?)",
+          )
+          .run(doName, part, id, body.slice(part * KEPT_PART, (part + 1) * KEPT_PART));
+    })();
+  }
+
+  keptRestore(doName: string): { id: string; body: string } | null {
+    const parts = this.sqlite
+      .prepare("SELECT restore_id, body FROM kept_restores WHERE do_name = ? ORDER BY part")
+      .all(doName) as Array<{ restore_id: string; body: string }>;
+    return parts[0] ? { id: parts[0].restore_id, body: parts.map((p) => p.body).join("") } : null;
+  }
+
+  forgetRestore(doName: string, id: string): void {
+    this.sqlite
+      .prepare("DELETE FROM kept_restores WHERE do_name = ? AND restore_id = ?")
+      .run(doName, id);
   }
 
   /** A business's Durable Object name (a deleted one's too: it refuses for itself), or null. */
@@ -3336,11 +3369,17 @@ export class DirectoryService {
 }
 
 /** The methods a business may call (Workers RPC: `FreshbosDirectoryDO.invoke`). */
+/** Characters in one row of kept_restores: under 2 MB whatever they are. */
+const KEPT_PART = 500_000;
+
 export const DIRECTORY_METHODS = [
   "registerBusiness",
   "resolveBusiness",
   "deletionOf",
   "businessOpened",
+  "keepRestore",
+  "keptRestore",
+  "forgetRestore",
   "whyNotDelete",
   "deleteBusiness",
   "restoreBusiness",

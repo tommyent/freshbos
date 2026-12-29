@@ -157,6 +157,10 @@ export function setMeta(sqlite: SqlLike, key: string, value: string): void {
     .run(key, value);
 }
 
+export function deleteMeta(sqlite: SqlLike, key: string): void {
+  sqlite.prepare("DELETE FROM app_meta WHERE key = ?").run(key);
+}
+
 const SECRET_USER_KEYS = [
   "passwordHash",
   "passwordSalt",

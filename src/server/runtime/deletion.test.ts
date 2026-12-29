@@ -1,13 +1,17 @@
 /**
  * A deleted business's own Durable Object (./deletion.ts): its alarm does nothing, a delete or a
  * restore that breaks off halfway puts itself right, a charge under way is never half recorded, and
- * nothing is billed for the time it was deleted. A fake Stripe; fictional data only.
+ * nothing is billed for the time it was deleted. And one whose books went back to an earlier copy
+ * (../backups/sending-log.ts): nothing goes out twice. A fake Stripe; fictional data only.
  */
 import DatabaseFile from "better-sqlite3";
+import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { buildBackupSql, parseBackupSql, restoreBackup } from "../../scripts/lib/backup-file";
 import { createWorkerSqliteDatabase } from "../../db/client";
 import * as schema from "../../db/schema";
 import { fakeDurableObjectStorage } from "../../db/test-durable-object-storage";
+import { paidBeforeRestore } from "../payments/saved-cards";
 import { createTypedResource, deleteTypedResource } from "../repositories/resources";
 import { configureEmailBinding } from "../services/email-service";
 import type { EmailBinding } from "../services/email-service";
@@ -27,10 +31,12 @@ afterEach(() => {
 });
 
 type Row = Record<string, any>;
+const ADMIN_TOKEN = "a-very-long-admin-seed-token";
+const ELSE = { ...TEST_OWNER, email: "kim@initech.example" };
 
 /** A signed-in owner's business, its Durable Object, and a directory the test can break. */
-async function business() {
-  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-05T15:00:00Z") });
+async function business(setUpAt = "2027-01-05T15:00:00Z", owner = TEST_OWNER) {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(setUpAt) });
   const charges: Row[] = [];
   /** `slow`: Stripe takes the charge, but its answer waits. `looking`: so does reading a charge. */
   const stripe = {
@@ -67,8 +73,13 @@ async function business() {
     return Response.json({ object: "list", has_more: false, data: [] });
   });
 
-  const file = new DatabaseFile(":memory:");
-  const base = fakeDurableObjectStorage(file);
+  let file = new DatabaseFile(":memory:");
+  let live = fakeDurableObjectStorage(file);
+  /** The object's storage, whose whole database a restore point swaps for an earlier one. */
+  const base: typeof live = {
+    sql: { exec: ((...args: [string]) => live.sql.exec(...args)) as typeof live.sql.exec },
+    transactionSync: (closure) => live.transactionSync!(closure),
+  };
   /** Every statement the business runs, with what it's asked for. */
   const statements: string[] = [];
   const exec = base.sql.exec.bind(base.sql);
@@ -80,13 +91,19 @@ async function business() {
   let alarmBroken = false;
   const t = createTestApp(
     { stripeSecretKey: "sk_test_x", stripePublishableKey: "pk_test_x", stripeWebhookSecret: "w" },
-    { database: createWorkerSqliteDatabase(base) },
+    { database: createWorkerSqliteDatabase(base), adminToken: ADMIN_TOKEN },
   );
+  const exported = async (method: string, body?: unknown) =>
+    (
+      await t.request(method, "/api/admin/export", body, {
+        Authorization: `Bearer ${ADMIN_TOKEN}`,
+      })
+    ).json;
   closers.push(() => {
     t.close();
     file.close();
   });
-  await t.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER });
+  await t.request("POST", "/api/setup", { business: TEST_BUSINESS, owner });
   writeSettingsSection(t.db, "payments", { stripe: true });
   writeSettingsSection(t.db, "emails", { provider: "cloudflare", smtpFrom: "billing@example.com" });
   const mail: string[] = [];
@@ -115,15 +132,37 @@ async function business() {
     })
     .run();
 
-  const directory = { deleted: false, restoredAt: null as string | null, down: false, asked: 0 };
+  const directory = {
+    deleted: false,
+    restoredAt: null as string | null,
+    down: false,
+    /** Goes down once it has answered this. */
+    downAfter: null as string | null,
+    asked: 0,
+  };
   const ask = () => {
     directory.asked++;
     if (directory.down) throw new Error("The directory can't be reached");
   };
   class TestDatabaseDO extends FreshbosDatabaseDO {
     protected override directory() {
+      const { client } = t.directory;
+      /** What the restores ask, answered by the real directory unless it's down. */
+      const reached = Object.fromEntries(
+        ["registerBusiness", "keepRestore", "keptRestore", "forgetRestore"].map((method) => [
+          method,
+          async (...args: unknown[]) => {
+            if (directory.down) throw new Error("The directory can't be reached");
+            const answer = await (client as Row)[method](...args);
+            if (directory.downAfter === method)
+              Object.assign(directory, { down: true, downAfter: null });
+            return answer;
+          },
+        ]),
+      );
       return {
-        ...t.directory.client,
+        ...client,
+        ...reached,
         deletionOf: async () => {
           ask();
           return { deleted: directory.deleted, restoredAt: directory.restoredAt };
@@ -136,8 +175,22 @@ async function business() {
     }
   }
   const kv = new Map<string, unknown>();
+  /** Cloudflare's point-in-time recovery: everything the object stores, as it was at each bookmark. */
+  const bookmarks: Array<{ at: number; file: Buffer; kv: Array<[string, unknown]> }> = [];
+  const bookmark = () =>
+    `bookmark-${bookmarks.push({ at: Date.now(), file: file.serialize(), kv: [...kv] }) - 1}`;
+  const recovery = { goingTo: null as string | null, broken: false };
   const start = async () => {
     const work: Array<Promise<unknown>> = [];
+    if (recovery.goingTo) {
+      const past = bookmarks[Number(recovery.goingTo.split("-")[1])]!;
+      recovery.goingTo = null;
+      file.close();
+      file = new DatabaseFile(past.file);
+      live = fakeDurableObjectStorage(file);
+      kv.clear();
+      for (const [key, value] of past.kv) kv.set(key, value);
+    }
     const object = new TestDatabaseDO(
       {
         storage: Object.assign(Object.create(base), {
@@ -148,6 +201,14 @@ async function business() {
           setAlarm: async (at: number) => {
             if (alarmBroken) throw new Error("Storage failed");
             alarm = at;
+          },
+          getCurrentBookmark: async () => bookmark(),
+          getBookmarkForTime: async (at: number) =>
+            `bookmark-${bookmarks.filter((b) => b.at <= at).length - 1}`,
+          onNextSessionRestoreBookmark: async (to: string) => {
+            if (recovery.broken) throw new Error("Cloudflare is having a moment");
+            recovery.goingTo = to;
+            return bookmark();
           },
         }),
         id: { toString: () => "primary", name: "primary" },
@@ -167,6 +228,11 @@ async function business() {
     return object;
   };
   let object = await start();
+  const signIn = async () => {
+    const { password } = TEST_OWNER;
+    const { email } = t.db.select().from(schema.users).get()!;
+    return t.request("POST", "/api/auth/login", { email: email!, password });
+  };
   const rows = (table: "invoices" | "payments" | "expenses") =>
     t.db.select().from(schema[table]).all() as Row[];
 
@@ -206,6 +272,77 @@ async function business() {
       await object.reopen();
     },
     fire: () => object.alarm(),
+    recovery,
+    signIn,
+    /** The books as a backup file. */
+    copy: () =>
+      buildBackupSql(
+        {
+          list: () => exported("GET"),
+          page: (table, afterRowid) => exported("POST", { table, afterRowid, limit: 50 }),
+        },
+        { source: "https://books.example.com" },
+      ),
+    /** Settings → Backups: restores that file. Everyone is signed out by it. */
+    async restoreCopy(copy: { sql: string }) {
+      await signIn();
+      const grant = (await this.call("POST", "backups.authorize", {
+        purpose: "restore",
+        password: TEST_OWNER.password,
+      })) as Row;
+      await restoreBackup(parseBackupSql(copy.sql), async (step) => {
+        const res = (await this.call("POST", "backups.restore", {
+          grant: grant.data.grant,
+          restore: step,
+        })) as Row;
+        if (!res.ok) throw new Error(res.error);
+        return res.data;
+      });
+      await signIn();
+    },
+    /** Settings → Backups: back to a moment, or to a restore point. The object restarts, as the route has it. */
+    async goBack(to: { at: string } | { id: number }) {
+      await signIn();
+      const res = (await this.call(
+        "POST",
+        "at" in to ? "backups.restoreMoment" : "backups.restorePoint",
+        {
+          ...to,
+          password: TEST_OWNER.password,
+        },
+      )) as Row;
+      if (!res.ok) throw new Error(res.error);
+      object = await start();
+    },
+    /** Remembers the books as they are now, to go back to either way. */
+    async save(how: "a backup file" | "a moment") {
+      if (how === "a moment") {
+        bookmark();
+        const at = new Date().toISOString();
+        return () => this.goBack({ at });
+      }
+      const copy = await this.copy();
+      return () => this.restoreCopy(copy);
+    },
+    /** Whether automatic billing waits for the owner, without signing in. */
+    waits: () =>
+      file.prepare("SELECT value FROM app_meta WHERE key = 'billing_waits_since'").get() !==
+      undefined,
+    backups: async () => {
+      await signIn();
+      return (
+        (await object.call("backups.status", undefined, {
+          method: "GET",
+          url: "https://books.example.com/api/backups",
+          cookie: t.getCookie(),
+          authorization: null,
+          userAgent: null,
+          forwardedProto: null,
+          clientIp: "203.0.113.9",
+        })) as Row
+      ).data as Row;
+    },
+    toClient: () => mail.filter((to) => to === "ap@example.com").length,
     /** Time passes: the alarm fires whenever it's due. */
     async pass(days: number) {
       const end = Date.now() + days * DAY;
@@ -732,5 +869,508 @@ describe("what fell due while a business was deleted", { timeout: 60_000 }, () =
     const events = b.t.db.select().from(schema.appEvents).all();
     expect(events.filter((e) => e.type === "invoice.autobill_failed")).toEqual([]);
     expect(b.retry().status).toBe("skipped");
+  });
+});
+
+/** Both ways of going back to earlier books. */
+const WAYS = ["a backup file", "a moment"] as const;
+
+describe.each(WAYS)("books put back from %s", { timeout: 60_000 }, (how) => {
+  const dates = (b: Awaited<ReturnType<typeof business>>) =>
+    b.rows("invoices").map((i) => i.createDate);
+
+  it("bills no recurring invoice again, and goes on with the next one", async () => {
+    const b = await business();
+    b.template("2027-01-10");
+    const goBack = await b.save(how);
+    await b.on("2027-01-10");
+    expect(b.stripe.charges).toHaveLength(1);
+    const mailed = b.toClient();
+    expect(mailed).toBeGreaterThan(0);
+
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await goBack();
+    await b.pass(2);
+    await b.restart();
+    expect(dates(b)).toEqual([]);
+    expect(b.stripe.charges).toHaveLength(1);
+    expect(b.toClient()).toBe(mailed);
+
+    await b.on("2027-02-10");
+    // Neither the id nor the number of the one the client already has.
+    expect(b.rows("invoices")).toMatchObject([
+      { sourceId: "2", invoiceNumber: "0000002", createDate: "2027-02-10" },
+    ]);
+    expect(b.stripe.charges).toHaveLength(2);
+  });
+
+  it("bills nothing twice when that restore is undone", async () => {
+    const b = await business();
+    b.template("2027-01-10");
+    const goBack = await b.save(how);
+    await b.on("2027-01-10");
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    const undo = await b.save(how);
+    await goBack();
+    await b.on("2027-02-10");
+    expect(b.stripe.charges).toHaveLength(2);
+    await undo();
+    await b.pass(3);
+    expect(dates(b)).toEqual(["2027-01-10"]);
+    expect(b.stripe.charges).toHaveLength(2);
+    await b.on("2027-03-10");
+    expect(b.stripe.charges).toHaveLength(3);
+  });
+
+  it("sends a template that ends after two invoices no third one", async () => {
+    const b = await business();
+    const { sourceId } = b.template("2027-01-10");
+    b.t.db.update(schema.recurringProfiles).set({ totalOccurrences: 2 }).run();
+    const goBack = await b.save(how);
+    await b.on("2027-01-10");
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await goBack();
+    await b.on("2027-02-10");
+    await b.on("2027-03-10");
+    expect(b.stripe.charges).toHaveLength(2);
+    expect(
+      b.t.db
+        .select()
+        .from(schema.recurringProfiles)
+        .where(eq(schema.recurringProfiles.sourceId, sourceId))
+        .get(),
+    ).toMatchObject({ status: "completed", occurrences: 2 });
+  });
+
+  it("bills no retainer period again", async () => {
+    const b = await business();
+    createTypedResource(b.t.db, "retainers", {
+      clientSourceId: b.client.sourceId,
+      title: "Monthly support",
+      startDate: "2027-01-10",
+      totalOccurrences: 2,
+      frequency: "Monthly",
+      amount: 1500,
+      sendEmail: true,
+    });
+    const goBack = await b.save(how);
+    await b.on("2027-01-10");
+    const mailed = b.toClient();
+    expect(mailed).toBe(1);
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await goBack();
+    await b.pass(2);
+    expect(dates(b)).toEqual([]);
+    expect(b.toClient()).toBe(mailed);
+    await b.on("2027-02-10");
+    await b.on("2027-03-10");
+    expect(dates(b)).toEqual(["2027-02-10"]);
+  });
+
+  it("sends no reminder again", async () => {
+    const b = await business();
+    b.invoice({
+      lateReminders: [1, 20].map((delay) => ({ enabled: true, delay, when: "after" })),
+    });
+    const goBack = await b.save(how);
+    await b.on("2027-02-01");
+    expect(b.toClient()).toBe(1);
+    await goBack();
+    await b.pass(2);
+    expect(b.toClient()).toBe(1);
+    await b.on("2027-02-20");
+    expect(b.toClient()).toBe(2);
+  });
+
+  it("neither charges, reminds nor lets a client pay an invoice again that was paid since", async () => {
+    const b = await business();
+    const sourceId = b.declined(Date.parse("2027-01-20T15:00:00Z"));
+    b.t.db
+      .update(schema.invoices)
+      .set({ lateRemindersJson: [{ enabled: true, delay: 1, when: "after" }] })
+      .run();
+    const goBack = await b.save(how);
+    await b.signIn();
+    vi.setSystemTime(new Date("2027-01-12T15:00:00Z"));
+    // By check, typed in by hand.
+    const pay = () =>
+      createTypedResource(b.t.db, "payments", {
+        invoiceSourceId: sourceId,
+        amount: "100.00",
+        type: "Check",
+      }) as Row;
+    pay();
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await goBack();
+    expect(b.rows("payments")).toEqual([]);
+    await b.on("2027-01-20");
+    await b.on("2027-02-01");
+    expect(b.stripe.charges).toEqual([]);
+    expect(b.mail).toEqual([]);
+    await b.signIn();
+    const shown = (await b.call("GET", "resources.get", { resource: "invoices", sourceId })) as Row;
+    expect(shown.data?.data ?? shown, JSON.stringify(shown)).toMatchObject({
+      paidBeforeRestore: "100.00",
+    });
+
+    // Typed in again: an invoice like any other, also when that payment is taken off later.
+    const { sourceId: payment } = pay();
+    deleteTypedResource(b.t.db, "payments", payment);
+    expect(paidBeforeRestore(b.rows("invoices")[0] as never)).toBeNull();
+  });
+
+  it("never makes a charge again that the copy still has under way", async () => {
+    const b = await business();
+    b.template("2027-01-10");
+    // Stripe took the charge, and its answer is on its way.
+    let answer = () => {};
+    b.stripe.slow = new Promise<void>((resolve) => (answer = resolve));
+    vi.setSystemTime(new Date("2027-01-10T15:00:00Z"));
+    const alarm = b.fire();
+    while (!b.stripe.charges.length) await new Promise((resolve) => setImmediate(resolve));
+    const goBack = await b.save(how);
+    answer();
+    await alarm;
+    await b.pass(1);
+    const mailed = b.toClient();
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await goBack();
+    await b.pass(3);
+    expect(b.stripe.charges).toHaveLength(1);
+    expect(b.toClient()).toBe(mailed);
+  });
+
+  it("sends no email again that was still waiting to go out", async () => {
+    const b = await business();
+    const at = new Date().toISOString();
+    b.t.db
+      .insert(schema.notificationEmails)
+      .values({
+        dedupeKey: "payment_receipt:1",
+        kind: "payment_receipt",
+        recipient: "client",
+        toEmail: "ap@example.com",
+        subject: "Thanks",
+        body: "Thanks",
+        status: "pending",
+        nextAttemptAt: at,
+        createdAt: at,
+        updatedAt: at,
+      })
+      .run();
+    const goBack = await b.save(how);
+    await b.pass(1);
+    expect(b.toClient()).toBe(1);
+    await goBack();
+    await b.pass(1);
+    expect(b.toClient()).toBe(1);
+  });
+
+  it("keeps an agreement signed that was signed since, and reminds nobody of it", async () => {
+    const b = await business();
+    b.agreement();
+    b.t.db.update(schema.agreements).set({ contentHash: "h" }).run();
+    const goBack = await b.save(how);
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    const at = new Date().toISOString();
+    b.t.db.update(schema.agreementSigners).set({ status: "signed", signedAt: at }).run();
+    b.t.db
+      .update(schema.agreements)
+      .set({
+        status: "completed",
+        completedAt: at,
+        signedPdfKey: "signed.pdf",
+        signedPdfHash: "h",
+        onSignedResult: "done",
+      } as never)
+      .run();
+    b.t.db
+      .insert(schema.agreementEvents)
+      .values({ agreementSourceId: "agr-1", action: "signed", createdAt: at } as never)
+      .run();
+    await goBack();
+    await b.pass(5);
+    expect(b.mail).toEqual([]);
+    expect(b.t.db.select().from(schema.agreements).get()).toMatchObject({ status: "completed" });
+    expect(b.t.db.select().from(schema.agreementSigners).get()).toMatchObject({ signedAt: at });
+    expect(b.t.db.select().from(schema.agreementEvents).all()).toHaveLength(1);
+  });
+
+  it("waits for a charge under way before it starts", async () => {
+    const b = await business();
+    b.template("2027-01-10");
+    const goBack = await b.save(how);
+    let answer = () => {};
+    b.stripe.slow = new Promise<void>((resolve) => (answer = resolve));
+    vi.setSystemTime(new Date("2027-01-10T15:00:00Z"));
+    const alarm = b.fire();
+    while (!b.stripe.charges.length) await new Promise((resolve) => setImmediate(resolve));
+    const restoring = goBack();
+    setTimeout(answer, 50);
+    await Promise.all([alarm, restoring]);
+    await b.pass(3);
+    expect(b.stripe.charges).toHaveLength(1);
+    expect(dates(b)).toEqual([]);
+  });
+
+  it("lists what was entered since, for the owner to enter again", async () => {
+    const b = await business();
+    const { sourceId } = b.invoice();
+    const goBack = await b.save(how);
+    vi.setSystemTime(new Date("2027-01-12T15:00:00Z"));
+    await b.signIn();
+    const add = async (resource: string, payload: Row) => {
+      const res = (await b.call("POST", "resources.create", { resource, body: payload })) as Row;
+      expect(res, JSON.stringify(res)).toMatchObject({ ok: true });
+    };
+    await add("clients", { organization: "Initech", email: "ap@initech.example" });
+    await add("invoices", {
+      clientSourceId: b.client.sourceId,
+      createDate: "2027-01-12",
+      lines: [{ name: "Design", qty: 1, unitCost: 250 }],
+    });
+    await add("payments", { invoiceSourceId: sourceId, amount: "100.00", type: "Check" });
+    const before = (await b.call("GET", "backups.lost", {
+      since: "2027-01-05T15:00:00.000Z",
+    })) as Row;
+    expect(before.data.lost, JSON.stringify(before)).toHaveLength(4);
+    await goBack();
+    const { lastRestore } = await b.backups();
+    const { lost } = lastRestore as { lost: Row[] };
+    expect(lost.sort((a, b) => a.kind.localeCompare(b.kind))).toMatchObject([
+      { kind: "Client", name: "Initech", amount: null },
+      { kind: "Invoice", name: "0000002 · Globex", amount: "250.00", currency: "USD" },
+      { kind: "Item", name: "Design" },
+      { kind: "Payment", name: "0000001 · Globex", amount: "100.00" },
+    ]);
+    expect(await b.call("POST", "backups.listDone")).toMatchObject({ ok: true });
+    expect((await b.backups()).lastRestore).toBeNull();
+  });
+});
+
+describe("books put back to a moment", { timeout: 60_000 }, () => {
+  /** A client billed on January 10, and books from before that to go back to on January 13. */
+  async function billed() {
+    const b = await business();
+    b.template("2027-01-10");
+    const goBack = await b.save("a moment");
+    await b.on("2027-01-10");
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    return { b, goBack };
+  }
+
+  it("still knows its restore points, and how to undo it", async () => {
+    const { b, goBack } = await billed();
+    await goBack();
+    const { restorePoints, undoPointId } = await b.backups();
+    expect(restorePoints[0]).toMatchObject({ id: undoPointId, kind: "undo" });
+    await b.goBack({ id: undoPointId });
+    await b.pass(2);
+    expect(b.rows("invoices")).toHaveLength(1);
+    expect(b.stripe.charges).toHaveLength(1);
+  });
+
+  it("still knows what went out when it first went back too far, and then forward again", async () => {
+    const b = await business();
+    const tooFar = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    b.template("2027-01-10");
+    const paid = b.invoice({ lateReminders: [{ enabled: true, delay: 1, when: "after" }] });
+    const right = await b.save("a moment");
+    await b.on("2027-01-10");
+    createTypedResource(b.t.db, "payments", {
+      invoiceSourceId: paid.sourceId,
+      amount: "100.00",
+      type: "Check",
+    });
+    const mailed = b.toClient();
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+
+    await tooFar();
+    expect(b.rows("invoices")).toEqual([]);
+    await b.pass(1);
+    await right();
+    await b.pass(1);
+    expect(b.rows("invoices")).toHaveLength(1);
+    expect(paidBeforeRestore(b.rows("invoices")[0] as never)).toBe("100.00");
+    await b.on("2027-02-01");
+    expect(b.stripe.charges).toHaveLength(1);
+    expect(b.toClient()).toBe(mailed);
+    await b.on("2027-02-10");
+    expect(b.stripe.charges).toHaveLength(2);
+  });
+
+  it("asks for the money again once the owner says an invoice wasn't paid after all", async () => {
+    const b = await business();
+    const { sourceId } = b.invoice({
+      lateReminders: [{ enabled: true, delay: 1, when: "after" }],
+    });
+    const goBack = await b.save("a moment");
+    createTypedResource(b.t.db, "payments", {
+      invoiceSourceId: sourceId,
+      amount: "100.00",
+      type: "Check",
+    });
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await goBack();
+    await b.signIn();
+    expect(await b.call("POST", "backups.notPaid", { invoiceSourceId: "999" })).toMatchObject({
+      ok: true,
+    });
+    expect(paidBeforeRestore(b.rows("invoices")[0] as never)).toBe("100.00");
+    expect(await b.call("POST", "backups.notPaid", { invoiceSourceId: sourceId })).toMatchObject({
+      ok: true,
+    });
+    expect(paidBeforeRestore(b.rows("invoices")[0] as never)).toBeNull();
+    await b.on("2027-02-01");
+    expect(b.toClient()).toBe(1);
+  });
+
+  it("isn't started when the directory can't keep the log", async () => {
+    const { b, goBack } = await billed();
+    b.directory.down = true;
+    await expect(goBack()).rejects.toThrow("Nothing was changed");
+    b.directory.down = false;
+    await b.restart();
+    expect(b.rows("invoices")).toHaveLength(1);
+    await b.on("2027-02-10");
+    expect(b.stripe.charges).toHaveLength(2);
+  });
+
+  it("sends nothing by itself until the directory has handed over the log", async () => {
+    const { b, goBack } = await billed();
+    const mailed = b.toClient();
+    b.directory.downAfter = "keepRestore";
+    await goBack();
+    expect(b.directory.down).toBe(true);
+    await b.fire();
+    expect(b.rows("invoices")).toEqual([]);
+    b.directory.down = false;
+    await b.pass(1);
+    expect(b.rows("invoices")).toEqual([]);
+    expect(b.stripe.charges).toHaveLength(1);
+    expect(b.toClient()).toBe(mailed);
+    await b.on("2027-02-10");
+    expect(b.stripe.charges).toHaveLength(2);
+  });
+
+  it("writes no log into books that stayed as they were", async () => {
+    const b = await business();
+    const { sourceId } = b.invoice();
+    const goBack = await b.save("a moment");
+    const payment = createTypedResource(b.t.db, "payments", {
+      invoiceSourceId: sourceId,
+      amount: "100.00",
+      type: "Check",
+    }) as Row;
+    b.recovery.broken = true;
+    b.directory.downAfter = "keepRestore";
+    await expect(goBack()).rejects.toThrow("Nothing was changed");
+    b.directory.down = false;
+    // The payment was a mistake, and is taken off since.
+    deleteTypedResource(b.t.db, "payments", payment.sourceId);
+    await b.restart();
+    expect(paidBeforeRestore(b.rows("invoices")[0] as never)).toBeNull();
+  });
+
+  it("brings back these books when a file of another business was restored by mistake", async () => {
+    const other = await business("2027-01-04T15:00:00Z", ELSE);
+    other.template("2027-01-10");
+    other.t.db.update(schema.recurringProfiles).set({ autoBill: false }).run();
+    await other.on("2027-01-10");
+    const wrong = await other.copy();
+
+    const { b } = await billed();
+    const { nextDate } = b.t.db.select().from(schema.recurringProfiles).get()!;
+    const goBack = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-14T15:00:00Z"));
+    await b.restoreCopy(wrong);
+    await goBack();
+    expect(b.t.db.select().from(schema.recurringProfiles).get()).toMatchObject({ nextDate });
+    expect(b.waits()).toBe(false);
+    await b.on("2027-02-10");
+    expect(b.stripe.charges).toHaveLength(2);
+  });
+
+  it("bills nothing again when it goes back past a file of another business", async () => {
+    const other = await business("2027-01-04T15:00:00Z", ELSE);
+    other.template("2027-01-10");
+    const wrong = await other.copy();
+
+    // Back to before January 10, which only the books before the wrong file know about.
+    const { b, goBack } = await billed();
+    await b.restoreCopy(wrong);
+    vi.setSystemTime(new Date("2027-01-14T15:00:00Z"));
+    await goBack();
+    expect(b.waits()).toBe(false);
+    await b.pass(2);
+    expect(b.stripe.charges).toHaveLength(1);
+    await b.on("2027-02-10");
+    expect(b.stripe.charges).toHaveLength(2);
+  });
+});
+
+describe("a backup file from before books had a name", { timeout: 60_000 }, () => {
+  const nameless = ({ sql }: { sql: string }) => {
+    const lines = sql.split("\n").filter((line) => !line.includes("books_of"));
+    expect(lines.length).toBeLessThan(sql.split("\n").length);
+    return { sql: lines.join("\n") };
+  };
+
+  it("is known by its newest change", async () => {
+    const b = await business();
+    b.template("2027-01-10");
+    const copy = nameless(await b.copy());
+    await b.on("2027-01-10");
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await b.restoreCopy(copy);
+    expect(await b.backups()).toMatchObject({ billingWaits: false });
+    await b.pass(2);
+    expect(b.stripe.charges).toHaveLength(1);
+    await b.on("2027-02-10");
+    expect(b.stripe.charges).toHaveLength(2);
+  });
+
+  it("waits for the owner when these books never had that", async () => {
+    const old = await business("2027-01-04T15:00:00Z");
+    old.template("2027-01-10");
+    const copy = nameless(await old.copy());
+    const b = await business();
+    await b.restoreCopy(copy);
+    await b.on("2027-01-10");
+    expect(await b.backups()).toMatchObject({ billingWaits: true });
+    expect(b.stripe.charges).toEqual([]);
+  });
+});
+
+describe("a backup file of books from elsewhere", { timeout: 60_000 }, () => {
+  it("bills nobody by itself until the owner turns that on", async () => {
+    const old = await business("2027-01-04T15:00:00Z");
+    old.template("2027-01-10");
+    old.invoice({ lateReminders: [{ enabled: true, delay: 1, when: "after" }] });
+    old.declined(Date.parse("2027-01-15T15:00:00Z"));
+    const copy = await old.copy();
+
+    const b = await business();
+    vi.setSystemTime(new Date("2027-01-13T15:00:00Z"));
+    await b.restoreCopy(copy);
+    expect(await b.backups()).toMatchObject({ billingWaits: true });
+    await b.on("2027-01-20");
+    await b.on("2027-02-01");
+    await b.restart();
+    await b.fire();
+    expect(b.stripe.charges).toEqual([]);
+    expect(b.toClient()).toBe(0);
+    expect(b.rows("invoices")).toHaveLength(2);
+
+    await b.signIn();
+    expect(await b.call("POST", "backups.startBilling")).toMatchObject({ ok: true });
+    expect(await b.backups()).toMatchObject({ billingWaits: false });
+    // What came due in between isn't sent after all.
+    await b.pass(2);
+    expect(b.stripe.charges).toEqual([]);
+    expect(b.toClient()).toBe(0);
+    await b.on("2027-02-10");
+    expect(b.stripe.charges).toHaveLength(1);
   });
 });

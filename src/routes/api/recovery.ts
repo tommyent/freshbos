@@ -6,7 +6,7 @@ import {
   readJson,
   requestMeta,
   requestStub,
-  restartWithRestore,
+  restartForRestore,
 } from "../../server/rpc";
 import type { RecoveryInput, RecoveryResponse } from "../../server/backups/recovery";
 
@@ -46,7 +46,7 @@ export const Route = createFileRoute("/api/recovery")({
         const input = await readJson(request, RecoveryBody);
         const { res, doName } = await recoveryRequest(request, input);
         // The object that answered, not one worked out from the request again.
-        if (res.restart && doName) await restartWithRestore({ doName }, res.carry ?? null);
+        if (res.restart && doName) await restartForRestore({ doName });
         return jsonResponse(res.body, { status: res.status });
       },
     }),

@@ -147,7 +147,16 @@ export function nextDocumentNumber(
     .from(c.table)
     .where(and(...conditions))
     .get();
-  const max = Number(row?.max ?? 0);
+  // A number a client may have, on a document that a restore took away (src/server/backups).
+  const lost = splitDocumentNumber(
+    db.get<{ value: string }>(
+      sql`SELECT value FROM app_meta WHERE key = ${`lost_document_number:${kind}`}`,
+    )?.value ?? "",
+  );
+  const max = Math.max(
+    Number(row?.max ?? 0),
+    lost && (!last || (lost.prefix === prefix && lost.suffix === suffix)) ? Number(lost.digits) : 0,
+  );
   const highest = Number.isSafeInteger(max) && max > 0 ? BigInt(max) : 0n;
   const base = highest > BigInt(digits) ? highest : BigInt(digits);
   let candidate = `${prefix}${(base + 1n).toString().padStart(digits.length, "0")}${suffix}`;

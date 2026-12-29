@@ -135,6 +135,8 @@ export type Registration = {
   identityImportedAt: string;
   /** Rows copied and skipped by this start's copy (null when the copy was done before). */
   imported: { added: number; skipped: number } | null;
+  /** What the directory keeps for these books since a restore (keepRestore), or null. */
+  restoreId: string | null;
 };
 
 /**
@@ -155,6 +157,7 @@ export async function registerWithDirectory(deps: Deps): Promise<Registration> {
       businessId: reg.businessId,
       identityImportedAt: reg.identityImportedAt,
       imported: null,
+      restoreId: reg.restoreId,
     };
   }
   const imported = { added: 0, skipped: 0 };
@@ -174,7 +177,12 @@ export async function registerWithDirectory(deps: Deps): Promise<Registration> {
     console.log(
       `[${APP_NAME}] Copied sign-in data to the directory: ${imported.added} rows${imported.skipped ? `, ${imported.skipped} already there or skipped` : ""}.`,
     );
-  return { businessId: reg.businessId, identityImportedAt: done.identityImportedAt, imported };
+  return {
+    businessId: reg.businessId,
+    identityImportedAt: done.identityImportedAt,
+    imported,
+    restoreId: reg.restoreId,
+  };
 }
 
 /**

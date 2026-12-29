@@ -103,11 +103,12 @@ function notViewedDocuments(sqlite: SqliteDatabase, now: Date): NotViewedRow[] {
   ];
 }
 
-/** paymentInProgress (src/server/payments/saved-cards.ts) without reading every invoice's JSON. */
+/** paymentInProgress or paidBeforeRestore (src/server/payments/saved-cards.ts) without reading every invoice's JSON. */
 const PAYMENT_PENDING_SQL = `case when json_valid(raw_json) then coalesce(
   json_extract(raw_json, '$.autobill.status') = 'pending'
   or json_extract(raw_json, '$.card_charge.status') = 'pending'
   or json_extract(raw_json, '$.stripe_checkout.clearing') = 1
+  or CAST(json_extract(raw_json, '$.paid_before_restore') AS REAL) > CAST(coalesce(paid_amount, 0) AS REAL)
   or (json_extract(raw_json, '$.paypal_orders[#-1].capturing') = 1
       and json_extract(raw_json, '$.paypal_orders[#-1].settled') is not 1), 0)
   else 0 end`;

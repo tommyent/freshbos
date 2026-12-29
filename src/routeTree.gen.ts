@@ -123,9 +123,13 @@ import { Route as ApiAuthVerifyEmailRouteImport } from "./routes/api/auth/verify
 import { Route as ApiAuthVerifyTokenRouteImport } from "./routes/api/auth/verify-token"
 import { Route as ApiBackupsAuthorizeRouteImport } from "./routes/api/backups/authorize"
 import { Route as ApiBackupsDownloadRouteImport } from "./routes/api/backups/download"
+import { Route as ApiBackupsListDoneRouteImport } from "./routes/api/backups/list-done"
+import { Route as ApiBackupsLostRouteImport } from "./routes/api/backups/lost"
+import { Route as ApiBackupsNotPaidRouteImport } from "./routes/api/backups/not-paid"
 import { Route as ApiBackupsOffsiteRouteImport } from "./routes/api/backups/offsite"
 import { Route as ApiBackupsRestoreRouteImport } from "./routes/api/backups/restore"
 import { Route as ApiBackupsRestoreMomentRouteImport } from "./routes/api/backups/restore-moment"
+import { Route as ApiBackupsStartBillingRouteImport } from "./routes/api/backups/start-billing"
 import { Route as ApiBankingImportStatementRouteImport } from "./routes/api/banking/import-statement"
 import { Route as ApiBankingParsePreviewRouteImport } from "./routes/api/banking/parse-preview"
 import { Route as ApiBankingReconciliationsRouteImport } from "./routes/api/banking/reconciliations"
@@ -976,6 +980,21 @@ const ApiBackupsDownloadRoute = ApiBackupsDownloadRouteImport.update({
   path: "/download",
   getParentRoute: () => ApiBackupsRoute,
 } as any)
+const ApiBackupsListDoneRoute = ApiBackupsListDoneRouteImport.update({
+  id: "/list-done",
+  path: "/list-done",
+  getParentRoute: () => ApiBackupsRoute,
+} as any)
+const ApiBackupsLostRoute = ApiBackupsLostRouteImport.update({
+  id: "/lost",
+  path: "/lost",
+  getParentRoute: () => ApiBackupsRoute,
+} as any)
+const ApiBackupsNotPaidRoute = ApiBackupsNotPaidRouteImport.update({
+  id: "/not-paid",
+  path: "/not-paid",
+  getParentRoute: () => ApiBackupsRoute,
+} as any)
 const ApiBackupsOffsiteRoute = ApiBackupsOffsiteRouteImport.update({
   id: "/offsite",
   path: "/offsite",
@@ -989,6 +1008,11 @@ const ApiBackupsRestoreRoute = ApiBackupsRestoreRouteImport.update({
 const ApiBackupsRestoreMomentRoute = ApiBackupsRestoreMomentRouteImport.update({
   id: "/restore-moment",
   path: "/restore-moment",
+  getParentRoute: () => ApiBackupsRoute,
+} as any)
+const ApiBackupsStartBillingRoute = ApiBackupsStartBillingRouteImport.update({
+  id: "/start-billing",
+  path: "/start-billing",
   getParentRoute: () => ApiBackupsRoute,
 } as any)
 const ApiBankingImportStatementRoute =
@@ -2646,9 +2670,13 @@ export interface FileRoutesByFullPath {
   "/api/auth/verify-token": typeof ApiAuthVerifyTokenRoute
   "/api/backups/authorize": typeof ApiBackupsAuthorizeRoute
   "/api/backups/download": typeof ApiBackupsDownloadRoute
+  "/api/backups/list-done": typeof ApiBackupsListDoneRoute
+  "/api/backups/lost": typeof ApiBackupsLostRoute
+  "/api/backups/not-paid": typeof ApiBackupsNotPaidRoute
   "/api/backups/offsite": typeof ApiBackupsOffsiteRouteWithChildren
   "/api/backups/restore": typeof ApiBackupsRestoreRoute
   "/api/backups/restore-moment": typeof ApiBackupsRestoreMomentRoute
+  "/api/backups/start-billing": typeof ApiBackupsStartBillingRoute
   "/api/banking/import-statement": typeof ApiBankingImportStatementRoute
   "/api/banking/parse-preview": typeof ApiBankingParsePreviewRoute
   "/api/banking/reconciliations": typeof ApiBankingReconciliationsRouteWithChildren
@@ -3039,9 +3067,13 @@ export interface FileRoutesByTo {
   "/api/auth/verify-token": typeof ApiAuthVerifyTokenRoute
   "/api/backups/authorize": typeof ApiBackupsAuthorizeRoute
   "/api/backups/download": typeof ApiBackupsDownloadRoute
+  "/api/backups/list-done": typeof ApiBackupsListDoneRoute
+  "/api/backups/lost": typeof ApiBackupsLostRoute
+  "/api/backups/not-paid": typeof ApiBackupsNotPaidRoute
   "/api/backups/offsite": typeof ApiBackupsOffsiteRouteWithChildren
   "/api/backups/restore": typeof ApiBackupsRestoreRoute
   "/api/backups/restore-moment": typeof ApiBackupsRestoreMomentRoute
+  "/api/backups/start-billing": typeof ApiBackupsStartBillingRoute
   "/api/banking/import-statement": typeof ApiBankingImportStatementRoute
   "/api/banking/parse-preview": typeof ApiBankingParsePreviewRoute
   "/api/banking/reconciliations": typeof ApiBankingReconciliationsRouteWithChildren
@@ -3433,9 +3465,13 @@ export interface FileRoutesById {
   "/api/auth/verify-token": typeof ApiAuthVerifyTokenRoute
   "/api/backups/authorize": typeof ApiBackupsAuthorizeRoute
   "/api/backups/download": typeof ApiBackupsDownloadRoute
+  "/api/backups/list-done": typeof ApiBackupsListDoneRoute
+  "/api/backups/lost": typeof ApiBackupsLostRoute
+  "/api/backups/not-paid": typeof ApiBackupsNotPaidRoute
   "/api/backups/offsite": typeof ApiBackupsOffsiteRouteWithChildren
   "/api/backups/restore": typeof ApiBackupsRestoreRoute
   "/api/backups/restore-moment": typeof ApiBackupsRestoreMomentRoute
+  "/api/backups/start-billing": typeof ApiBackupsStartBillingRoute
   "/api/banking/import-statement": typeof ApiBankingImportStatementRoute
   "/api/banking/parse-preview": typeof ApiBankingParsePreviewRoute
   "/api/banking/reconciliations": typeof ApiBankingReconciliationsRouteWithChildren
@@ -3828,9 +3864,13 @@ export interface FileRouteTypes {
     | "/api/auth/verify-token"
     | "/api/backups/authorize"
     | "/api/backups/download"
+    | "/api/backups/list-done"
+    | "/api/backups/lost"
+    | "/api/backups/not-paid"
     | "/api/backups/offsite"
     | "/api/backups/restore"
     | "/api/backups/restore-moment"
+    | "/api/backups/start-billing"
     | "/api/banking/import-statement"
     | "/api/banking/parse-preview"
     | "/api/banking/reconciliations"
@@ -4221,9 +4261,13 @@ export interface FileRouteTypes {
     | "/api/auth/verify-token"
     | "/api/backups/authorize"
     | "/api/backups/download"
+    | "/api/backups/list-done"
+    | "/api/backups/lost"
+    | "/api/backups/not-paid"
     | "/api/backups/offsite"
     | "/api/backups/restore"
     | "/api/backups/restore-moment"
+    | "/api/backups/start-billing"
     | "/api/banking/import-statement"
     | "/api/banking/parse-preview"
     | "/api/banking/reconciliations"
@@ -4614,9 +4658,13 @@ export interface FileRouteTypes {
     | "/api/auth/verify-token"
     | "/api/backups/authorize"
     | "/api/backups/download"
+    | "/api/backups/list-done"
+    | "/api/backups/lost"
+    | "/api/backups/not-paid"
     | "/api/backups/offsite"
     | "/api/backups/restore"
     | "/api/backups/restore-moment"
+    | "/api/backups/start-billing"
     | "/api/banking/import-statement"
     | "/api/banking/parse-preview"
     | "/api/banking/reconciliations"
@@ -5928,6 +5976,27 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ApiBackupsDownloadRouteImport
       parentRoute: typeof ApiBackupsRoute
     }
+    "/api/backups/list-done": {
+      id: "/api/backups/list-done"
+      path: "/list-done"
+      fullPath: "/api/backups/list-done"
+      preLoaderRoute: typeof ApiBackupsListDoneRouteImport
+      parentRoute: typeof ApiBackupsRoute
+    }
+    "/api/backups/lost": {
+      id: "/api/backups/lost"
+      path: "/lost"
+      fullPath: "/api/backups/lost"
+      preLoaderRoute: typeof ApiBackupsLostRouteImport
+      parentRoute: typeof ApiBackupsRoute
+    }
+    "/api/backups/not-paid": {
+      id: "/api/backups/not-paid"
+      path: "/not-paid"
+      fullPath: "/api/backups/not-paid"
+      preLoaderRoute: typeof ApiBackupsNotPaidRouteImport
+      parentRoute: typeof ApiBackupsRoute
+    }
     "/api/backups/offsite": {
       id: "/api/backups/offsite"
       path: "/offsite"
@@ -5947,6 +6016,13 @@ declare module "@tanstack/react-router" {
       path: "/restore-moment"
       fullPath: "/api/backups/restore-moment"
       preLoaderRoute: typeof ApiBackupsRestoreMomentRouteImport
+      parentRoute: typeof ApiBackupsRoute
+    }
+    "/api/backups/start-billing": {
+      id: "/api/backups/start-billing"
+      path: "/start-billing"
+      fullPath: "/api/backups/start-billing"
+      preLoaderRoute: typeof ApiBackupsStartBillingRouteImport
       parentRoute: typeof ApiBackupsRoute
     }
     "/api/banking/import-statement": {
@@ -7973,18 +8049,26 @@ const ApiBackupsOffsiteRouteWithChildren =
 interface ApiBackupsRouteChildren {
   ApiBackupsAuthorizeRoute: typeof ApiBackupsAuthorizeRoute
   ApiBackupsDownloadRoute: typeof ApiBackupsDownloadRoute
+  ApiBackupsListDoneRoute: typeof ApiBackupsListDoneRoute
+  ApiBackupsLostRoute: typeof ApiBackupsLostRoute
+  ApiBackupsNotPaidRoute: typeof ApiBackupsNotPaidRoute
   ApiBackupsOffsiteRoute: typeof ApiBackupsOffsiteRouteWithChildren
   ApiBackupsRestoreRoute: typeof ApiBackupsRestoreRoute
   ApiBackupsRestoreMomentRoute: typeof ApiBackupsRestoreMomentRoute
+  ApiBackupsStartBillingRoute: typeof ApiBackupsStartBillingRoute
   ApiBackupsRestorePointsRestoreRoute: typeof ApiBackupsRestorePointsRestoreRoute
 }
 
 const ApiBackupsRouteChildren: ApiBackupsRouteChildren = {
   ApiBackupsAuthorizeRoute: ApiBackupsAuthorizeRoute,
   ApiBackupsDownloadRoute: ApiBackupsDownloadRoute,
+  ApiBackupsListDoneRoute: ApiBackupsListDoneRoute,
+  ApiBackupsLostRoute: ApiBackupsLostRoute,
+  ApiBackupsNotPaidRoute: ApiBackupsNotPaidRoute,
   ApiBackupsOffsiteRoute: ApiBackupsOffsiteRouteWithChildren,
   ApiBackupsRestoreRoute: ApiBackupsRestoreRoute,
   ApiBackupsRestoreMomentRoute: ApiBackupsRestoreMomentRoute,
+  ApiBackupsStartBillingRoute: ApiBackupsStartBillingRoute,
   ApiBackupsRestorePointsRestoreRoute: ApiBackupsRestorePointsRestoreRoute,
 }
 

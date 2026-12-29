@@ -43,6 +43,7 @@ import {
   autoBillStateOf,
   isDraftInvoice,
   isSavedChargePending,
+  paidBeforeRestore,
   setAutoBillState,
 } from "./saved-cards";
 import type { AutoBillResult, AutoBillState } from "./saved-cards";
@@ -288,8 +289,11 @@ function scheduleAgain(
   );
 }
 
-/** A deleted business restored: retries that came due meanwhile are stopped, and the owner told. */
-export function stopPassedRetries(deps: Omit<RetryDeps, "stripe">, at: Date): void {
+/**
+ * Automatic billing goes on after a while (resumeBusiness): retries that came due meanwhile are
+ * stopped, and the owner told `why`.
+ */
+export function stopPassedRetries(deps: Omit<RetryDeps, "stripe">, at: Date, why: string): void {
   const due = deps.db
     .select({ attempt: autobillRetries.attempt, invoice: invoices })
     .from(autobillRetries)
@@ -303,7 +307,7 @@ export function stopPassedRetries(deps: Omit<RetryDeps, "stripe">, at: Date): vo
       deps,
       invoice,
       attempt,
-      "The business was deleted when the declined payment was due to be retried, so nothing was charged. Use Retry payment on the invoice to charge it.",
+      `${why} when the declined payment was due to be retried, so nothing was charged. Use Retry payment on the invoice to charge it.`,
     );
 }
 
@@ -330,6 +334,7 @@ function nothingToCharge(
   if (parseMinor(outstanding ?? 0, 3) <= 0) return "The invoice is paid.";
   if (autoBillStateOf(inv)?.status === "paid" || isSavedChargePending(inv))
     return "A payment for the invoice is already going through.";
+  if (paidBeforeRestore(inv)) return "The invoice was paid before these books were restored.";
   return null;
 }
 

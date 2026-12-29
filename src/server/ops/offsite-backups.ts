@@ -57,6 +57,7 @@ import type { OffsiteConfig } from "../offsite/store";
 import { perDatabase } from "../runtime/per-database";
 import { isEncryptionEnabled } from "../security/secret-box";
 import { getPrimaryBusiness } from "../services/auth-service";
+import { replacingBooks } from "../backups/sending-log";
 import { forgetRestoredCaches } from "./admin-restore";
 import { FreshAuthInput, requireFreshAuth, requireOwner } from "./backups";
 import { sessionOf } from "./domain-shared";
@@ -669,20 +670,22 @@ export const restore = defineOp({
     lock.on = true;
     try {
       const { config, client } = savedDestination(ctx);
-      const result = await restoreOffsiteDatabase({
-        sqlite: ctx.sqlite,
-        client,
-        pathPrefix: config.pathPrefix,
-        folder: input.folder,
-        passphrase: input.passphrase,
-        createRestorePoint: () =>
-          createRestorePoint(
-            ctx.sqlite,
-            "before_restore",
-            `Before restoring off-site backup ${input.folder}`,
-            APP_VERSION,
-          ),
-      });
+      const result = await replacingBooks(ctx.sqlite, ctx.services.alarmDone, () =>
+        restoreOffsiteDatabase({
+          sqlite: ctx.sqlite,
+          client,
+          pathPrefix: config.pathPrefix,
+          folder: input.folder,
+          passphrase: input.passphrase,
+          createRestorePoint: () =>
+            createRestorePoint(
+              ctx.sqlite,
+              "before_restore",
+              `Before restoring off-site backup ${input.folder}`,
+              APP_VERSION,
+            ),
+        }),
+      );
       await forgetRestoredCaches(ctx.services);
       const biz = getPrimaryBusiness(ctx.db);
       if (biz?.name) await ctx.services.identity.setBusinessName(biz.name);

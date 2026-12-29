@@ -92,13 +92,14 @@ import type {
   RecoveryState,
 } from "../backups/recovery";
 import {
-  applyRestoreCarry,
   configurePitr,
   createUpdateRestorePoint,
   ensureRestorePointsTable,
+  finishRestore,
   markUpdateCompleted,
 } from "../backups/restore-points";
-import type { PitrStorage, RestoreCarry } from "../backups/restore-points";
+import type { PitrStorage } from "../backups/restore-points";
+import { billingWaitsSince, nameBooks, replacing } from "../backups/sending-log";
 import type { SerializedRequest, SerializedResponse } from "../auth/handler";
 import { executeOp } from "../ops/execute";
 import { getPayPalConfig, getStripeCheckoutConfig, getStripeConfig } from "../ops/public-shared";
@@ -172,8 +173,10 @@ export async function readStorageKey<T>(
 const DEMO_WIPE_RETRY_MS = 60_000;
 /** Demo mode: how long a wipe waits for work still running before it leaves it to the next try. */
 const DEMO_WIPE_WAIT_MS = 20_000;
-/** How long Delete waits for background work under way (it may be charging a card). */
-const DELETE_WAIT_MS = 20_000;
+/** How long a delete or a restore waits for background work under way (it may be charging a card). */
+const ALARM_WAIT_MS = 20_000;
+/** How soon the alarm looks again when the books are being replaced. */
+const REPLACING_RETRY_MS = 60_000;
 
 export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   private db!: DatabaseClient;
@@ -275,11 +278,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       this.startServices();
       // Register with the directory and, the first time, copy sign-in data there, before any
       // request is let in. If the directory can't be reached, the first request tries again.
-      try {
-        await this.services.identity.registration();
-      } catch (err) {
-        console.error(`[${APP_NAME}] Couldn't reach the directory at start-up`, err);
-      }
+      await this.settleRestore();
       await prepareSetupCode(this.services).catch((err) =>
         console.warn(`[${APP_NAME}] Setup code check failed`, err),
       );
@@ -289,6 +288,46 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
         setupToken: this.config.runtimeEnv.setupToken,
       });
     }
+  }
+
+  /** Whether these books have what a restore handed on: nothing goes out by itself before. */
+  private settled = false;
+
+  /** Registers with the directory, and takes over what it kept while the books were put back. */
+  private async settleRestore(): Promise<boolean> {
+    if (this.settled) return true;
+    try {
+      const { businessId, restoreId } = await this.services.identity.registration();
+      nameBooks(this.sqlite!, businessId);
+      if (restoreId) {
+        const kept = await this.directory().keptRestore(this.doName);
+        if (kept) finishRestore(this.sqlite!, kept, this.services.recordEvent);
+        this.settled = true;
+        await this.directory().forgetRestore(this.doName, restoreId);
+      }
+      this.settled = true;
+    } catch (err) {
+      console.error(`[${APP_NAME}] Couldn't reach the directory`, err);
+    }
+    return this.settled;
+  }
+
+  /** The books are about to go back: the restart that does it is on its way (restartForRestore). */
+  private goingBack(): OpResult | null {
+    const { restartBy } = replacing(this.sqlite!);
+    if (restartBy === null) return null;
+    if (Date.now() > restartBy) this.ctx.abort("Restarting to restore the database");
+    return {
+      ok: false,
+      status: 503,
+      error: `${APP_NAME} is putting earlier books back. Try again in a moment.`,
+      headers: [],
+    };
+  }
+
+  /** Whether automatic billing waits for the owner after a restore (../backups/sending-log.ts). */
+  private billingWaits(): boolean {
+    return billingWaitsSince(this.sqlite!) !== null;
   }
 
   /**
@@ -349,6 +388,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
         await businesses.get(businesses.idFromName(doName)).recordAuthEvent(event);
       },
       isDeleted: () => this.deletion.since !== null,
+      alarmDone: () => this.alarmDone(),
       closeBusiness: (tellDirectory) => this.closeBusiness(tellDirectory),
       reopenIn: async (doName) => {
         const businesses = exports.FreshbosDatabaseDO;
@@ -388,11 +428,11 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   }
 
   /**
-   * Deletes the business: waits for the alarm's work, so no charge or email is cut off or sent
-   * after it, then marks this object and tells the directory. Requests under way finish normally.
+   * Waits for the alarm's work before the business is deleted or its books are replaced, so no
+   * charge or email is cut off or sent after it. Requests under way finish normally.
    */
-  private async closeBusiness(tellDirectory: () => Promise<void>): Promise<void> {
-    const until = Date.now() + DELETE_WAIT_MS;
+  private async alarmDone(): Promise<void> {
+    const until = Date.now() + ALARM_WAIT_MS;
     while (this.alarmRun) {
       if (Date.now() >= until)
         throw new OpError(
@@ -404,6 +444,11 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
         new Promise((resolve) => setTimeout(resolve, until - Date.now())),
       ]);
     }
+  }
+
+  /** Deletes the business: marks this object and tells the directory. */
+  private async closeBusiness(tellDirectory: () => Promise<void>): Promise<void> {
+    await this.alarmDone();
     await this.deletion.close(tellDirectory);
   }
 
@@ -645,7 +690,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     let invoicesAt: number | null = null;
     let expensesAt: number | null = null;
     try {
-      invoicesAt = recurringPendingAt(this.db);
+      invoicesAt = this.billingWaits() ? null : recurringPendingAt(this.db);
     } catch {
       invoicesAt = null;
     }
@@ -656,7 +701,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     }
     let retainersAt: number | null = null;
     try {
-      retainersAt = retainersPendingAt(this.db);
+      retainersAt = this.billingWaits() ? null : retainersPendingAt(this.db);
     } catch {
       retainersAt = null;
     }
@@ -666,7 +711,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   /** When a late-payment reminder or late fee is next due, or null. Never throws. */
   private remindersAt(): number | null {
     try {
-      return remindersPendingAt(this.db, this.sqlite!);
+      return this.billingWaits() ? null : remindersPendingAt(this.db, this.sqlite!);
     } catch {
       return null;
     }
@@ -692,7 +737,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   /** When the next retry of a failed automatic charge is due, or null. Never throws. */
   private autoBillRetriesAt(): number | null {
     try {
-      return autoBillRetriesPendingAt(this.db);
+      return this.billingWaits() ? null : autoBillRetriesPendingAt(this.db);
     } catch {
       return null;
     }
@@ -739,7 +784,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   /** When an agreement next expires or a signer is next reminded, or null. Never throws. */
   private agreementsAt(): number | null {
     try {
-      return agreementsPendingAt(this.db);
+      return this.billingWaits() ? null : agreementsPendingAt(this.db);
     } catch {
       return null;
     }
@@ -794,7 +839,12 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   async alarm(): Promise<void> {
     if (this.config.runtimeEnv.demo) return this.runDemoAlarm();
     if ((await this.inRecovery()) || (await this.deletion.closed())) return;
+    const settled = await this.settleRestore();
     if (this.deletion.since) return; // Deleted while this waited.
+    if (!settled || replacing(this.sqlite!).on) {
+      this.goingBack();
+      return this.scheduleAlarm(Date.now() + REPLACING_RETRY_MS);
+    }
     this.alarmRun = this.runAlarm().finally(() => (this.alarmRun = null));
     return this.alarmRun;
   }
@@ -832,31 +882,35 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     } catch (err) {
       console.error(`[${APP_NAME}] AI categorization step failed`, err);
     }
+    // After a restore, what bills clients may have to wait for the owner.
+    const waits = this.billingWaits();
     // Catch-up dates skipped because the books are locked: one notification for all three steps.
     const lockedSkips: LockedSkip[] = [];
     let recurringAt: number | null = null;
     try {
-      recurringAt = await runRecurringStep({
-        db: this.db,
-        sqlite: this.sqlite!,
-        stripe: getStripeCheckoutConfig(this.services),
-        recordEvent: this.services.recordEvent,
-        lockedSkips,
-      });
-    } catch (err) {
-      console.error(`[${APP_NAME}] Recurring invoices step failed`, err);
-    }
-    try {
-      recurringAt = earliest(
-        recurringAt,
-        await runRetainersStep({
+      if (!waits)
+        recurringAt = await runRecurringStep({
           db: this.db,
           sqlite: this.sqlite!,
           stripe: getStripeCheckoutConfig(this.services),
           recordEvent: this.services.recordEvent,
           lockedSkips,
-        }),
-      );
+        });
+    } catch (err) {
+      console.error(`[${APP_NAME}] Recurring invoices step failed`, err);
+    }
+    try {
+      if (!waits)
+        recurringAt = earliest(
+          recurringAt,
+          await runRetainersStep({
+            db: this.db,
+            sqlite: this.sqlite!,
+            stripe: getStripeCheckoutConfig(this.services),
+            recordEvent: this.services.recordEvent,
+            lockedSkips,
+          }),
+        );
     } catch (err) {
       console.error(`[${APP_NAME}] Retainer periods step failed`, err);
     }
@@ -893,22 +947,25 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     // After recurring invoices, so an invoice issued today is looked at too.
     let remindersAt: number | null = null;
     try {
-      remindersAt = await runRemindersStep({
-        db: this.db,
-        sqlite: this.sqlite!,
-        appUrl: this.config.runtimeEnv.appUrl,
-        recordEvent: this.services.recordEvent,
-      });
+      if (!waits)
+        remindersAt = await runRemindersStep({
+          db: this.db,
+          sqlite: this.sqlite!,
+          appUrl: this.config.runtimeEnv.appUrl,
+          recordEvent: this.services.recordEvent,
+        });
     } catch (err) {
       console.error(`[${APP_NAME}] Reminders and late fees step failed`, err);
     }
     // Retries of failed automatic charges (FreshBooks: once, 24 hours later). Never throws.
-    const retriesAt = await runAutoBillRetriesStep({
-      db: this.db,
-      sqlite: this.sqlite!,
-      stripe: getStripeCheckoutConfig(this.services),
-      recordEvent: this.services.recordEvent,
-    });
+    const retriesAt = waits
+      ? null
+      : await runAutoBillRetriesStep({
+          db: this.db,
+          sqlite: this.sqlite!,
+          stripe: getStripeCheckoutConfig(this.services),
+          recordEvent: this.services.recordEvent,
+        });
     // Cards and bank accounts saved without a payment whose webhook was missed. Never throws.
     const cardSetupsAt = await runCardSetupReconcileStep({
       db: this.db,
@@ -951,13 +1008,15 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       vars: this.config.runtimeEnv.vars,
     });
     // Agreements (#361): expire past their sign-by date, and remind signers. Never throws.
-    const agreementsAt = await runAgreementsStep({
-      db: this.db,
-      sqlite: this.sqlite!,
-      storage: this.services.storage,
-      recordEvent: this.services.recordEvent,
-      linkBase: this.config.runtimeEnv.appUrl?.replace(/\/$/, "") ?? null,
-    });
+    const agreementsAt = waits
+      ? null
+      : await runAgreementsStep({
+          db: this.db,
+          sqlite: this.sqlite!,
+          storage: this.services.storage,
+          recordEvent: this.services.recordEvent,
+          linkBase: this.config.runtimeEnv.appUrl?.replace(/\/$/, "") ?? null,
+        });
     // The currencies the Stripe account can charge: read daily (#461). Never throws.
     const stripeCurrenciesAt = await runStripeCurrenciesStep(
       this.db,
@@ -1078,6 +1137,9 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     if (misrouted) return misrouted;
     const deleted = await this.deletion.refuses(op);
     if (deleted) return deleted;
+    await this.settleRestore();
+    const goingBack = this.goingBack();
+    if (goingBack) return goingBack;
     if (
       this.demoEnds !== null &&
       meta.method !== "GET" &&
@@ -1222,15 +1284,14 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       setupToken: this.config.runtimeEnv.setupToken,
       hold: this.hold,
       current: { appVersion: APP_VERSION, commit: APP_COMMIT },
-      doName: this.doName,
     });
   }
 
   /**
    * Workers RPC: restarts the object, which applies a restore set with
    * `onNextSessionRestoreBookmark`. Only called by routes after an op allowed it, naming the object
-   * whose op scheduled the restore (`carry.doName`): any other object refuses. The call itself
-   * rejects (the object is gone); the caller ignores that.
+   * whose op scheduled the restore: any other object refuses. The call itself rejects (the object
+   * is gone); the caller ignores that.
    */
   async restart(doName: string): Promise<void> {
     if (doName !== this.doName) {
@@ -1238,21 +1299,6 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       return;
     }
     this.ctx.abort("Restarting to restore the database");
-  }
-
-  /**
-   * Workers RPC, on the restarted object: puts back the restore points list and logs the restore.
-   * Only the carry this object's own op made (`carry.doName`): another business's is refused.
-   */
-  async afterRestore(carry: RestoreCarry): Promise<void> {
-    if (!this.sqlite) return;
-    if (carry.doName !== this.doName) {
-      console.error(
-        `[${APP_NAME}] A restore carry from ${carry.doName} reached ${this.doName}: refused.`,
-      );
-      return;
-    }
-    applyRestoreCarry(this.sqlite, carry, this.recovery ? undefined : this.services.recordEvent);
   }
 }
 

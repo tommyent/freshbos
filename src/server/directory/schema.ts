@@ -484,6 +484,21 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
       `ALTER TABLE businesses ADD COLUMN restored_at TEXT`,
     ],
   },
+  {
+    id: 14,
+    name: "restores under way",
+    // What a business's books hand on to the earlier ones that replace them, until those have it
+    // (src/server/backups/sending-log.ts). In parts: a row holds 2 MB at most.
+    sql: [
+      `CREATE TABLE IF NOT EXISTS kept_restores (
+        do_name TEXT NOT NULL,
+        part INTEGER NOT NULL,
+        restore_id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (do_name, part)
+      )`,
+    ],
+  },
 ];
 
 /**

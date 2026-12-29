@@ -659,6 +659,19 @@ export function isSavedChargePending(inv: { rawJson: unknown }): boolean {
   return savedChargePending(inv) !== null;
 }
 
+/**
+ * What was paid on the invoice before these books were put back (src/server/backups/sending-log.ts),
+ * while less than that is recorded here. Nothing asks the client for it again by itself, and it can't
+ * be paid online; staff record the payment again, or say it wasn't paid.
+ */
+export function paidBeforeRestore(inv: {
+  rawJson: unknown;
+  paidAmount: string | null;
+}): string | null {
+  const paid = isRecord(inv.rawJson) ? inv.rawJson.paid_before_restore : null;
+  return typeof paid === "string" && Number(paid) > Number(inv.paidAmount || 0) ? paid : null;
+}
+
 /** Pause collection even for a partial debit until the remaining balance is known. */
 export function paymentInProgress(inv: { rawJson: unknown }): boolean {
   const raw = isRecord(inv.rawJson) ? inv.rawJson : {};
@@ -936,7 +949,8 @@ export type AutoBillResult =
         | "online-off"
         | "currency-unsupported"
         | "not-chargeable"
-        | "already-charging";
+        | "already-charging"
+        | "paid-before-restore";
     };
 
 /** The idempotency key of a charge attempt: the first keeps the key earlier versions used. */
@@ -982,6 +996,7 @@ export async function autoBillInvoice(
   // pending state is set, so no other charge can start in between (#597).
   if (savedChargePending(inv) || paypalCaptureUnknown(inv))
     return { status: "skipped", reason: "already-charging" };
+  if (paidBeforeRestore(inv)) return { status: "skipped", reason: "paid-before-restore" };
   const invoiceDraft = opts.invoiceDraft ?? isDraftInvoice(inv);
   const notify = (message: string, card: string | null, extra: Record<string, unknown> = {}) =>
     opts.recordEvent?.("invoice.autobill_failed", "recurring", {

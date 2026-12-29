@@ -133,6 +133,8 @@ export type AppDeps = {
   ) => Promise<void>;
   /** Whether this business is deleted (./runtime/deletion.ts): only payment webhooks still run. */
   isDeleted?: () => boolean;
+  /** Resolves once no background work is sending or charging anything. Throws when that takes too long. */
+  alarmDone?: () => Promise<void>;
   /** Closes this business for deletion: `tellDirectory` runs once the object is marked. */
   closeBusiness?: (tellDirectory: () => Promise<void>) => Promise<void>;
   /** Opens a restored business again, by its Durable Object's name. Throws when it isn't open yet. */

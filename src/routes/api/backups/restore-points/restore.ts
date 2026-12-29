@@ -7,14 +7,13 @@ import {
   jsonResponse,
   opResponse,
   readJson,
-  restartWithRestore,
+  restartForRestore,
 } from "../../../../server/rpc";
 
 /**
  * POST /api/backups/restore-points/restore `{ id, password, code? }`: restores the database to a
  * restore point (Cloudflare point-in-time recovery). The op checks the owner and sets the bookmark;
- * then the database object restarts, which applies it, and the restarted object gets the restore
- * points list back and logs the restore.
+ * then the database object restarts, which applies it.
  */
 export const Route = createFileRoute("/api/backups/restore-points/restore")({
   server: {
@@ -26,7 +25,7 @@ export const Route = createFileRoute("/api/backups/restore-points/restore")({
           await readJson(request, RestorePointInput),
         );
         if (!result.ok) return opResponse(result);
-        await restartWithRestore(businessOfResult(result), result.data.carry);
+        await restartForRestore(businessOfResult(result));
         return jsonResponse({ ok: true, restorePointId: result.data.restorePointId });
       },
     }),

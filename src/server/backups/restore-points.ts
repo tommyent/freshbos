@@ -20,7 +20,8 @@
  * The `restore_points` table is created at start-up, before migrations run (not by a migration),
  * so the restore point for the first migration can be saved. It isn't part of backups: bookmarks
  * belong to this Durable Object only. Restoring a bookmark also restores this table to that
- * moment, so a restore carries the list over (`applyRestoreCarry`).
+ * moment, so a restore hands the list on, with what these books already sent (./sending-log.ts): the
+ * login directory keeps both until the object has started again (`finishRestore`).
  *
  * PITR isn't available in local development (there's no durable change log): there, and in tests
  * without a fake, no restore points are made and restores answer 501.
@@ -29,6 +30,15 @@ import { perDatabase } from "../runtime/per-database";
 import type { MigratableDatabase } from "../../db/migrations";
 import { latestSchemaVersion, schemaStatus } from "../../db/migrations";
 import { APP_NAME } from "../../shared/app-info";
+import type { SqliteDatabase } from "../../db/d1-adapter";
+import {
+  applySendingLog,
+  markApplied,
+  takeSendingLog,
+  waitForOwner,
+  wasApplied,
+} from "./sending-log";
+import type { SendingLog } from "./sending-log";
 
 export type PitrStorage = {
   getCurrentBookmark(): Promise<string>;
@@ -348,50 +358,61 @@ export async function bookmarkForTime(sqlite: object, at: Date): Promise<Restore
   return { id: null, kind: "moment", bookmark, createdAt: at.toISOString() };
 }
 
-/** What a restore carries over to the restarted object, whose database no longer has it. */
+/** What a restore hands on to the restarted object, whose database no longer has it. */
 export type RestoreCarry = {
-  /**
-   * The object that scheduled the restore: only it restarts and takes the carry (a carry handed to
-   * another business's object is refused, see FreshbosDatabaseDO.afterRestore).
-   */
-  doName: string;
+  /** What goes out by itself, and what's lost. */
+  log: SendingLog;
+  /** The moment the books go back to. */
+  to: string;
   /** Every restore point known before the restore (the restore rolls the table back too). */
   points: RestorePoint[];
   /** The bookmark for the moment before the restore: restoring it undoes the restore. */
-  undo: Omit<RestorePoint, "id"> | null;
+  undo: Omit<RestorePoint, "id">;
   /** The activity log entry for the restore. */
-  event: { type: string; payload: Record<string, unknown> } | null;
+  event: { type: string; payload: Record<string, unknown> };
 };
 
-/**
- * Makes the Durable Object's next start restore `point`. The caller then restarts it
- * (`ctx.abort()`) and, on the restarted object, calls `applyRestoreCarry` with the result.
- */
-export async function scheduleRestore(
-  sqlite: MigratableDatabase,
-  point: RestoreTarget,
-  details: { appVersion: string; by: string | null; reason: string; doName: string },
-): Promise<RestoreCarry> {
+/** Makes the Durable Object's next start restore `point`. The caller then restarts it (`ctx.abort()`). */
+export async function restoreAtNextStart(sqlite: object, point: RestoreTarget): Promise<void> {
   const pitr = pitrFor(sqlite);
   if (!pitr) throw new PitrUnavailableError();
-  const points = listRestorePoints(sqlite, 100);
-  const { current } = schemaStatus(sqlite);
-  let undoBookmark: string;
   try {
-    undoBookmark = await pitr.onNextSessionRestoreBookmark(point.bookmark);
+    await pitr.onNextSessionRestoreBookmark(point.bookmark);
   } catch (err) {
     if (isPitrUnavailable(err)) throw new PitrUnavailableError();
     throw err;
   }
+}
+
+/**
+ * Restores `point` at the next start (restoreAtNextStart), once what these books hand on is kept
+ * somewhere else (`keep`: the login directory). At that start the object calls `finishRestore`.
+ * Nothing may change the books in between (replacingBooks).
+ */
+export async function scheduleRestore(
+  sqlite: SqliteDatabase,
+  point: RestoreTarget,
+  details: {
+    appVersion: string;
+    by: string;
+    reason: string;
+    keep: (id: string, body: string) => Promise<void>;
+  },
+): Promise<void> {
+  const points = listRestorePoints(sqlite, 100);
+  const { current } = schemaStatus(sqlite);
+  const log = takeSendingLog(sqlite, point.createdAt);
+  // These books have it: it's never written into them, should the restore not happen after all.
+  markApplied(sqlite, log.id);
+  const bookmark = await currentBookmark(sqlite);
+  if (!bookmark) throw new PitrUnavailableError();
   const at = new Date().toISOString();
-  console.warn(
-    `[${APP_NAME}] Restoring the database to ${point.id === null ? "the moment" : `restore point ${point.id}`} (${point.createdAt}). To undo it, restore bookmark ${undoBookmark}.`,
-  );
-  return {
-    doName: details.doName,
+  const carry: RestoreCarry = {
+    log,
+    to: point.createdAt,
     points,
     undo: {
-      bookmark: undoBookmark,
+      bookmark,
       kind: "undo",
       schemaFrom: current,
       schemaTo: current,
@@ -416,26 +437,43 @@ export async function scheduleRestore(
             },
           },
   };
+  await details.keep(log.id, JSON.stringify(carry));
+  await restoreAtNextStart(sqlite, point);
+  console.warn(
+    `[${APP_NAME}] Restoring the database to ${point.id === null ? "the moment" : `restore point ${point.id}`} (${point.createdAt}). To undo it, restore bookmark ${bookmark}.`,
+  );
 }
 
-/** On the restarted object: puts the restore points list back and records the restore. */
-export function applyRestoreCarry(
-  sqlite: MigratableDatabase,
-  carry: RestoreCarry,
-  recordEvent?: (type: string, source: string, payload: Record<string, unknown>) => void,
+/**
+ * On the restarted object, before anything goes out: what the replaced books handed on. Doing it
+ * again changes nothing, and books that never went back are left as they are.
+ */
+export function finishRestore(
+  sqlite: SqliteDatabase,
+  kept: { id: string; body: string },
+  recordEvent: (type: string, source: string, payload: Record<string, unknown>) => void,
 ): void {
+  if (wasApplied(sqlite, kept.id)) return;
+  const carry = JSON.parse(kept.body) as RestoreCarry;
   ensureRestorePointsTable(sqlite);
-  // Oldest first, so ids keep their order.
-  for (const p of [...carry.points].reverse()) {
-    const { id: _id, ...rest } = p;
-    recordRestorePoint(sqlite, rest);
-  }
-  if (carry.undo) recordRestorePoint(sqlite, carry.undo);
-  if (carry.event && recordEvent) {
+  sqlite.transaction(() => {
     try {
-      recordEvent(carry.event.type, "backups", carry.event.payload);
+      applySendingLog(sqlite, carry.log, { at: carry.to, known: true });
     } catch (err) {
-      console.error(`[${APP_NAME}] Couldn't log the restore in the activity log`, err);
+      console.error(`[${APP_NAME}] What went out before the restore couldn't be written`, err);
+      markApplied(sqlite, kept.id);
+      waitForOwner(sqlite, carry.to);
     }
+    // Oldest first, so ids keep their order.
+    for (const p of [...carry.points].reverse()) {
+      const { id: _id, ...rest } = p;
+      recordRestorePoint(sqlite, rest);
+    }
+    recordRestorePoint(sqlite, carry.undo);
+  })();
+  try {
+    recordEvent(carry.event.type, "backups", carry.event.payload);
+  } catch (err) {
+    console.error(`[${APP_NAME}] Couldn't log the restore in the activity log`, err);
   }
 }

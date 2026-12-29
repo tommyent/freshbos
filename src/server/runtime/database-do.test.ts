@@ -215,16 +215,11 @@ describe("FreshbosDatabaseDO start-up", () => {
     expect(restored.status).toBe(200);
     expect(restored.restart).toBe(true);
     expect(storage.onNextSessionRestoreBookmark).toHaveBeenCalledWith("bookmark-1");
-    expect(restored.carry?.doName).toBe("primary");
-    // Another business's restore never restarts this object, nor writes its carry here.
+    // Another business's restore never restarts this object.
     await object.restart("business:biz_0000000002");
     expect(ctx.abort).not.toHaveBeenCalled();
-    await object.afterRestore({ ...restored.carry!, doName: "business:biz_0000000002" });
-    expect(listRestorePoints(database.sqlite).some((p) => p.kind === "undo")).toBe(false);
-    await object.restart(restored.carry!.doName);
+    await object.restart("primary");
     expect(ctx.abort).toHaveBeenCalled();
-    await object.afterRestore(restored.carry!);
-    expect(listRestorePoints(database.sqlite).some((p) => p.kind === "undo")).toBe(true);
   });
 
   it("doesn't migrate again while a restore holds this version back", async () => {

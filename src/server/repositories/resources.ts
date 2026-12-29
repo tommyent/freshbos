@@ -22,7 +22,7 @@ import {
   isKnownCurrency,
   unknownCurrencyMessage,
 } from "../../shared/currencies";
-import { paymentInProgress } from "../payments/saved-cards";
+import { paidBeforeRestore, paymentInProgress } from "../payments/saved-cards";
 import { onlineIncome } from "../payments/charge-income";
 import { and, asc, desc, eq, getTableName, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { SQL, SQLWrapper } from "drizzle-orm";
@@ -2308,6 +2308,7 @@ function formatInvoiceRow(
         }
       : {}),
     paymentPending: paymentInProgress(inv),
+    paidBeforeRestore: paidBeforeRestore(inv),
     projectSourceId:
       projectRef !== undefined && projectRef !== null && projectRef !== "" && projectRef !== 0
         ? String(projectRef)
@@ -6117,6 +6118,8 @@ export function recomputeInvoiceBalances(
   const raw: Record<string, unknown> = { ...prevRaw };
   if (keepDraftMarker) raw[DRAFT_UNTIL_PAID] = true;
   else delete raw[DRAFT_UNTIL_PAID];
+  // Recorded again: from here on it's an invoice like any other.
+  if (paidAmount >= Number(raw.paid_before_restore ?? 0)) delete raw.paid_before_restore;
   const updatedTs = fbTimestamp();
   raw.amount = moneyObj(totalAmount, currency);
   raw.paid = moneyObj(paidAmount, currency);

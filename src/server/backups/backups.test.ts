@@ -215,13 +215,13 @@ describe("Settings → Backups: restore points", () => {
     expect(t.backend.restarts).toBe(1);
     const points = listRestorePoints(t.sqlite);
     const undo = points.find((p) => p.kind === "undo")!;
-    expect(undo.bookmark).toBe(await pitr.onNextSessionRestoreBookmark.mock.results[0]!.value);
+    expect(undo.bookmark).toBe(await pitr.getCurrentBookmark.mock.results[0]!.value);
     const events = t.sqlite
       .prepare("SELECT type FROM app_events WHERE type LIKE 'backup.%'")
       .all() as Array<{ type: string }>;
     expect(events.map((e) => e.type)).toContain("backup.restore_point_restored");
 
-    // "Undo the last restore" restores the bookmark the restore returned.
+    // "Undo the last restore" goes back to right before it.
     const after = await t.request("GET", "/api/backups");
     expect(after.json.undoPointId).toBe(undo.id);
     const undone = await t.request(
@@ -297,7 +297,7 @@ describe("Settings → Backups: restore to a moment", () => {
     const after = await t.request("GET", "/api/backups");
     const undo = listRestorePoints(t.sqlite).find((p) => p.kind === "undo")!;
     expect(after.json.undoPointId).toBe(undo.id);
-    expect(undo.bookmark).toBe(await pitr.onNextSessionRestoreBookmark.mock.results[0]!.value);
+    expect(undo.bookmark).toBe(await pitr.getCurrentBookmark.mock.results[0]!.value);
     const undone = await t.request(
       "POST",
       "/api/backups/restore-points/restore",

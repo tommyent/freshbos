@@ -32,10 +32,10 @@ import {
   isRestorable,
   pitrConfigured,
   PitrUnavailableError,
-  scheduleRestore,
+  restoreAtNextStart,
   updateRestorePoint,
 } from "./restore-points";
-import type { RestoreCarry, RestorePoint } from "./restore-points";
+import type { RestorePoint } from "./restore-points";
 import { DAILY_LIMIT_MESSAGE, isDailyLimitError } from "../../db/daily-limit";
 import { rateLimitIp } from "../client-ip";
 
@@ -254,9 +254,8 @@ export type RecoveryInput = {
 export type RecoveryResponse = {
   status: number;
   body: Record<string, unknown>;
-  /** The route restarts the object (`ctx.abort()`), then hands it `carry`. */
+  /** The route restarts the object (`ctx.abort()`). */
   restart?: boolean;
-  carry?: RestoreCarry;
 };
 
 const FIFTEEN_MIN = 15 * 60 * 1000;
@@ -289,8 +288,6 @@ export async function handleRecovery(
     setupToken: string | null | undefined;
     hold: HoldStore | null;
     current: { appVersion: string; commit: string };
-    /** This object's name, stamped on the restore's carry (only it may take it). */
-    doName: string;
   },
 ): Promise<RecoveryResponse> {
   const codeKind = deps.setupToken ? "token" : "code";
@@ -401,7 +398,6 @@ export async function handleRecovery(
       },
     };
   if (!deps.sqlite) return { status: 500, body: { ...details, ok: false, error: "No database" } };
-  let carry: RestoreCarry;
   try {
     // The hold first: once the restore is scheduled, any restart applies it.
     await deps.hold?.put({
@@ -409,12 +405,8 @@ export async function handleRecovery(
       schemaVersion: point.schemaFrom,
       at: new Date().toISOString(),
     });
-    carry = await scheduleRestore(deps.sqlite, point, {
-      appVersion: state.appVersion,
-      by: null,
-      reason: "recovery",
-      doName: deps.doName,
-    });
+    // Nothing went out since the update: this object never started with it.
+    await restoreAtNextStart(deps.sqlite, point);
   } catch (err) {
     await deps.hold?.delete().catch(() => {});
     if (err instanceof PitrUnavailableError)
@@ -426,7 +418,6 @@ export async function handleRecovery(
   return {
     status: 200,
     restart: deps.hold !== null,
-    carry,
     body: {
       ...details,
       restored: true,

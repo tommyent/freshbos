@@ -1,6 +1,7 @@
 /**
- * A deleted business was restored: what came due while it was deleted is never billed, charged or
- * mailed to a client, not later either. Invoices, payments and expenses stay as they were; only what
+ * A deleted business was restored, or automatic billing waited for the owner after books from
+ * elsewhere were (src/server/backups/sending-log.ts): what came due meanwhile is never billed, charged
+ * or mailed to a client, not later either. Invoices, payments and expenses stay as they were; only what
  * comes next moves. Runs before the alarm is armed (src/server/runtime/deletion.ts), and running it
  * again changes nothing.
  */
@@ -17,19 +18,24 @@ import { resumeRecurringExpenses } from "./recurring-expenses";
 import { addDays, resumeTemplateSchedule, zonedMorning } from "./recurring";
 import { resumeRetainers } from "./retainers";
 
-/** `since`: when it was deleted. `at`: when its restore was asked for. */
+/** `since`: when it was deleted. `at`: when its restore was asked for. `why`: starts a sentence. */
 export function resumeBusiness({
   db,
   sqlite,
   recordEvent,
   since,
   at,
-}: Pick<AppServices, "db" | "sqlite" | "recordEvent"> & { since: Date; at: Date }): void {
+  why = "The business was deleted",
+}: Pick<AppServices, "db" | "sqlite" | "recordEvent"> & {
+  since: Date;
+  at: Date;
+  why?: string;
+}): void {
   // What has a time of its own.
-  stopPassedRetries({ db, sqlite, recordEvent }, at);
+  stopPassedRetries({ db, sqlite, recordEvent }, at, why);
   // The owner's own notices still go out.
   db.update(notificationEmails)
-    .set({ status: "skipped", lastError: "The business was deleted when this was due." })
+    .set({ status: "skipped", lastError: `${why} when this was due.` })
     .where(
       and(
         eq(notificationEmails.status, "pending"),

@@ -22,8 +22,8 @@ import { forwardAuthRequest, UNKNOWN_BUSINESS_RESPONSE } from "./directory/ident
 import type { Deletion } from "./runtime/deletion";
 import { handleRecovery, recoveryOpResult } from "./backups/recovery";
 import type { HoldStore, RecoveryInput, RecoveryState } from "./backups/recovery";
-import { applyRestoreCarry } from "./backups/restore-points";
-import type { RestoreCarry } from "./backups/restore-points";
+import { finishRestore } from "./backups/restore-points";
+import { markApplied, replacing } from "./backups/sending-log";
 import type { SerializedRequest } from "./auth/handler";
 import { executeOp } from "./ops/execute";
 import { invokeDirectory } from "./directory/service";
@@ -169,22 +169,21 @@ const databaseNamespace = {
             setupToken: backend().services.env.setupToken,
             hold: backend().hold ?? null,
             current: { appVersion: APP_VERSION, commit: APP_COMMIT },
-            doName: name,
           }),
         ),
-      // As FreshbosDatabaseDO: an object refuses a restart or carry meant for another one.
+      // As FreshbosDatabaseDO: an object refuses a restart meant for another one, and at its start
+      // takes what the directory keeps. These books don't really go back.
       restart: async (doName: string) => {
         if (doName !== name) return;
         backend().restarts = (backend().restarts ?? 0) + 1;
+        const { sqlite, recordEvent, directory } = backend().services;
+        const kept = await directory.keptRestore(name);
+        if (kept) {
+          markApplied(sqlite, "");
+          finishRestore(sqlite, kept, recordEvent);
+        }
+        Object.assign(replacing(sqlite), { on: false, restartBy: null });
         throw new Error("Durable Object reset because its code was updated");
-      },
-      afterRestore: async (carry: RestoreCarry) => {
-        if (carry.doName !== name) return;
-        applyRestoreCarry(
-          backend().services.sqlite,
-          rpcCopy(carry),
-          backend().services.recordEvent,
-        );
       },
       // The public demo (src/server/demo): the object's own lifecycle is in lifecycle.test.ts.
       startDemo: async ({ doName: _doName, ...input }: DemoSeedInput & { doName: string }) =>

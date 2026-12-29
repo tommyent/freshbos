@@ -34,7 +34,11 @@ import {
 } from "../../shared/money";
 import type { AppServices } from "../app-context";
 import { isRecord, stringOrNull } from "../app-helpers";
-import { isSavedChargePending, paypalCaptureUnknown } from "../payments/saved-cards";
+import {
+  isSavedChargePending,
+  paidBeforeRestore,
+  paypalCaptureUnknown,
+} from "../payments/saved-cards";
 import { rateLimit, resolvePublicToken } from "../services/auth-store";
 import { getBusinessProfile, readSettings } from "../settings-store";
 import { storedDocumentTotals } from "../../shared/stored-totals";
@@ -495,6 +499,7 @@ export function isInvoicePayable(
   if (isSavedChargePending(inv)) return false;
   // A PayPal capture whose answer was lost may have taken the money (#659).
   if (!opts.ignorePayPal && paypalCaptureUnknown(inv)) return false;
+  if (paidBeforeRestore(inv)) return false;
   // Online payments turned off for this invoice (its settings panel): the client pays another way.
   if (!invoiceOnlinePaymentsEnabled(inv)) return false;
   return invoiceOutstandingMinor(inv) > 0;

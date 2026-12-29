@@ -73,7 +73,7 @@ import { sendEmail } from "../services/email-service";
 import { appendSignature, resolveEmailTemplate, usesField } from "../../shared/email-templates";
 import { readRemindersSettings } from "./config";
 import { invoiceSchedule } from "../repositories/payment-schedule";
-import { paymentInProgress } from "../payments/saved-cards";
+import { paidBeforeRestore, paymentInProgress } from "../payments/saved-cards";
 import { isRecord } from "../app-helpers";
 
 /** Reminders and fees more than this many days late are skipped, not sent or charged. */
@@ -88,6 +88,10 @@ export type ReminderDeps = {
 };
 
 type InvoiceRow = typeof invoices.$inferSelect;
+
+/** Nothing asks for the money by itself: a payment is going through, or was made before a restore. */
+const collectionHeld = (inv: InvoiceRow): boolean =>
+  paymentInProgress(inv) || paidBeforeRestore(inv) !== null;
 
 export type StepKind = "reminder" | "late_fee";
 export type StepStatus = "sent" | "applied" | "skipped" | "failed";
@@ -318,7 +322,7 @@ function stepsFor(
     for (const p of steps)
       if (p.due === pause.due && p.date >= from) p.date = addDaysIso(p.date, days);
   }
-  const pending = paymentInProgress(inv);
+  const pending = collectionHeld(inv);
   if (claimed && pending !== Boolean(since)) {
     const first = steps
       .filter(
@@ -425,7 +429,7 @@ export function remindersPendingAt(
   for (const inv of openInvoices(db)) {
     const raw = isRecord(inv.rawJson) ? inv.rawJson : {};
     const paused =
-      isRecord(raw.collection_pause) && raw.collection_pause.since && paymentInProgress(inv);
+      isRecord(raw.collection_pause) && raw.collection_pause.since && collectionHeld(inv);
     for (const p of stepsFor(db, inv, today)) {
       if (claimed.has(key(inv.sourceId, p.kind, p.step, p.claimDate))) continue;
       if (p.date < oldest) continue; // too late: skipped when the invoice is next looked at
@@ -480,7 +484,7 @@ export async function runInvoiceSteps(
 
   const lateFee = normalizeLateFee(inv.lateFeeJson);
   const steps = stepsFor(deps.db, inv, today, claimed);
-  if (paymentInProgress(inv)) return results;
+  if (collectionHeld(inv)) return results;
   const due = steps.filter((p) => p.date <= today && !isClaimed(p));
 
   // Late fee
@@ -526,7 +530,7 @@ export async function runInvoiceSteps(
   // payment schedule that's per installment, so each installment still owed gets its own reminder even
   // when another's falls on the same day (FreshBooks sends each reminder for each scheduled payment).
   inv = load();
-  if (!inv || !isOpen(inv) || paymentInProgress(inv) || clientDeleted(deps.db, inv.clientSourceId))
+  if (!inv || !isOpen(inv) || collectionHeld(inv) || clientDeleted(deps.db, inv.clientSourceId))
     return results;
   const reminders = due
     .filter((s) => s.kind === "reminder")
@@ -539,7 +543,7 @@ export async function runInvoiceSteps(
   const latest = new Map<number, Planned>();
   for (const p of reminders) latest.set(p.installment ?? 0, p);
   for (const p of reminders) {
-    if (paymentInProgress(load() ?? inv)) break;
+    if (collectionHeld(load() ?? inv)) break;
     if (p !== latest.get(p.installment ?? 0) || p.date < oldest) {
       if (claim(deps.sqlite, inv, p, "skipped", "missed")) record(p, "skipped", "missed");
       continue;
@@ -586,7 +590,7 @@ export async function runRemindersStep(
   const due = openInvoices(deps.db).filter((inv) => {
     const steps = stepsFor(deps.db, inv, today, claimed);
     return (
-      !paymentInProgress(inv) &&
+      !collectionHeld(inv) &&
       steps.some(
         (p) => p.date <= today && !claimed.has(key(inv.sourceId, p.kind, p.step, p.claimDate)),
       )
@@ -1015,6 +1019,13 @@ export async function sendReminderNow(
     throw Object.assign(new Error("No reminder sent. A payment is still processing."), {
       status: 400,
     });
+  if (paidBeforeRestore(inv))
+    throw Object.assign(
+      new Error(
+        "No reminder sent. This invoice was paid before the books were restored: record the payment again, or say on the invoice that it wasn't paid.",
+      ),
+      { status: 400 },
+    );
   if (!isOpen(inv)) {
     const why = isDraft(inv)
       ? "it's a draft: send it first"
@@ -1042,7 +1053,7 @@ export function reminderStatus(deps: ReminderDeps, invoiceSourceId: string) {
     ? stepsFor(deps.db, inv, businessToday(loadReportBusinessInfo(deps.db)))
     : [];
   return {
-    open: isOpen(inv) && !paymentInProgress(inv),
+    open: isOpen(inv) && !collectionHeld(inv),
     planned: planned.map((p) => ({
       ...p,
       run:

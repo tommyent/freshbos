@@ -14,7 +14,6 @@ import type { OpInput, OpName, OpOutput } from "./ops";
 import { UNKNOWN_BUSINESS } from "./ops/types";
 import type { OpResult, RequestMeta } from "./ops/types";
 import type { StreamedOpResult } from "./streamed-result";
-import type { RestoreCarry } from "./backups/restore-points";
 import type { FreshbosDatabaseDO } from "./runtime/database-do";
 import { loadRuntimeConfig } from "./runtime/env";
 import { safeEqual } from "./security/passwords";
@@ -247,28 +246,19 @@ async function routedCall<K extends OpName>(
 }
 
 /**
- * Restarts the database object, which applies a restore set with `onNextSessionRestoreBookmark`,
- * then hands the restarted object what the restore rolled back (the restore points list) and the
- * activity log entry. Never throws: the restore happens whatever the follow-up does.
+ * Restarts the database object, which applies a restore set with `onNextSessionRestoreBookmark`.
+ * What the replaced books hand on, it takes from the directory (settleRestore). Never throws.
  */
-export async function restartWithRestore(
+export async function restartForRestore(
   target: Pick<BusinessTarget, "doName"> | null,
-  carry: RestoreCarry | null,
 ): Promise<void> {
   // The object whose op scheduled the restore (businessOfResult), never one worked out again from
   // the request: that may name another business than the one the op ran in.
   if (!target) return;
-  const stub = databaseStub(target.doName);
   try {
-    await stub.restart(carry?.doName ?? target.doName);
+    await databaseStub(target.doName).restart(target.doName);
   } catch {
     // Expected: ctx.abort() ends the call.
-  }
-  if (!carry) return;
-  try {
-    await stub.afterRestore(carry);
-  } catch (err) {
-    console.error("Recording the restore on the restarted database failed", err);
   }
 }
 
