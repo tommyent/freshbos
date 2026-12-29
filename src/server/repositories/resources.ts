@@ -18256,6 +18256,12 @@ function executeSyncResourceAction(
         resource === "creditNotes" ? sourceId : str(body.creditNoteSourceId ?? body.creditid);
 
       let availableMinor: number | undefined;
+      // What went toward invoices that a restore took away (src/server/backups/sending-log.ts): only
+      // a person applies that part again.
+      const usedBefore = (cn: { rawJson: unknown }) =>
+        options.allowDraftInvoice && isRecord(cn.rawJson)
+          ? toMinor(num(cn.rawJson.used_before_restore), 3)
+          : 0;
       if (!creditNoteSourceId && inv.clientSourceId) {
         const issueDate = options.allowDraftInvoice && str(body.date);
         const availableCredit = db
@@ -18276,20 +18282,22 @@ function executeSyncResourceAction(
                 (inv.currencyCode || baseCurrency).toUpperCase()
             )
               return false;
-            // It went toward an invoice before the books were restored (src/server/backups/sending-log.ts).
-            if (options.allowDraftInvoice && isRecord(cn.rawJson) && cn.rawJson.used_before_restore)
-              return false;
-            if (!issueDate) return true;
-            if (cn.date && cn.date.slice(0, 10) > issueDate) return false;
-            availableMinor = overpaymentInvoiceSourceId(cn)
-              ? availableOverpayment(
-                  db,
-                  cn,
-                  creditPayments(db, cn),
-                  cn.currencyCode || baseCurrency,
-                  issueDate,
-                )
-              : undefined;
+            const before = usedBefore(cn);
+            availableMinor = before ? toMinor(num(cn.amount), 3) - before : undefined;
+            if (issueDate) {
+              if (cn.date && cn.date.slice(0, 10) > issueDate) return false;
+              if (overpaymentInvoiceSourceId(cn))
+                availableMinor = Math.min(
+                  availableMinor ?? Infinity,
+                  availableOverpayment(
+                    db,
+                    cn,
+                    creditPayments(db, cn),
+                    cn.currencyCode || baseCurrency,
+                    issueDate,
+                  ),
+                );
+            }
             return availableMinor === undefined || availableMinor > 0;
           });
         creditNoteSourceId = availableCredit?.sourceId ?? null;
@@ -18375,6 +18383,17 @@ function executeSyncResourceAction(
       if (!isRealIsoDate(applyDate))
         throw httpError(400, "Enter the date the credit is applied as YYYY-MM-DD");
 
+      const before = usedBefore(cn);
+      if (before)
+        db.update(creditNotes)
+          .set({
+            rawJson: {
+              ...(cn.rawJson as Record<string, unknown>),
+              used_before_restore: fmt2(fromMinor(before, 3) + applyAmount, applyCurrency),
+            },
+          })
+          .where(eq(creditNotes.sourceId, cn.sourceId))
+          .run();
       const payment = createTypedResource(db, "payments", {
         invoiceSourceId: inv.sourceId,
         clientSourceId: links.clientSourceId,

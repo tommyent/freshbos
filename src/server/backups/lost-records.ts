@@ -193,7 +193,14 @@ export function stillLost(sqlite: SqliteDatabase, lost: LostRecord[]): LostRecor
         .all(first) as Array<{ change: string }>
     ).map((e) => e.change),
   );
-  return lost.filter((r) => !here.has(`${r.at} ${r.sourceId}`));
+  const exists = (r: LostRecord) =>
+    LISTED[r.resource] &&
+    sqlite
+      .prepare(`SELECT 1 FROM ${LISTED[r.resource]!.table} WHERE source_id = ?`)
+      .get(r.sourceId);
+  return lost
+    .filter((r) => !here.has(`${r.at} ${r.sourceId}`))
+    .map((r) => (r.change === "new" && exists(r) ? { ...r, change: "changed" } : r));
 }
 
 /** What was made, changed or deleted after `since` (ISO), oldest first. */

@@ -119,7 +119,7 @@ export function highestNumbers(
       highest.delete(shape);
       highest.set(
         shape,
-        before && Number(before.digits) >= Number(parts.digits)
+        before && BigInt(before.digits) >= BigInt(parts.digits)
           ? before
           : { digits: parts.digits, number: number.trim() },
       );
@@ -206,12 +206,11 @@ export function nextDocumentNumber(
     .from(c.table)
     .where(and(...conditions))
     .get();
-  const max = Math.max(
-    Number(row?.max ?? 0),
-    ...lost.filter((n) => n.prefix === prefix && n.suffix === suffix).map((n) => Number(n.digits)),
-  );
-  const highest = Number.isSafeInteger(max) && max > 0 ? BigInt(max) : 0n;
-  const base = highest > BigInt(digits) ? highest : BigInt(digits);
+  const max = Number(row?.max ?? 0);
+  const base = [
+    Number.isSafeInteger(max) ? BigInt(max) : 0n,
+    ...lost.filter((n) => n.prefix === prefix && n.suffix === suffix).map((n) => BigInt(n.digits)),
+  ].reduce((a, b) => (a > b ? a : b), BigInt(digits));
   let candidate = `${prefix}${(base + 1n).toString().padStart(digits.length, "0")}${suffix}`;
   // Rarely needed (a number longer than an integer, or one of another shape in the way).
   for (let i = 0; i < 100 && documentNumberInUse(db, kind, candidate); i++)

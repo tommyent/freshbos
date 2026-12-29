@@ -41,7 +41,7 @@ import {
   replacingBooks,
   stopWaiting,
 } from "../backups/sending-log";
-import { resumeBusiness } from "../recurring/resume-business";
+import { resumeBusiness, tomorrow } from "../recurring/resume-business";
 import { randomToken } from "../security/passwords";
 import { FreshAuthInput, requireFreshOwnerAuth, requireOwnerSession } from "./fresh-auth";
 import { ExportTableInput, exportTablePage, listExportTables } from "./admin";
@@ -192,6 +192,7 @@ export const startBilling = defineOp({
         recordEvent: ctx.services.recordEvent,
         since: new Date(Date.parse(since) - 86_400_000),
         at: new Date(),
+        next: tomorrow(ctx.db),
         why: "Automatic billing was waiting for you after a restore",
       });
     })();

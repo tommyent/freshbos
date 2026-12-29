@@ -25,17 +25,26 @@ export function firstDateAfter(db: AppServices["db"], time: Date): string {
   return zonedMorning(day, timezone) > time.getTime() ? day : addDays(day, 1);
 }
 
-/** `since`: when it was deleted. `at`: when its restore was asked for. `why`: starts a sentence. */
+/** Today's work may run right after midnight, and again until it's done: from here on it hasn't yet. */
+export const tomorrow = (db: AppServices["db"]): string =>
+  addDays(todayISO(loadReportBusinessInfo(db).timezone), 1);
+
+/**
+ * `since`: when it was deleted. `at`: when its restore was asked for. `next`: the first date that's
+ * billed again. `why`: starts a sentence.
+ */
 export function resumeBusiness({
   db,
   sqlite,
   recordEvent,
   since,
   at,
+  next = firstDateAfter(db, at),
   why = "The business was deleted",
 }: Pick<AppServices, "db" | "sqlite" | "recordEvent"> & {
   since: Date;
   at: Date;
+  next?: string;
   why?: string;
 }): void {
   // What has a time of its own.
@@ -53,7 +62,7 @@ export function resumeBusiness({
     .run();
   setMeta(sqlite, REOPENED_AT_KEY, at.toISOString());
 
-  const [from, next] = [firstDateAfter(db, since), firstDateAfter(db, at)];
+  const from = firstDateAfter(db, since);
   if (from === next) return;
   // As if each template had been deleted. A paused one skips the dates it missed by itself.
   for (const { sourceId } of db

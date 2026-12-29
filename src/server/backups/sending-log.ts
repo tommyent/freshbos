@@ -26,7 +26,7 @@ import type { AppServices } from "../app-context";
 import { OpError } from "../ops/types";
 import { dueProfiles, resumeTemplateSchedule } from "../recurring/recurring";
 import { dueRetainers, resumeRetainers } from "../recurring/retainers";
-import { firstDateAfter } from "../recurring/resume-business";
+import { firstDateAfter, tomorrow } from "../recurring/resume-business";
 import { highestNumbers, LOST_NUMBERS } from "../repositories/document-numbers";
 import { perDatabase } from "../runtime/per-database";
 import { deleteMeta, getMeta, setMeta } from "../services/auth-store";
@@ -115,6 +115,9 @@ const CARRIED: Array<{ table: string; where: string; parent?: [column: string, t
   },
 ];
 
+/** What emails that wait in notification_emails are about. */
+const MAILED = ["invoices", "estimates", "credit_notes", "payments"];
+
 /** Agreements that were out for signature, with who signed them and when. */
 const AGREEMENT_TABLES = [
   ["agreements", "source_id"],
@@ -171,6 +174,10 @@ const BILLED = {
 } as const;
 const BILLED_TABLES = ["time_entries", "expenses"] as const;
 const BILLED_BEFORE = "json_extract(raw_json, '$.billed_before_restore') IS NOT NULL";
+/** On an invoice that never went out (isDraftInvoice in src/server/repositories). */
+const ON_DRAFT = `invoice_source_id IN (SELECT source_id FROM invoices WHERE
+  CASE WHEN COALESCE(display_status, '') != '' THEN lower(display_status) = 'draft'
+    ELSE 'draft' IN (lower(status), lower(v3_status)) END)`;
 
 const HAS_AUDIT =
   "(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.audit.action') END) IS NOT NULL";
@@ -241,12 +248,11 @@ export function takeSendingLog({ db, sqlite }: Books, to: string): SendingLog {
     );
   const schedule = (table: ScheduleTable) =>
     read(table, [], () => {
-      // Not seen to yet: it failed, or this morning's work hasn't run.
-      const from = firstDateAfter(db, new Date(now));
+      // Not seen to yet: it failed, also when that was today, or this morning's work hasn't run.
       const due = new Map(
         table === "retainers"
-          ? dueRetainers(db, from).map((r) => [r.sourceId, r.nextIssueDate!.slice(0, 10)])
-          : dueProfiles(db, from).map((p) => [p.sourceId, p.nextDate!]),
+          ? dueRetainers(db, tomorrow(db)).map((r) => [r.sourceId, r.nextIssueDate!.slice(0, 10)])
+          : dueProfiles(db, tomorrow(db)).map((p) => [p.sourceId, p.nextDate!]),
       );
       return all<{ id: string; made: number }>(
         sqlite,
@@ -257,7 +263,8 @@ export function takeSendingLog({ db, sqlite }: Books, to: string): SendingLog {
     read(table, [], () =>
       all<{ id: string }>(
         sqlite,
-        `SELECT source_id AS id FROM ${table} WHERE ${BILLED[table]} OR ${BILLED_BEFORE}`,
+        `SELECT source_id AS id FROM ${table}
+         WHERE (${BILLED[table]} AND COALESCE(${ON_DRAFT}, 0) = 0) OR ${BILLED_BEFORE}`,
       ).map((r) => r.id),
     );
   const own: Omit<BooksLog, "damaged"> = {
@@ -376,7 +383,7 @@ export function applySendingLog(
     ))
       addLost(found, r);
     const lost = [...found.values()];
-    const left = [...others, ...ours.map((one) => writeBooks({ db, sqlite }, one, lost))].filter(
+    const left = [...others, ...ours.map((one) => writeBooks({ db, sqlite }, one))].filter(
       (one) =>
         one.invoices.length ||
         one.credits.length ||
@@ -403,7 +410,7 @@ function sameBooks(sqlite: SqliteDatabase, log: BooksLog): boolean {
 }
 
 /** Returns what has no place in these books: they don't have the invoice, template, ... it's about. */
-function writeBooks({ db, sqlite }: Books, log: BooksLog, lost: LostRecord[]): BooksLog {
+function writeBooks({ db, sqlite }: Books, log: BooksLog): BooksLog {
   const left: BooksLog = {
     at: log.at,
     early: log.early,
@@ -418,16 +425,17 @@ function writeBooks({ db, sqlite }: Books, log: BooksLog, lost: LostRecord[]): B
     lost: [],
     damaged: false,
   };
-  const gone = new Set(
-    lost.filter((r) => r.change === "new").map((r) => `${r.resource} ${r.sourceId}`),
-  );
+  const here = new Map(MAILED.map((table) => [table, idsOf(sqlite, table)]));
+  /** An email that's still to go out, about something that's gone. */
+  const pointless = (row: Row) =>
+    row.status === "pending" &&
+    here.get(`${row.entity_type}s`)?.has(String(row.entity_source_id)) === false;
   for (const { table, parent } of CARRIED) {
     const there = parent && idsOf(sqlite, parent[1]);
     left.rows[table] = [];
     for (const row of log.rows[table] ?? []) {
       if (there && !there.has(String(row[parent![0]]))) left.rows[table].push(row);
-      // An email about something that's gone.
-      else if (row.status === "pending" && gone.has(`${row.entity_type}s ${row.entity_source_id}`))
+      else if (pointless(row))
         replaceRow(sqlite, table, { ...row, status: "skipped", last_error: SKIPPED });
       else replaceRow(sqlite, table, row);
     }
@@ -555,15 +563,16 @@ function writeBilled(sqlite: SqliteDatabase, table: BilledTable, ids: string[]):
 
 /** Clients have the documents that are gone: the next one gets a number after theirs. */
 function keepNumbers(sqlite: SqliteDatabase, logs: BooksLog[]): void {
-  const here = highestNumbers(sqlite);
   const given = highestNumbers(
     sqlite,
     logs.map((log) => log.numbers),
   );
+  for (const kind of Object.keys(given)) deleteMeta(sqlite, `${LOST_NUMBERS}${kind}`);
+  // Without what an earlier restore kept: just the documents that are here.
+  const here = highestNumbers(sqlite);
   for (const [kind, numbers] of Object.entries(given)) {
     const higher = numbers.filter((number) => !here[kind]?.includes(number));
     if (higher.length) setMeta(sqlite, `${LOST_NUMBERS}${kind}`, JSON.stringify(higher));
-    else deleteMeta(sqlite, `${LOST_NUMBERS}${kind}`);
   }
 }
 
