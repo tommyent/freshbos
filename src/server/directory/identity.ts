@@ -23,6 +23,7 @@ import {
   activateInvitedMember,
   getPrimaryBusiness,
   getTeamMemberByUserId,
+  inviteAgain,
   listTeamMembers,
   touchLastLogin,
   updateTeamMemberRecord,
@@ -575,12 +576,13 @@ export function createIdentity(deps: Deps) {
     },
     /** After these books went back: their members' sign-ins, if a backup file replaced them since. */
     async returnSignIns() {
-      await dir.returnSignIns(
+      const gone = await dir.returnSignIns(
         await businessId(),
         getMeta(deps.sqlite, SIGN_INS_KEY) ?? "",
         memberIds(deps.db),
         inactiveMemberIds(deps.db),
       );
+      for (const person of gone) inviteAgain(deps.db, person);
     },
     getOidcConfig: () => dir.getOidcConfig(),
     getOidcPublicStatus: () => dir.getOidcPublicStatus(),

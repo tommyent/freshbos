@@ -405,7 +405,14 @@ export const restoreMoment = defineOp({
         "That's more than 30 days ago, the longest Cloudflare keeps. Pick a later moment.",
       );
     const { createdAt } = await goBack(ctx, userSourceId, "moment", () =>
-      bookmarkForTime(ctx.sqlite, at),
+      bookmarkForTime(ctx.sqlite, at).catch((err: unknown) => {
+        if (err instanceof PitrUnavailableError) throw err;
+        console.error(`[${APP_NAME}] Cloudflare has nothing from ${input.at}:`, String(err));
+        throw new OpError(
+          502,
+          "Cloudflare doesn't have the books from that moment, for example because this business was only just added. Pick a later one. Nothing was changed.",
+        );
+      }),
     );
     return { ok: true as const, moment: createdAt };
   },

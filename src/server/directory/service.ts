@@ -2752,15 +2752,15 @@ export class DirectoryService {
   /**
    * The books went back, to when their sign-ins were `id`. What the backup files restored since
    * changed about them is undone. What people changed themselves stays: a new password, or that
-   * someone was removed or a token revoked.
+   * someone was removed or a token revoked. Returns who of these books has no way in any more.
    */
   returnSignIns(
     businessId: string,
     id: string,
     memberIds: string[],
     inactiveIds: string[] = [],
-  ): void {
-    this.sqlite.transaction(() => {
+  ): string[] {
+    return this.sqlite.transaction(() => {
       this.undoFiles(businessId, id, memberIds);
       // Who works here is up to the books. Someone they don't know is back when they go forward again.
       const set = this.sqlite.prepare(
@@ -2770,6 +2770,8 @@ export class DirectoryService {
         if (memberIds.includes(person) && !inactiveIds.includes(person))
           set.run("active", person, businessId, "inactive");
         else set.run("inactive", person, businessId, "active");
+      const there = new Set(this.memberIds(businessId));
+      return memberIds.filter((person) => !there.has(person));
     })();
   }
 

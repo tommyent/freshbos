@@ -47,7 +47,7 @@ type BackupsStatus = {
   restorePoints: RestorePoint[];
   undoPointId: number | null;
   updatePointId: number | null;
-  lastRestore: { at: string; restoredTo: string; lost: LostRecord[] } | null;
+  lastRestore: { at: string; restoredTo: string; lost: LostRecord[]; more: boolean } | null;
   books: string | null;
   billingWaits: boolean;
   twoFactorRequired: boolean;
@@ -374,16 +374,17 @@ function BillingWaits({ onDone }: { onDone: () => unknown }) {
 const SHOWN = 10;
 
 /** What the last restore took away, for the owner to enter again. */
-/** The most the books keep of it (src/server/backups/lost-records.ts). */
-const MAX_LOST = 5000;
 
 function LostList({
   restoredTo,
   lost,
+  more,
   onDone,
 }: {
   restoredTo: string;
   lost: LostRecord[];
+  /** There was more than the books keep. */
+  more: boolean;
   onDone: () => unknown;
 }) {
   const [showAll, setShowAll] = useState(false);
@@ -398,9 +399,9 @@ function LostList({
         What was entered since {formatDate(toLocalInput(new Date(restoredTo)))}
       </h2>
       <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
-        The books went back to {formatWhen(restoredTo)}, so these aren't in them any more. Enter
-        again what you need. Clients aren't sent or charged again what already went out.
-        {lost.length >= MAX_LOST ? ` These are the newest ${MAX_LOST}.` : ""}
+        The books went back to about {formatWhen(restoredTo)}, so these aren't in them any more.
+        Enter again what you need. Clients aren't sent or charged again what already went out.
+        {more ? " There was more: these are the newest." : ""}
       </p>
       <div style={{ overflowX: "auto" }}>
         <table className="table" style={{ width: "100%" }}>
@@ -599,7 +600,7 @@ function ConfirmDialog({
             <strong>{formatWhen(backTo!)}</strong>. You can undo it afterwards. {APP_NAME} restarts;
             you may need to sign in again.
             {pending.kind === "moment"
-              ? ` If ${APP_NAME} was updated since then, the update runs again on the restored data.`
+              ? ` Cloudflare can go back a few minutes further: the list you get afterwards has what was entered then too. If ${APP_NAME} was updated since, the update runs again on the restored data.`
               : undo
                 ? ""
                 : " Roll the Worker back to the version before the update first, or the update runs again."}

@@ -368,6 +368,7 @@ describe("Settings → Backups: restore to a moment", () => {
       ip(),
     );
     expect(res.status).toBe(502);
+    expect(res.json.error).toContain("Pick a later one");
     expect(pitr.onNextSessionRestoreBookmark).not.toHaveBeenCalled();
     expect(t.backend.restarts ?? 0).toBe(0);
   });

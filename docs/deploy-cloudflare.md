@@ -254,9 +254,11 @@ or one of your backup codes, which is then used up):
     two-factor settings live in a separate login directory and stay as they
     are, unless a backup file was restored since: then what that file changed
     about them is undone. Files in R2 stay as they are.
-  - Cloudflare finds the nearest point it has, so the result is _about_ the
-    moment you picked. Times within a few minutes of the 30-day edge are
-    refused, since the history may expire before the restore runs.
+  - Cloudflare keeps a point every few minutes and goes back to the last one
+    before the moment you picked. What was entered in between is on the list
+    you get afterwards. A moment before its first point, such as right after
+    you added the business, is refused, and so are times within a few minutes
+    of the 30-day edge, since the history may expire before the restore runs.
   - If BosBooks was updated since that moment, the update's database changes
     run again on the restored data when it restarts.
 - **Undo the last restore** goes back to just before the last restore, of

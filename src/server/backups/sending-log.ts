@@ -30,7 +30,7 @@ import { tomorrow } from "../recurring/resume-business";
 import { highestNumbers, LOST_NUMBERS } from "../repositories/document-numbers";
 import { perDatabase } from "../runtime/per-database";
 import { deleteMeta, getMeta, setMeta } from "../services/auth-store";
-import { addLost, lostSince, MAX_LOST, stillLost } from "./lost-records";
+import { changesSince, eachOnce, MAX_LOST, stillLost } from "./lost-records";
 import type { LostRecord } from "./lost-records";
 
 type Row = Record<string, unknown>;
@@ -300,7 +300,11 @@ export function takeSendingLog({ db, sqlite }: Books, to: string): SendingLog {
     numbers: read("invoices", {}, () => highestNumbers(sqlite)),
     waits: read("app_meta", null, () => billingWaitsSince(sqlite)),
     lost: read("app_events", [], () =>
-      [...(lastRestore(sqlite)?.lost ?? []), ...lostSince(sqlite, to)].slice(-MAX_LOST),
+      // Cloudflare can go back to minutes before `to`: the restored books say which of these are lost.
+      [
+        ...(getLong<LastRestore>(sqlite, LAST_RESTORE_KEY)?.lost ?? []),
+        ...changesSince(sqlite, new Date(Date.parse(to) - MARGIN_MS).toISOString()),
+      ].slice(-MAX_LOST),
     ),
   };
   const left = read("app_meta", [], () => getLong<BooksLog[]>(sqlite, LEFT_KEY) ?? []);
@@ -376,13 +380,10 @@ export function applySendingLog(
     // Between two restores of the same books, a file of another business may have been restored.
     const [ours, others] = [[], []] as [BooksLog[], BooksLog[]];
     for (const one of log.logs) (sameBooks(sqlite, one) ? ours : others).push(one);
-    const found = new Map<string, LostRecord>();
-    for (const r of stillLost(
+    const lost = stillLost(
       sqlite,
       ours.flatMap((one) => one.lost),
-    ))
-      addLost(found, r);
-    const lost = [...found.values()];
+    );
     const left = [...others, ...ours.map((one) => writeBooks({ db, sqlite }, one))].filter(
       (one) =>
         one.invoices.length ||
@@ -500,7 +501,7 @@ function writeSchedule(
   sqlite
     .prepare(
       `UPDATE ${table} SET ${s.set}, status = CASE WHEN v.ended THEN '${s.ended}' ELSE status END
-       FROM (SELECT ? AS next, ? AS made, ? AS ended, ? AS id) v WHERE source_id = v.id`,
+       FROM (SELECT ? AS next, CAST(? AS INTEGER) AS made, ? AS ended, ? AS id) v WHERE source_id = v.id`,
     )
     .run(ended ? null : copy.next, made, ended ? 1 : 0, since.id);
   // As one that was deleted meanwhile. A paused one skips the dates it missed by itself.
@@ -603,10 +604,15 @@ export function waitForOwner(sqlite: SqliteDatabase, since: string): void {
 // What's lost, for the owner to enter again
 // ---------------------------------------------------------------------------
 
+/** The books keep every change that's lost: another restore may have some of them. */
 export type LastRestore = { at: string; restoredTo: string; lost: LostRecord[] };
 
-export const lastRestore = (sqlite: SqliteDatabase): LastRestore | null =>
-  getLong<LastRestore>(sqlite, LAST_RESTORE_KEY);
+/** The list as the owner sees it, or null when there's nothing on it. `more`: it's cut. */
+export function lastRestore(sqlite: SqliteDatabase): (LastRestore & { more: boolean }) | null {
+  const last = getLong<LastRestore>(sqlite, LAST_RESTORE_KEY);
+  const lost = eachOnce(last?.lost ?? []);
+  return last && lost.length ? { ...last, lost, more: last.lost.length >= MAX_LOST } : null;
+}
 
 export const forgetLastRestore = (sqlite: SqliteDatabase): void =>
   setLong(sqlite, LAST_RESTORE_KEY, null);

@@ -22,7 +22,7 @@ import { configureEmailBinding } from "../services/email-service";
 import type { EmailBinding } from "../services/email-service";
 import { writeSettingsSection } from "../settings-store";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
-import { createTeamMemberRecord } from "../services/auth-service";
+import { createTeamMemberRecord, listTeamMembers } from "../services/auth-service";
 
 vi.mock("cloudflare:sockets", () => ({ connect: () => null }));
 const { FreshbosDatabaseDO } = await import("./database-do");
@@ -1627,6 +1627,59 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     expect(await lost()).toMatchObject([{ name: "Initech Example", change: "changed" }]);
   });
 
+  it("lists what's gone from the point Cloudflare went back to, not from the moment asked for", async () => {
+    const b = await business();
+    await b.signIn();
+    const add = async (organization: string) => {
+      const res = (await b.call("POST", "resources.create", {
+        resource: "clients",
+        body: { organization, email: "ap@example.com" },
+      })) as Row;
+      expect(res, JSON.stringify(res)).toMatchObject({ ok: true });
+      return b.rows("clients").find((c) => c.organization === organization)!.sourceId as string;
+    };
+    const stays = await add("Hooli");
+    // Cloudflare's last point before the moment.
+    await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-05T15:03:00Z"));
+    await add("Initech");
+    vi.setSystemTime(new Date("2027-01-05T15:08:00Z"));
+    const removed = await b.call("DELETE", "resources.delete", {
+      resource: "clients",
+      sourceId: stays,
+    });
+    expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true });
+    vi.setSystemTime(new Date("2027-01-05T15:20:00Z"));
+    await b.goBack({ at: "2027-01-05T15:05:00.000Z" });
+    const { lastRestore } = await b.backups();
+    expect(lastRestore.lost).toMatchObject([
+      { name: "Initech", change: "new" },
+      { name: "Hooli", change: "deleted" },
+    ]);
+  });
+
+  it("lists a record as deleted that these books have, also after going back too far first", async () => {
+    const b = await business();
+    const start = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    await b.signIn();
+    await b.call("POST", "resources.create", {
+      resource: "clients",
+      body: { organization: "Initech", email: "ap@initech.example.com" },
+    });
+    const { sourceId } = b.rows("clients").find((c) => c.organization === "Initech")!;
+    const between = await b.save("a moment");
+    vi.setSystemTime(new Date("2027-01-07T15:00:00Z"));
+    await b.call("DELETE", "resources.delete", { resource: "clients", sourceId });
+    vi.setSystemTime(new Date("2027-01-08T15:00:00Z"));
+    await start();
+    expect((await b.backups()).lastRestore).toBeNull();
+    await between();
+    expect((await b.backups()).lastRestore.lost).toMatchObject([
+      { name: "Initech", change: "deleted" },
+    ]);
+  });
+
   it("can still be undone when the earlier books were updated on the way back", async () => {
     const b = await business();
     b.t.sqlite.prepare("DELETE FROM schema_migrations WHERE id >= 73").run();
@@ -1970,6 +2023,45 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     expect(await login(pat.email, "Pats-password-1")).toBe(401);
     expect(secondFactor()).toBeUndefined();
     expect(await login(lee.email, "Lees-password-1")).toBe(200);
+  });
+
+  it("invites someone again who was deleted since: their login is gone", async () => {
+    const { b, lee, login } = await team();
+    expect(await login(lee.email, "Lees-password-1")).toBe(200);
+    // From an import: never had a login.
+    const profile = { firstName: "Kim", email: "kim@example.com", role: "employee" };
+    const kim = createTeamMemberRecord(b.t.db, profile, { status: "Active" }).userSourceId;
+    await b.save("a moment");
+    const at = new Date().toISOString();
+    const member = (id = lee.id) =>
+      listTeamMembers(b.t.db).find((m) => m.userSourceId === id) as unknown as Row;
+    const { sourceId } = member();
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    await b.signIn();
+    expect(await b.call("DELETE", "team.remove", { sourceId })).toMatchObject({ ok: true });
+    vi.setSystemTime(new Date("2027-01-07T15:00:00Z"));
+    await b.goBack({ at });
+    expect(member()).toMatchObject({ status: "Invited", hasPassword: false });
+    expect(member(kim)).toMatchObject({ status: "Active" });
+    expect(await login(lee.email, "Lees-password-1")).toBe(401);
+
+    await b.signIn();
+    // Without email the owner gets the link.
+    configureEmailBinding(null);
+    const invited = (await b.call("POST", "team.invite", { sourceId, body: {} })) as Row;
+    expect(invited, JSON.stringify(invited)).toMatchObject({ ok: true });
+    const token = new URL(invited.data.inviteUrl).searchParams.get("reset");
+    const password = "Lees-password-2";
+    const set = await b.t.request("POST", "/api/auth/reset-password", { token, password });
+    expect(set.status, JSON.stringify(set)).toBe(200);
+    expect(await login(lee.email, password)).toBe(200);
+    expect(member()).toMatchObject({ status: "Active" });
+
+    // Going forward again: deleted, as they were.
+    const { undoPointId } = await b.backups();
+    await b.goBack({ id: undoPointId });
+    expect(member()).toMatchObject({ status: "Deleted" });
+    expect(await login(lee.email, password)).toBe(403);
   });
 
   it("gives everyone their sign-in back, also when they were added again by hand meanwhile", async () => {

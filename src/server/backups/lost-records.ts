@@ -22,7 +22,7 @@ export type LostRecord = {
   currency: string | null;
 };
 
-/** shortcut: the list the books keep has the newest 5,000; page it when someone enters more in 30 days. */
+/** shortcut: the books keep the newest 5,000 changes; page the list when someone makes more in 30 days. */
 export const MAX_LOST = 5000;
 
 const clientOf = (id: string) =>
@@ -169,17 +169,21 @@ const field = (path: string) =>
   `COALESCE(json_extract(payload_json, '$.audit.${path}'), json_extract(payload_json, '$.${path}'))`;
 
 /** Each record once, as it was last. */
-export function addLost(found: Map<string, LostRecord>, r: LostRecord): void {
-  const key = `${r.resource} ${r.sourceId || `${r.kind} ${r.at}`}`;
-  // Made since and changed after that: still new.
-  const isNew = found.get(key)?.change === "new";
-  found.delete(key);
-  // Made and deleted since: nothing is lost.
-  if (isNew && r.change === "deleted") return;
-  found.set(key, { ...r, change: isNew ? "new" : r.change });
+export function eachOnce(changes: LostRecord[]): LostRecord[] {
+  const found = new Map<string, LostRecord>();
+  for (const r of changes) {
+    const key = `${r.resource} ${r.sourceId || `${r.kind} ${r.at}`}`;
+    // Made since and changed after that: still new.
+    const isNew = found.get(key)?.change === "new";
+    found.delete(key);
+    // Made and deleted since: nothing is lost.
+    if (isNew && r.change === "deleted") continue;
+    found.set(key, { ...r, change: isNew ? "new" : r.change });
+  }
+  return [...found.values()];
 }
 
-/** Without the ones whose change these books have. */
+/** Without the changes these books have. */
 export function stillLost(sqlite: SqliteDatabase, lost: LostRecord[]): LostRecord[] {
   if (!lost.length) return [];
   const first = lost.reduce((at, r) => (r.at < at ? r.at : at), lost[0]!.at);
@@ -193,46 +197,42 @@ export function stillLost(sqlite: SqliteDatabase, lost: LostRecord[]): LostRecor
         .all(first) as Array<{ change: string }>
     ).map((e) => e.change),
   );
-  const exists = (r: LostRecord) =>
-    LISTED[r.resource] &&
-    sqlite
-      .prepare(`SELECT 1 FROM ${LISTED[r.resource]!.table} WHERE source_id = ?`)
-      .get(r.sourceId);
-  return lost
-    .filter((r) => !here.has(`${r.at} ${r.sourceId}`))
-    .map((r) => (r.change === "new" && exists(r) ? { ...r, change: "changed" } : r));
+  return lost.filter((r) => !here.has(`${r.at} ${r.sourceId}`));
 }
 
-/** What was made, changed or deleted after `since` (ISO), oldest first. */
-export function lostSince(sqlite: SqliteDatabase, since: string): LostRecord[] {
+/** What going back to how the books were at `since` (ISO) loses. */
+export const lostSince = (sqlite: SqliteDatabase, since: string): LostRecord[] =>
+  eachOnce(changesSince(sqlite, since));
+
+/** Every change after `since` (ISO), oldest first, with what its record says now. */
+export function changesSince(sqlite: SqliteDatabase, since: string): LostRecord[] {
   const events = sqlite
     .prepare(
       `SELECT type, received_at AS at, ${field("resource")} AS resource, ${field("sourceId")} AS id,
          json_extract(payload_json, '$.audit.action') AS action
-       FROM app_events WHERE received_at > ? AND json_valid(payload_json) ORDER BY id`,
+       FROM app_events WHERE received_at > ? AND json_valid(payload_json) ORDER BY app_events.id`,
     )
     .all(since) as Array<Record<"type" | "at" | "resource" | "id" | "action", string | null>>;
 
-  const found = new Map<string, LostRecord>();
+  const changes: LostRecord[] = [];
   for (const e of events) {
     const at = e.at!;
     const blank = { number: null, name: "", date: at.slice(0, 10), amount: null, currency: null };
     if (IMPORTS[e.type!]) {
       const kind = IMPORTS[e.type!]!;
-      addLost(found, { ...blank, resource: "import", sourceId: "", change: "new", at, kind });
+      changes.push({ ...blank, resource: "import", sourceId: "", change: "new", at, kind });
       continue;
     }
     const change =
       CHANGES[(e.action ?? e.type!.slice(e.type!.lastIndexOf(".") + 1)) as keyof typeof CHANGES];
     if (!change || !e.resource || !e.id || !LISTED[e.resource]) continue;
     const { kind } = LISTED[e.resource]!;
-    addLost(found, { ...blank, resource: e.resource, sourceId: String(e.id), change, at, kind });
+    changes.push({ ...blank, resource: e.resource, sourceId: String(e.id), change, at, kind });
   }
 
-  const lost = [...found.values()];
   for (const [resource, listed] of Object.entries(LISTED)) {
-    const mine = new Map(lost.filter((r) => r.resource === resource).map((r) => [r.sourceId, r]));
-    if (!mine.size) continue;
+    const mine = changes.filter((r) => r.resource === resource);
+    if (!mine.length) continue;
     const rows = sqlite
       .prepare(
         `SELECT t.source_id AS id, ${listed.number ?? "NULL"} AS number, ${listed.name} AS name,
@@ -240,17 +240,20 @@ export function lostSince(sqlite: SqliteDatabase, since: string): LostRecord[] {
            ${listed.currency ?? "NULL"} AS currency
          FROM ${listed.table} t WHERE t.source_id IN (SELECT value FROM json_each(?))`,
       )
-      .all(JSON.stringify([...mine.keys()])) as Array<
+      .all(JSON.stringify(mine.map((r) => r.sourceId))) as Array<
       Record<"id" | "number" | "name" | "date" | "currency", string | null> & {
         amount: string | number | null;
       }
     >;
-    for (const row of rows) {
+    const now = new Map(rows.map((row) => [String(row.id), row]));
+    for (const r of mine) {
+      const row = now.get(r.sourceId);
+      if (!row) continue;
       const amount =
         typeof row.amount === "number" && resource === "taxPayments"
           ? formatMinor(row.amount, moneyDecimals(row.currency))
           : row.amount;
-      Object.assign(mine.get(String(row.id))!, {
+      Object.assign(r, {
         number: row.number,
         name: [row.number, row.name].filter(Boolean).join(" · "),
         date: row.date?.slice(0, 10) ?? null,
@@ -259,5 +262,5 @@ export function lostSince(sqlite: SqliteDatabase, since: string): LostRecord[] {
       });
     }
   }
-  return lost;
+  return changes;
 }
