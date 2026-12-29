@@ -310,14 +310,14 @@ async function business(setUpAt = "2027-01-05T15:00:00Z", owner = TEST_OWNER) {
       await signIn();
     },
     /** Settings → Backups: back to a moment, or to a restore point. The object restarts, as the route has it. */
-    async goBack(to: { at: string } | { id: number }) {
-      await signIn();
+    async goBack(to: { at: string } | { id: number }, password = TEST_OWNER.password) {
+      await signIn(password);
       const res = (await this.call(
         "POST",
         "at" in to ? "backups.restoreMoment" : "backups.restorePoint",
         {
           ...to,
-          password: TEST_OWNER.password,
+          password,
         },
       )) as Row;
       if (!res.ok) throw new Error(res.error);
@@ -1599,6 +1599,131 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     await b.restart();
     expect(await cookie()).toBe(200);
     expect((await b.signIn()).status).toBe(401);
+  });
+
+  /** Pat and Lee work here too, each with a password and an access token. */
+  async function team() {
+    const b = await business();
+    const { service } = b.t.directory;
+    const { businessId } = await b.t.services.identity.registration();
+    const join = (firstName: string) => {
+      const email = `${firstName.toLowerCase()}@example.com`;
+      const id = createTeamMemberRecord(
+        b.t.db,
+        { firstName, email, role: "admin" },
+        { status: "Active" },
+      ).userSourceId;
+      const profile = { name: firstName, email, roleLabel: null };
+      const setPassword = (password: string) =>
+        service.setPassword(businessId, id, profile, password, { revokeSessions: false });
+      setPassword(`${firstName}s-password-1`);
+      const token = () => service.createApiToken(businessId, id, { name: "Script" });
+      return { id, email, setPassword, token };
+    };
+    const login = async (email: string, password: string) =>
+      (await b.t.request("POST", "/api/auth/login", { email, password })).status;
+    const works = async (token: string) => {
+      const authorization = `Bearer ${token}`;
+      const url = "https://books.example.com/api/clients";
+      return (await service.authenticate(businessId, { url, authorization } as never)).principal
+        ? "works"
+        : "refused";
+    };
+    const [pat, lee] = [join("Pat"), join("Lee")];
+    return { b, service, businessId, pat, lee, login, works };
+  }
+
+  it("keeps what changed about sign-ins since, when it goes back past a restored file", async () => {
+    const { b, service, businessId, pat, lee, login, works } = await team();
+    const [pats, lees] = [pat.token(), lee.token()];
+    await b.save("a moment");
+    const at = new Date().toISOString();
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    await b.restoreCopy(await b.copy());
+    expect(await login(pat.email, "Pats-password-1")).toBe(200);
+    expect(await works(pats.token)).toBe("works");
+
+    // Pat is fired, Lee's token leaked, and the owner has a new password.
+    service.removeMember(businessId, pat.id, { deleted: true });
+    service.revokeApiToken(businessId, lee.id, lees.record.id);
+    const jane = service.findUserByEmail(TEST_OWNER.email)!.userId;
+    const janes = { name: "Jane", email: TEST_OWNER.email, roleLabel: null };
+    const changed = "A-changed-password-2";
+    service.setPassword(businessId, jane, janes, changed, { revokeSessions: false });
+
+    await b.goBack({ at }, changed);
+    for (const _undo of [1, 2]) {
+      expect(await login(pat.email, "Pats-password-1")).toBe(401);
+      expect(await works(pats.token)).toBe("refused");
+      expect(await works(lees.token)).toBe("refused");
+      expect(await login(lee.email, "Lees-password-1")).toBe(200);
+      expect(await login(TEST_OWNER.email, changed)).toBe(200);
+      expect(await login(TEST_OWNER.email, TEST_OWNER.password)).toBe(401);
+      await b.signIn(changed);
+      const { data } = (await b.call("GET", "backups.status")) as Row;
+      await b.goBack({ id: data.undoPointId }, changed);
+    }
+  });
+
+  it("takes back what a restored file changed about sign-ins", async () => {
+    const { b, service, businessId, pat, lee, login, works } = await team();
+    const old = lee.token();
+    const goBack = await b.save("a moment");
+    const copy = await b.copy();
+    const statusOf = (id: string) =>
+      (
+        b.t.directory.sqlite
+          .prepare("SELECT status FROM business_memberships WHERE user_id = ?")
+          .get(id) as Row
+      ).status;
+    vi.setSystemTime(new Date("2027-01-06T15:00:00Z"));
+    // Not in the file: Pat is suspended, Lee has another password and another token.
+    service.cutAccess(businessId, pat.id);
+    lee.setPassword("Lees-password-2");
+    service.revokeApiToken(businessId, lee.id, old.record.id);
+    const recent = lee.token();
+    await b.restoreCopy(copy);
+    expect(await login(pat.email, "Pats-password-1")).toBe(200);
+    expect(await login(lee.email, "Lees-password-1")).toBe(200);
+    expect([await works(old.token), await works(recent.token)]).toEqual(["works", "refused"]);
+
+    await goBack();
+    // Who's suspended is up to the books, which let Pat in again when they say so.
+    expect(statusOf(pat.id)).toBe("inactive");
+    expect(await login(lee.email, "Lees-password-1")).toBe(401);
+    expect(await login(lee.email, "Lees-password-2")).toBe(200);
+    expect([await works(old.token), await works(recent.token)]).toEqual(["refused", "works"]);
+  });
+
+  it("gives everyone their sign-in back, also when one's address is someone else's by now", async () => {
+    const wrong = await (await business("2027-01-04T15:00:00Z", ELSE)).copy();
+    const { b, service, businessId, pat, lee, login, works } = await team();
+    const other = service.createBusiness("Example Studio").businessId;
+    const { sqlite } = b.t.directory;
+    // Lee works for both.
+    sqlite
+      .prepare(
+        "INSERT INTO business_memberships (user_id, business_id, status, created_at) VALUES (?, ?, 'active', ?)",
+      )
+      .run(lee.id, other, new Date().toISOString());
+    const lees = lee.token();
+    sqlite
+      .prepare("INSERT INTO oidc_links (issuer, subject, user_id, created_at) VALUES (?, ?, ?, ?)")
+      .run("https://sso.example.com", "pat", pat.id, new Date().toISOString());
+    await b.restoreCopy(wrong);
+    expect(await works(lees.token)).toBe("refused");
+    const namesake = { name: "Pat", email: pat.email, roleLabel: null };
+    service.setPassword(other, "user-namesake", namesake, "Another-password-1", {
+      revokeSessions: false,
+    });
+
+    await b.goBack({ id: (await b.backups()).undoPointId });
+    expect((await b.signIn()).status).toBe(200);
+    expect(await login(lee.email, "Lees-password-1")).toBe(200);
+    expect(await works(lees.token)).toBe("works");
+    expect(service.findUserByEmail(pat.email)!.userId).toBe("user-namesake");
+    expect(await works(lees.token)).toBe("works");
+    expect(businessId).not.toBe(other);
   });
 
   it("bills nothing again when it goes back past a file of another business", async () => {

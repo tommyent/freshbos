@@ -497,13 +497,14 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
         body TEXT NOT NULL,
         PRIMARY KEY (do_name, part)
       )`,
-      // The set in use has no replaced_at and no body.
+      // What restoring a backup file changed about the business's sign-ins; no body after 31 days.
       `CREATE TABLE IF NOT EXISTS replaced_sign_ins (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
         business_id TEXT NOT NULL,
-        id TEXT NOT NULL,
-        replaced_at TEXT,
-        body TEXT,
-        PRIMARY KEY (business_id, id)
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        replaced_at TEXT NOT NULL,
+        body TEXT
       )`,
     ],
   },
