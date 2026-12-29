@@ -32,7 +32,7 @@ afterEach(() => {
 
 type Row = Record<string, any>;
 const ADMIN_TOKEN = "a-very-long-admin-seed-token";
-const ELSE = { ...TEST_OWNER, email: "kim@initech.example" };
+const ELSE = { ...TEST_OWNER, email: "kim@initech.example.com" };
 
 /** A signed-in owner's business, its Durable Object, and a directory the test can break. */
 async function business(setUpAt = "2027-01-05T15:00:00Z", owner = TEST_OWNER) {
@@ -233,7 +233,7 @@ async function business(setUpAt = "2027-01-05T15:00:00Z", owner = TEST_OWNER) {
     const { email } = t.db.select().from(schema.users).get()!;
     return t.request("POST", "/api/auth/login", { email: email!, password });
   };
-  const rows = (table: "invoices" | "payments" | "expenses") =>
+  const rows = (table: "invoices" | "payments" | "expenses" | "clients") =>
     t.db.select().from(schema[table]).all() as Row[];
 
   return {
@@ -1123,7 +1123,7 @@ describe.each(WAYS)("books put back from %s", { timeout: 60_000 }, (how) => {
       const res = (await b.call("POST", "resources.create", { resource, body: payload })) as Row;
       expect(res, JSON.stringify(res)).toMatchObject({ ok: true });
     };
-    await add("clients", { organization: "Initech", email: "ap@initech.example" });
+    await add("clients", { organization: "Initech", email: "ap@initech.example.com" });
     await add("invoices", {
       clientSourceId: b.client.sourceId,
       createDate: "2027-01-12",
@@ -1290,6 +1290,23 @@ describe("books put back to a moment", { timeout: 60_000 }, () => {
     expect(b.waits()).toBe(false);
     await b.on("2027-02-10");
     expect(b.stripe.charges).toHaveLength(2);
+  });
+
+  it.each([
+    ["someone else's", ELSE],
+    ["the owner's own, from another install", TEST_OWNER],
+  ])("signs in again after undoing the restore of a file that's %s", async (_whose, owner) => {
+    const wrong = await (await business("2027-01-04T15:00:00Z", owner)).copy();
+    const b = await business();
+    await b.restoreCopy(wrong);
+    // And back and forth: each undo can be undone.
+    for (const restores of [1, 2, 3]) {
+      const { undoPointId } = await b.backups();
+      expect(undoPointId, `restore ${restores}`).toEqual(expect.any(Number));
+      await b.goBack({ id: undoPointId });
+      expect((await b.signIn()).status, `restore ${restores}`).toBe(200);
+    }
+    expect(b.rows("clients")).toHaveLength(1);
   });
 
   it("bills nothing again when it goes back past a file of another business", async () => {

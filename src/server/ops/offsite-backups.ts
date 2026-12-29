@@ -57,7 +57,7 @@ import type { OffsiteConfig } from "../offsite/store";
 import { perDatabase } from "../runtime/per-database";
 import { isEncryptionEnabled } from "../security/secret-box";
 import { getPrimaryBusiness } from "../services/auth-service";
-import { replacingBooks } from "../backups/sending-log";
+import { billingWaitsSince, replacingBooks } from "../backups/sending-log";
 import { forgetRestoredCaches } from "./admin-restore";
 import { FreshAuthInput, requireFreshAuth, requireOwner } from "./backups";
 import { sessionOf } from "./domain-shared";
@@ -629,6 +629,8 @@ export const health = defineOp({
       ok: true as const,
       stale: Boolean(since),
       reconnectRequired,
+      /** After restoring a backup from elsewhere (../backups/sending-log.ts). */
+      billingWaits: billingWaitsSince(ctx.sqlite) !== null,
       lastSuccessAt: state.lastSuccessAt,
       lastFailureMessage: since || reconnectRequired ? state.lastFailureMessage : null,
       schedule: config?.schedule ?? null,
@@ -677,13 +679,15 @@ export const restore = defineOp({
           pathPrefix: config.pathPrefix,
           folder: input.folder,
           passphrase: input.passphrase,
-          createRestorePoint: () =>
-            createRestorePoint(
+          createRestorePoint: async () => {
+            await ctx.services.identity.mirrorForBackup();
+            return createRestorePoint(
               ctx.sqlite,
               "before_restore",
               `Before restoring off-site backup ${input.folder}`,
               APP_VERSION,
-            ),
+            );
+          },
         }),
       );
       await forgetRestoredCaches(ctx.services);

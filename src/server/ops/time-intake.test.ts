@@ -247,7 +247,7 @@ describe("PUT /api/time-intake/:source/:day", () => {
     expect(await time()).toEqual([]);
   });
 
-  it("forgets its links when a backup from before them is restored, as ids start over", async () => {
+  it("forgets its links when a backup from before them is restored, and reuses no id", async () => {
     const tables = listExportTables(t.sqlite)
       .tables.filter(({ name }) => name !== "time_intake_links")
       .map(({ name }) => {
@@ -267,7 +267,8 @@ describe("PUT /api/time-intake/:source/:day", () => {
     runRestore(t.sqlite, { step: "commit", restoreId });
 
     const { externalId: _, ...byHand } = { ...draft(), note: "By hand" };
-    expect(await add("timeEntries", byHand)).toBe(synced);
+    expect(t.sqlite.prepare("SELECT count(*) n FROM time_intake_links").get()).toEqual({ n: 0 });
+    expect(Number(await add("timeEntries", byHand))).toBeGreaterThan(Number(synced));
     expect(statuses(await send([]))).toEqual({});
     expect(await time()).toMatchObject([{ note: "By hand" }]);
     expect(statuses(await send([draft()]))).toEqual({ a1: "added" });

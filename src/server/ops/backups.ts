@@ -16,6 +16,7 @@
  * R2 aren't in it. Every download and restore is written to the activity log.
  */
 import { z } from "zod";
+import { schemaStatus } from "../../db/migrations";
 import { APP_NAME, REPO_URL } from "../../shared/app-info";
 import { APP_VERSION } from "../../shared/version";
 import {
@@ -124,14 +125,19 @@ export const status = defineOp({
     const session = requireOwner(ctx);
     const points = listRestorePoints(ctx.sqlite, 100);
     const newest = points[0];
+    const { current } = schemaStatus(ctx.sqlite);
     return {
       ok: true as const,
       pitrAvailable: pitrConfigured(ctx.sqlite),
       /** "Restore to a moment": the earliest time Cloudflare still has (30 days back), and now. */
       momentWindow: { earliest: new Date(Date.now() - PITR_WINDOW_MS).toISOString() },
       restorePoints: points.map(pointForClient),
-      /** The newest point is an undo point: "Undo the last restore" restores it. */
-      undoPointId: newest?.kind === "undo" && isRestorable(newest) ? newest.id : null,
+      /** The newest point is from right before a restore: "Undo the last restore" restores it. */
+      undoPointId: newest && newest.kind !== "update" && isRestorable(newest) ? newest.id : null,
+      /** From right before the update these books had last: "Undo the last update" restores it. */
+      updatePointId:
+        points.find((p) => p.kind === "update" && p.schemaTo === current && isRestorable(p))?.id ??
+        null,
       /** What the last restore took away, until the owner puts the list away. */
       lastRestore: lastRestore(ctx.sqlite),
       billingWaits: billingWaitsSince(ctx.sqlite) !== null,
@@ -191,11 +197,11 @@ export const startBilling = defineOp({
   },
 });
 
-export const NotPaidInput = z.object({ invoiceSourceId: z.string().min(1).max(200).optional() });
+export const NotPaidInput = z.object({ invoiceSourceId: z.string().min(1).max(200) });
 
 /**
- * POST /api/backups/not-paid `{ invoiceSourceId? }`: an invoice (or every one) that was paid before
- * the restore wasn't, says the owner: it's reminded and charged again like any other.
+ * POST /api/backups/not-paid `{ invoiceSourceId }`: an invoice that was paid before the restore
+ * wasn't, says the owner: it's reminded and charged again like any other.
  */
 export const notPaid = defineOp({
   access: "session",
@@ -204,11 +210,9 @@ export const notPaid = defineOp({
     requireOwner(ctx);
     ctx.sqlite
       .prepare(
-        `UPDATE invoices SET raw_json = json_remove(raw_json, '$.paid_before_restore')
-         WHERE json_extract(raw_json, '$.paid_before_restore') IS NOT NULL
-           AND source_id = COALESCE(?, source_id)`,
+        "UPDATE invoices SET raw_json = json_remove(raw_json, '$.paid_before_restore') WHERE source_id = ? AND raw_json IS NOT NULL",
       )
-      .run(invoiceSourceId ?? null);
+      .run(invoiceSourceId);
     return { ok: true as const };
   },
 });
@@ -275,7 +279,7 @@ export const BackupRestoreInput = z.object({
 /**
  * POST /api/backups/restore `{ grant, restore }`: one step of the staged restore (start, rows,
  * commit, abort). Before `commit` replaces the data, a restore point is saved, so the restore can
- * be undone from the restore points list.
+ * be undone.
  */
 export const restore = defineOp({
   access: "session",
@@ -283,6 +287,8 @@ export const restore = defineOp({
   run: async (ctx, { grant: token, restore: step }) => {
     const grant = takeGrant(ctx, token, "restore");
     if (step.step !== "commit") return runRestore(ctx.sqlite, step);
+    // Undoing the restore brings back the logins the file's people take the place of.
+    await ctx.services.identity.mirrorForBackup();
     const point = await createRestorePoint(
       ctx.sqlite,
       "before_restore",
@@ -348,6 +354,7 @@ async function goBack<T extends RestoreTarget>(
       ctx.services.alarmDone,
       async () => {
         const point = await target();
+        await ctx.services.identity.mirrorForBackup();
         await scheduleRestore(ctx.sqlite, point, {
           appVersion: APP_VERSION,
           by,

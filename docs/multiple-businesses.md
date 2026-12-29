@@ -178,7 +178,7 @@ set up before you added a business keeps working.
 
 ## Backups and restores
 
-- **Settings → Backups** works on the business you're in: its restore points,
+- **Settings → Backups** works on the business you're in: undoing an update,
   restore to a moment, backup download and restore from a file. Other
   businesses aren't touched.
 - Logins live in a separate directory, so restoring a business's books doesn't

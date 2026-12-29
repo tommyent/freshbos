@@ -650,7 +650,7 @@ const SECTIONS: SettingsSectionMeta[] = [
     // Its own page (/settings/backups, src/client/pages/backups-settings.tsx). Owner only.
     id: "backups",
     title: "Backups",
-    desc: "Restore points before updates, and download or restore a backup of your database",
+    desc: "Undo an update or go back to an earlier moment, and download or restore a backup",
     icon: (
       <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
         <ellipse

@@ -1,9 +1,8 @@
 /**
  * Settings → Backups (`/settings/backups`), for the owner only.
  *
- * - Restore points: Cloudflare point-in-time recovery bookmarks saved before each update and
- *   before a backup is restored. Restore one, or undo the last restore.
- * - Restore to a moment: any date and time in the last 30 days (Cloudflare keeps that history).
+ * - Go back: undo the last update, undo the last restore, or any date and time in the last 30 days
+ *   (Cloudflare point-in-time recovery). Afterwards, the list of what was entered since.
  * - Download backup: this business's database as database.sql (the same file as `pnpm run backup`).
  * - Restore from backup: upload a database.sql; it replaces every record of this business.
  * - Off-site backups (#911): scheduled, encrypted copies in an S3-compatible bucket
@@ -14,18 +13,22 @@
  */
 import { useRef, useState } from "react";
 import { tabUrl } from "../lib/tab-business";
-import type { FormEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Download, History, RotateCcw, Upload } from "lucide-react";
+import type { FormEvent, ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, Download, History, RotateCcw, Upload } from "lucide-react";
 import { APP_NAME } from "../../shared/app-info";
 import { parseBackupSql, restoreBackup } from "../../scripts/lib/backup-file";
 import { ApiError, apiGet, apiSend, errorMessage } from "../lib/api";
+import { exportCsv } from "../lib/csv";
+import { formatDate, money } from "../lib/format";
 import { Loading } from "../components/ui";
 import { Modal } from "../components/form-bits";
 import { useToast } from "../components/toast";
 import { useSession } from "../lib/session";
 import { OffsiteBackupsSection } from "./offsite-backups-section";
 import { SettingsPageFrame } from "./settings/settings-nav";
+import { formatWhen, WouldLose } from "./what-a-restore-loses";
+import type { LostRecord } from "./what-a-restore-loses";
 
 type RestorePoint = {
   id: number;
@@ -43,6 +46,9 @@ type BackupsStatus = {
   momentWindow?: { earliest: string };
   restorePoints: RestorePoint[];
   undoPointId: number | null;
+  updatePointId: number | null;
+  lastRestore: { at: string; restoredTo: string; lost: LostRecord[] } | null;
+  billingWaits: boolean;
   twoFactorRequired: boolean;
   appVersion: string;
   docsUrl: string;
@@ -50,25 +56,9 @@ type BackupsStatus = {
 
 const STATUS_KEY = ["backups-status"] as const;
 
-function formatWhen(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      });
-}
+const CHANGE = { new: "", changed: ", changed", deleted: ", deleted", restored: ", brought back" };
 
-function describePoint(p: RestorePoint): string {
-  if (p.kind === "update")
-    return `Before an update${p.schemaFrom !== null && p.schemaTo !== null ? ` (database version ${p.schemaFrom} → ${p.schemaTo})` : ""}`;
-  if (p.kind === "before_restore") return "Before a backup file was restored";
-  return p.note ?? "Before a restore (undo)";
-}
+const describeLost = (r: LostRecord) => `${r.kind}${CHANGE[r.change]}`;
 
 /** `Date` as the value of an `<input type="datetime-local">` (local time, to the minute). */
 function toLocalInput(d: Date): string {
@@ -78,7 +68,7 @@ function toLocalInput(d: Date): string {
 
 /** What the confirmation dialog is for. */
 type Pending =
-  | { kind: "restorePoint"; point: RestorePoint; undo: boolean }
+  | { kind: "restorePoint"; point: RestorePoint }
   | { kind: "moment"; at: string }
   | { kind: "download" }
   | { kind: "upload"; file: File };
@@ -95,7 +85,8 @@ export function BackupsSettingsPage() {
   const [moment, setMoment] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const description = "Restore points, and a copy of this business's books to keep somewhere safe.";
+  const description =
+    "Go back to earlier books, and keep a copy of this business's books somewhere safe.";
 
   if (!isOwner) {
     return (
@@ -111,7 +102,9 @@ export function BackupsSettingsPage() {
       </SettingsPageFrame>
     );
 
-  const undoPoint = data?.restorePoints.find((p) => p.id === data.undoPointId) ?? null;
+  const pointOf = (id: number | null | undefined) => data?.restorePoints.find((p) => p.id === id);
+  const undoPoint = pointOf(data?.undoPointId);
+  const updatePoint = pointOf(data?.updatePointId);
   const momentDate = moment ? new Date(moment) : null;
   const earliest = data?.momentWindow ? new Date(data.momentWindow.earliest) : null;
   const momentProblem = !momentDate
@@ -133,55 +126,61 @@ export function BackupsSettingsPage() {
         </div>
       ) : null}
 
+      {data?.billingWaits ? <BillingWaits onDone={refetch} /> : null}
+      {data?.lastRestore ? <LostList {...data.lastRestore} onDone={refetch} /> : null}
+
       <section
         className="card"
         style={{ padding: 20, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12 }}
       >
         <h2 style={{ margin: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 8 }}>
-          <History size={16} /> Restore points
+          <History size={16} /> Go back to earlier books
         </h2>
         <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
-          {APP_NAME} saves a restore point before every update that changes the database, and before
-          a backup file is restored. Cloudflare keeps them for 30 days. Restoring one puts the whole
-          database back the way it was then; anything entered since is lost, so download a backup
-          first if you need it. If you're going back to before an update, roll the Worker back to
-          the matching version first (Cloudflare dashboard → your Worker → Deployments), or the
-          update runs again.
+          Puts this business's books back to how they were, up to 30 days ago. What was entered
+          since is lost: you see how much before you decide, and get a list of it afterwards. You
+          can undo it.
         </p>
         {data && !data.pitrAvailable ? (
           <div className="notice warn">
-            Restore points need Cloudflare's point-in-time recovery. It isn't available in local
+            Going back needs Cloudflare's point-in-time recovery. It isn't available in local
             development.
           </div>
         ) : null}
-        {undoPoint ? (
-          <div>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setPending({ kind: "restorePoint", point: undoPoint, undo: true })}
-            >
-              <RotateCcw size={14} /> Undo the last restore
-            </button>
-          </div>
-        ) : null}
         {data?.pitrAvailable ? (
-          <div
-            style={{
-              display: "grid",
-              gap: 8,
-              padding: "12px",
-              border: "1px solid var(--border)",
-              borderRadius: 8,
-            }}
-          >
-            <strong>Restore to a moment</strong>
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              Put this business's books back to any date and time in the last 30 days, for example
-              just before records were deleted or imported by mistake. Only this business's books go
-              back; sign-ins and passwords stay as they are. You can undo it afterwards.
-            </span>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "grid", gap: 8 }}>
+            {undoPoint ? (
+              <GoBack
+                title="Undo the last restore"
+                text={`To right before it, ${formatWhen(undoPoint.createdAt)}.`}
+              >
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setPending({ kind: "restorePoint", point: undoPoint })}
+                >
+                  <RotateCcw size={14} /> Undo the last restore
+                </button>
+              </GoBack>
+            ) : null}
+            {updatePoint ? (
+              <GoBack
+                title="Undo the last update"
+                text={`To right before the update to ${APP_NAME} ${updatePoint.appVersion}, ${formatWhen(updatePoint.createdAt)}. Roll the Worker back to the version before it first (Cloudflare dashboard → your Worker → Deployments), or the update runs again.`}
+              >
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setPending({ kind: "restorePoint", point: updatePoint })}
+                >
+                  <RotateCcw size={14} /> Undo the last update
+                </button>
+              </GoBack>
+            ) : null}
+            <GoBack
+              title="Restore to a moment"
+              text="Any date and time in the last 30 days, for example just before records were deleted or imported by mistake."
+            >
               <input
                 className="input"
                 type="datetime-local"
@@ -204,51 +203,12 @@ export function BackupsSettingsPage() {
               >
                 Restore to this moment
               </button>
-            </div>
-            {momentProblem ? (
-              <span style={{ fontSize: 12.5, color: "var(--danger-text)" }}>{momentProblem}</span>
-            ) : null}
+              {momentProblem ? (
+                <span style={{ fontSize: 12.5, color: "var(--danger-text)" }}>{momentProblem}</span>
+              ) : null}
+            </GoBack>
           </div>
         ) : null}
-        {data && data.restorePoints.length === 0 ? (
-          <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
-            No restore points yet.
-          </p>
-        ) : null}
-        <div style={{ display: "grid", gap: 8 }}>
-          {data?.restorePoints.map((p) => (
-            <div
-              key={p.id}
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
-                padding: "10px 12px",
-                border: "1px solid var(--border)",
-                borderRadius: 8,
-              }}
-            >
-              <div style={{ display: "grid", gap: 2, minWidth: 0 }}>
-                <strong>{formatWhen(p.createdAt)}</strong>
-                <span className="muted" style={{ fontSize: 12.5 }}>
-                  {describePoint(p)}
-                  {p.appVersion ? ` · ${APP_NAME} ${p.appVersion}` : ""}
-                  {p.restorable ? "" : " · Expired (older than 30 days)"}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={!p.restorable || !data.pitrAvailable}
-                onClick={() => setPending({ kind: "restorePoint", point: p, undo: false })}
-              >
-                Restore
-              </button>
-            </div>
-          ))}
-        </div>
       </section>
 
       <OffsiteBackupsSection twoFactorRequired={data?.twoFactorRequired ?? false} />
@@ -288,8 +248,8 @@ export function BackupsSettingsPage() {
           Replaces <strong>every</strong> record of this business with the backup's. People who sign
           in to this business only are signed out and get their passwords, two-factor and access
           tokens back from the backup; anyone who also belongs to another business keeps their
-          sign-in as it is. A restore point is saved first, so you can undo it above. The backup
-          must come from this version of {APP_NAME} or an older one.
+          sign-in as it is. You can undo it above. The backup must come from this version of{" "}
+          {APP_NAME} or an older one.
         </p>
         <R2Note docsUrl={docsUrl} />
         <input
@@ -343,6 +303,154 @@ function R2Note({ docsUrl }: { docsUrl: string | undefined }) {
   );
 }
 
+function GoBack({ title, text, children }: { title: string; text: string; children: ReactNode }) {
+  return (
+    <div
+      style={{
+        display: "grid",
+        gap: 8,
+        padding: "12px",
+        border: "1px solid var(--border)",
+        borderRadius: 8,
+      }}
+    >
+      <strong>{title}</strong>
+      <span className="muted" style={{ fontSize: 12.5 }}>
+        {text}
+      </span>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Sends `path`, then `onDone`. */
+function usePost(path: string, onDone: () => unknown) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const post = async () => {
+    setBusy(true);
+    try {
+      await apiSend(path, "POST", {});
+      await onDone();
+    } catch (err) {
+      toast(errorMessage(err, "That didn't work."), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, post };
+}
+
+/** A backup from elsewhere was restored: nobody here knows what went out after it was made. */
+function BillingWaits({ onDone }: { onDone: () => unknown }) {
+  const qc = useQueryClient();
+  const { busy, post } = usePost("/api/backups/start-billing", async () => {
+    await onDone();
+    await qc.invalidateQueries({ queryKey: ["backups-offsite-health"] });
+  });
+  return (
+    <section className="notice warn" style={{ display: "grid", gap: 10, fontSize: 13.5 }}>
+      <span>
+        <strong>Automatic billing is waiting for you.</strong> {APP_NAME} can't tell which invoices,
+        reminders and card charges went out after this backup was made, so nothing goes out by
+        itself. Before you turn it on, enter the payments you got since, and stop {APP_NAME} where
+        these books were before. What came due until now isn't sent or charged any more; the next
+        ones are.
+      </span>
+      <div>
+        <button type="button" className="btn primary" onClick={post} disabled={busy}>
+          Turn on automatic billing
+        </button>
+      </div>
+    </section>
+  );
+}
+
+const SHOWN = 10;
+
+/** What the last restore took away, for the owner to enter again. */
+function LostList({
+  restoredTo,
+  lost,
+  onDone,
+}: {
+  restoredTo: string;
+  lost: LostRecord[];
+  onDone: () => unknown;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const { busy, post } = usePost("/api/backups/list-done", onDone);
+  const shown = showAll ? lost : lost.slice(0, SHOWN);
+  return (
+    <section
+      className="card"
+      style={{ padding: 20, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12 }}
+    >
+      <h2 style={{ margin: 0, fontSize: 16 }}>
+        What was entered since {formatDate(toLocalInput(new Date(restoredTo)))}
+      </h2>
+      <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
+        The books went back to {formatWhen(restoredTo)}, so these aren't in them any more. Enter
+        again what you need. Clients aren't sent or charged again what already went out.
+      </p>
+      <div style={{ overflowX: "auto" }}>
+        <table className="table" style={{ width: "100%" }}>
+          <tbody>
+            {shown.map((r) => (
+              <tr key={`${r.kind} ${r.sourceId} ${r.at}`}>
+                <td className="muted" style={{ whiteSpace: "nowrap" }}>
+                  {formatDate(r.date ?? toLocalInput(new Date(r.at)))}
+                </td>
+                <td>{describeLost(r)}</td>
+                <td>{r.name}</td>
+                <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                  {r.amount === null ? "" : money(r.amount, r.currency ?? undefined)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+        {lost.length > shown.length ? (
+          <button type="button" className="btn btn-secondary" onClick={() => setShowAll(true)}>
+            Show all {lost.length}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() =>
+            exportCsv(
+              `entered-since-${restoredTo.slice(0, 10)}`,
+              lost.map((r) => ({
+                Date: r.date ?? r.at.slice(0, 10),
+                What: describeLost(r),
+                Name: r.name,
+                Amount: r.amount ?? "",
+                Currency: r.currency ?? "",
+              })),
+            )
+          }
+        >
+          <Download size={14} /> Download
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={post} disabled={busy}>
+          <Check size={14} /> Done with this list
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** The newest thing in a backup file (ISO): the moment its books are from. */
+function newestIn(tables: ReturnType<typeof parseBackupSql>["tables"]): string | null {
+  const at = tables.find((t) => t.name === "app_events")?.rows.map((r) => String(r.received_at));
+  return at?.length ? at.reduce((a, b) => (b > a ? b : a)) : null;
+}
+
 /** Asks for the password (and two-factor code), then does what `pending` says. */
 function ConfirmDialog({
   pending,
@@ -366,6 +474,24 @@ function ConfirmDialog({
 
   const auth = () => ({ password, ...(needsCode && code ? { code: code.trim() } : {}) });
 
+  const file = useQuery({
+    queryKey: ["backup-file", pending],
+    enabled: pending.kind === "upload",
+    queryFn: async () => parseBackupSql(await (pending as { file: File }).file.text()),
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+  });
+  const backTo =
+    pending.kind === "moment"
+      ? pending.at
+      : pending.kind === "restorePoint"
+        ? pending.point.createdAt
+        : file.data
+          ? newestIn(file.data.tables)
+          : null;
+  const undo = pending.kind === "restorePoint" && pending.point.kind !== "update";
+
   const title =
     pending.kind === "download"
       ? "Download backup"
@@ -373,9 +499,9 @@ function ConfirmDialog({
         ? "Restore from backup"
         : pending.kind === "moment"
           ? "Restore to this moment"
-          : pending.undo
+          : undo
             ? "Undo the last restore"
-            : "Restore the database";
+            : "Undo the last update";
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -409,14 +535,15 @@ function ConfirmDialog({
         return;
       }
       setProgress("Reading the file…");
-      const parsed = parseBackupSql(await pending.file.text());
+      const { data: parsed, error: unreadable } = file.data ? file : await file.refetch();
+      if (!parsed) throw unreadable;
       const result = await restoreBackup(
         parsed,
         (body) => apiSend("/api/backups/restore", "POST", { grant, restore: body }),
         (rows, total) => setProgress(`Uploading… ${rows} of ${total} rows`),
       );
       toast(`Restored ${result.rows} rows. Sign in again.`, "success");
-      window.setTimeout(() => window.location.assign("/"), 1500);
+      window.setTimeout(() => window.location.assign("/settings/backups"), 1500);
     } catch (err) {
       const body = err instanceof ApiError ? (err.body as Record<string, unknown> | null) : null;
       if (body?.twoFactorRequired) setNeedsCode(true);
@@ -451,22 +578,17 @@ function ConfirmDialog({
         onSubmit={submit}
         style={{ display: "grid", gap: 12, fontSize: 13.5, lineHeight: 1.5 }}
       >
-        {pending.kind === "restorePoint" ? (
-          <p style={{ margin: 0, color: "var(--amber)" }}>
-            This business's books go back to {formatWhen(pending.point.createdAt)}. Everything
-            entered since is lost{pending.undo ? "" : " (you can undo this restore afterwards)"}.{" "}
-            {APP_NAME} restarts; you may need to sign in again.
-            {pending.point.kind === "update"
-              ? " Roll the Worker back to the version before the update first, or the update runs again."
-              : ""}
-          </p>
-        ) : null}
-        {pending.kind === "moment" ? (
-          <p style={{ margin: 0, color: "var(--amber)" }}>
-            This business's books go back to about {formatWhen(pending.at)}. Everything entered
-            since is lost (you can undo this restore afterwards). Sign-ins and passwords aren't
-            changed. {APP_NAME} restarts; you may need to sign in again. If {APP_NAME} was updated
-            since then, the update runs again on the restored data.
+        {pending.kind === "restorePoint" || pending.kind === "moment" ? (
+          <p style={{ margin: 0 }}>
+            This business's books go back to {pending.kind === "moment" ? "about " : ""}
+            <strong>{formatWhen(backTo!)}</strong>. You can undo it afterwards. {APP_NAME} restarts;
+            you may need to sign in again.
+            {undo ? "" : " Sign-ins and passwords aren't changed."}
+            {pending.kind === "moment"
+              ? ` If ${APP_NAME} was updated since then, the update runs again on the restored data.`
+              : undo
+                ? ""
+                : " Roll the Worker back to the version before the update first, or the update runs again."}
           </p>
         ) : null}
         {pending.kind === "upload" ? (
@@ -474,9 +596,12 @@ function ConfirmDialog({
             Every record of this business is replaced with the contents of{" "}
             <strong>{pending.file.name}</strong>. People who sign in to this business only are
             signed out and get their passwords, two-factor and access tokens from the backup; anyone
-            who also belongs to another business keeps their sign-in as it is. A restore point is
-            saved first.
+            who also belongs to another business keeps their sign-in as it is. You can undo it
+            afterwards.
           </p>
+        ) : null}
+        {pending.kind !== "download" ? (
+          <WouldLose since={backTo} file={pending.kind === "upload"} />
         ) : null}
         {pending.kind !== "download" ? (
           <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>

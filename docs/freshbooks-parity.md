@@ -326,7 +326,7 @@ FreshBooks help: [multi-currency](https://support.freshbooks.com/hc/en-us/articl
 - **Open source.**
 - **MCP server** so Claude and other AI assistants can read and work with your books ([MCP server](mcp.md)).
 - **AI categorization and receipt scanning with the provider you choose**: Cloudflare Workers AI, OpenAI, Gemini, OpenRouter or TypeSafe ([AI categorization](ai-categorization.md)).
-- **Restore points** before every update, and backup files you can download and restore ([Updating](updating.md#restore-points), [Backups](deploy-cloudflare.md#backups)).
+- **Undo an update**, go back to any moment in the last 30 days, and backup files you can download and restore ([Updating](updating.md#undo-an-update), [Backups](deploy-cloudflare.md#backups)).
 - **Bank feeds through SimpleFIN** as well as Plaid, or from a statement file.
 - **Choose your own email provider.**
 - **Agreements clients e-sign**: standalone contracts with templates and merge fields, several signers with an optional signing order, typed or drawn signatures, your countersignature, reminders and expiry, and a signed PDF with an audit trail and a SHA-256 fingerprint of the signed text. FreshBooks only e-signs proposals ([Agreements](agreements.md)).

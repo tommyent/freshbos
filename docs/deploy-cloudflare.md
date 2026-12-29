@@ -239,23 +239,17 @@ done (`pnpm exec cf workers secrets delete ADMIN_SEED_TOKEN`). Treat everything 
 
 ## Backups
 
-**From the app (owners):** **Settings → Backups** has four things, each behind
+**From the app (owners):** **Settings → Backups** has these, each behind
 your password again (and, if two-factor is on, a code from your authenticator app
 or one of your backup codes, which is then used up):
 
-- **Restore points.** BosBooks saves one before every update that changes the
-  database, and before a backup file is restored. They use Cloudflare's
-  [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
-  for the database Durable Object, so they take no space and no secret, and
-  Cloudflare keeps them for 30 days. Restoring one puts the whole database back
-  to that moment and restarts it; **Undo the last restore** goes back to just
-  before the restore. Not available in local development. See
-  [updating.md](updating.md#restore-points).
+- **Undo the last update.** BosBooks saves a restore point before every update
+  that changes the database. This puts the whole database back to right before
+  the last one and restarts it. Roll the Worker back first: see
+  [updating.md](updating.md#undo-an-update).
 - **Restore to a moment.** Pick any date and time in the last 30 days (for
   example, just before records were deleted or imported by mistake) and the
-  database goes back to about that moment, using Cloudflare's
-  `getBookmarkForTime`. Same password check, warning and **Undo the last
-  restore** as a restore point. Limits:
+  database goes back to about that moment. Limits:
   - Only the business you're in is restored. Sign-ins, passwords and
     two-factor settings live in a separate login directory and stay as they
     are; so do files in R2.
@@ -264,16 +258,40 @@ or one of your backup codes, which is then used up):
     refused, since the history may expire before the restore runs.
   - If BosBooks was updated since that moment, the update's database changes
     run again on the restored data when it restarts.
-  - Not available in local development.
+- **Undo the last restore** goes back to just before the last restore, of
+  either kind above or of a backup file. After a backup file with other people
+  in it, everyone gets the sign-in back that they had before.
 - **Download backup.** The same `database.sql` as `pnpm run backup` below,
   streamed to your computer. It holds password hashes, bank credentials and
   Settings secrets: keep it private. Each table's rows are counted as it is
   exported: if any are missing, the download fails instead of finishing.
 - **Restore from backup.** Upload a `database.sql`. It replaces every record of
-  the business you're in, the same staged restore as `pnpm run restore` below. A
-  restore point is saved first. People who sign in to that business only are
+  the business you're in, the same staged restore as `pnpm run restore` below.
+  You can undo it. People who sign in to that business only are
   signed out and get their passwords, two-factor and access tokens from the
   backup. Anyone who also belongs to another business keeps their sign-in as it is (password, two-factor, sessions and access tokens).
+
+The first three use Cloudflare's
+[point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
+for the database Durable Object, so they take no space and no secret. Cloudflare
+keeps 30 days. They aren't available in local development.
+
+**What a restore does to what came after:**
+
+- **It's lost from the books.** Before you confirm, BosBooks says how much was
+  entered since ("12 invoices, 5 payments, $4,150.00"). Afterwards the same page
+  lists it, with a download, to enter again.
+- **Clients aren't billed twice.** Recurring invoices, retainers, reminders and
+  card charges that already went out don't go out again, also when you go back
+  several times. New invoices get numbers after the ones clients already have.
+- **An invoice that was paid since** is unpaid in the restored books. It says so
+  on the invoice, and the client isn't reminded, charged or asked to pay online
+  until you add the payment again or choose **It wasn't paid**.
+- **A backup from another install** (moving to a new Cloudflare account, for
+  example) doesn't say what went out after it was made. Automatic invoices,
+  reminders, card charges and agreement emails wait until an owner chooses
+  **Turn on automatic billing** in Settings → Backups. What came due before that
+  isn't sent any more.
 
 Every download and restore is written to the activity log. **Files in R2
 (receipts, logos, attachments, signed agreements) are not in `database.sql`**: `pnpm run backup`

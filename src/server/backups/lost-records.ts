@@ -126,7 +126,7 @@ const LISTED: Record<string, Listed> = {
     currency: "t.currency_code",
   },
   timeEntries: {
-    kind: "Hours",
+    kind: "Time entry",
     table: "time_entries",
     name: `printf('%.2f h', COALESCE(t.duration, 0) / 3600.0) || COALESCE(' · ' || NULLIF(${CLIENT}, ''), '') || COALESCE(' · ' || NULLIF(t.note, ''), '')`,
     date: "substr(COALESCE(t.local_started_at, t.started_at), 1, 10)",

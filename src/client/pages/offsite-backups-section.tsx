@@ -20,6 +20,7 @@ import { DecimalInput } from "../components/decimal-input";
 import { Modal } from "../components/form-bits";
 import { useToast } from "../components/toast";
 import { LoadError, Loading } from "../components/ui";
+import { WouldLose } from "./what-a-restore-loses";
 
 export const OFFSITE_KEY = ["backups-offsite"] as const;
 const OFFSITE_LIST_KEY = ["backups-offsite-list"] as const;
@@ -1057,7 +1058,7 @@ function RestoreOffsiteDialog({
           : `Restored ${result.rows} rows. Sign in again.`,
         "success",
       );
-      window.setTimeout(() => window.location.assign("/"), 1500);
+      window.setTimeout(() => window.location.assign("/settings/backups"), 1500);
     } catch (err) {
       const body = err instanceof ApiError ? (err.body as Record<string, unknown> | null) : null;
       if (body?.twoFactorRequired) setNeedsCode(true);
@@ -1098,10 +1099,11 @@ function RestoreOffsiteDialog({
           <strong>{backup.createdAt ? when(backup.createdAt) : backup.folder}</strong> (
           <code>{backup.folder}</code>). People who sign in to this business only are signed out and
           get their passwords, two-factor and access tokens from the backup; anyone who also belongs
-          to another business keeps their sign-in as it is. A restore point is saved first, your
-          off-site backup settings stay as they are, and uploaded files are copied back in the
-          background.
+          to another business keeps their sign-in as it is. Your off-site backup settings stay as
+          they are, and uploaded files are copied back in the background. You can undo it
+          afterwards.
         </p>
+        <WouldLose since={backup.createdAt} file />
         <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
           <input
             type="checkbox"

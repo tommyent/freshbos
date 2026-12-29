@@ -336,6 +336,21 @@ export async function pushRestoredIdentity(
   return { membersWithoutPassword: active.filter((id) => !withPassword.has(id)).length };
 }
 
+/**
+ * After the books went back to right before a restore, when mirrorIdentity ran: a backup file with
+ * other people in it took the directory's logins of these members away. They get them back.
+ */
+export async function bringBackLogins(deps: Deps & { businessId: string }): Promise<void> {
+  const active = listTeamMembers(deps.db)
+    .filter((m) => m.status === "Active")
+    .map((m) => m.userSourceId);
+  const have = new Set(await deps.directory.usersWithCredentials(active));
+  const saved = deps.sqlite.prepare(
+    "SELECT 1 FROM auth_account WHERE user_id = ? AND password IS NOT NULL",
+  );
+  if (active.some((id) => !have.has(id) && saved.all(id).length)) await pushRestoredIdentity(deps);
+}
+
 /** The business's sign-in calls, with its id and its members' profiles filled in. */
 export function createIdentity(deps: Deps) {
   let ready: Promise<Registration> | null = null;
@@ -568,6 +583,9 @@ export function createIdentity(deps: Deps) {
     },
     async afterRestore() {
       return pushRestoredIdentity({ ...deps, businessId: await businessId() });
+    },
+    async bringBackLogins() {
+      return bringBackLogins({ ...deps, businessId: await businessId() });
     },
     getOidcConfig: () => dir.getOidcConfig(),
     getOidcPublicStatus: () => dir.getOidcPublicStatus(),

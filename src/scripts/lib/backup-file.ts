@@ -497,13 +497,14 @@ export async function restoreBackup(
   backup: ParsedBackup,
   post: (body: unknown) => Promise<any>,
   onProgress?: (rows: number, total: number) => void,
-): Promise<{ rows: number; tables: number }> {
+): Promise<{ rows: number; tables: number; billingWaits: boolean }> {
   const start = await post({
     step: "start",
     tables: backup.tables.map((t) => ({ name: t.name, columns: t.columns, rows: t.rows.length })),
   });
   const restoreId = start.restoreId as string;
   let sent = 0;
+  let done: { billingWaits?: boolean };
   try {
     for (const t of backup.tables) {
       let batch: Row[] = [];
@@ -525,10 +526,15 @@ export async function restoreBackup(
       }
       await flush();
     }
-    await post({ step: "commit", restoreId });
+    done = await post({ step: "commit", restoreId });
   } catch (err) {
     await post({ step: "abort" }).catch(() => {});
     throw err;
   }
-  return { rows: sent, tables: backup.tables.length };
+  return {
+    rows: sent,
+    tables: backup.tables.length,
+    // Automatic billing waits for the owner (src/server/backups/sending-log.ts).
+    billingWaits: done?.billingWaits === true,
+  };
 }

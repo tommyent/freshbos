@@ -10,7 +10,7 @@ BosBooks ships as numbered releases (`v0.1.0`, `v0.2.0`, ...) on [GitHub Release
 
 **After v0.1.0, signing in moves to Better Auth** (it adds two-factor authentication and sign-in for MCP apps). Passwords keep working, but everyone is signed out once and signs in again. Personal access tokens and client portal sign-ins are unaffected.
 
-**Database changes are automatic.** Migrations run inside the Durable Object the first time the new version starts. There is nothing to run by hand. Just before they run, BosBooks saves a [restore point](#restore-points). To keep your own copy too, download a backup from **Settings → Backups** first (or `pnpm run backup`, see [deploy-cloudflare.md](deploy-cloudflare.md#backups)).
+**Database changes are automatic.** Migrations run inside the Durable Object the first time the new version starts. There is nothing to run by hand. Just before they run, BosBooks saves a restore point, so you can [undo the update](#undo-an-update). To keep your own copy too, download a backup from **Settings → Backups** first (or `pnpm run backup`, see [deploy-cloudflare.md](deploy-cloudflare.md#backups)).
 
 **Update from the banner.** The banner reads "BosBooks 0.8.8 is ready." with an **Update** button. When the app knows which GitHub repository it was built from, Update opens two steps, each opening GitHub in a new tab: **Get the update ready** opens **Actions → Update Freshbos**, where you click **Run workflow**, then **Run workflow** again, and give it about a minute; **Install it** opens your copy's open workflow-authored **Update Freshbos** pull request (or you can open one directly from your repository's `freshbos-update` branch if Actions isn't allowed to open pull requests). Before clicking **Merge pull request**, verify the pull request comes from your own repository's `freshbos-update` branch. Run the workflow first even when a pull request is open: on its own it runs only on Mondays, so the open one may carry an older release. The app finds the repository from the build (GitHub Actions, or the `origin` remote in Workers Builds). If Update opens this page instead, set the `BOSBOOKS_REPOSITORY` variable to `your-name/your-repo`. The Worker never holds a GitHub token, so the update itself still happens on GitHub. If you deploy from the command line, merging doesn't deploy: follow [If you deployed with the CLI](#if-you-deployed-with-the-cli). When the daily security check above has found a security fix in the new release, the banner says **Security update** (so it needs email or push notifications set up, as the check does). Close the banner to hide it until the next release. The security emails list the same two steps.
 
@@ -50,21 +50,21 @@ The books live in a Durable Object. By default, Cloudflare lets a busy one [keep
 
 To check, open `/api/health`: `version` is the database's and `worker.version` the web app's. When they match, the update is done. If they still differ after 5 minutes, [open an issue](https://github.com/wesbos/freshbos/issues).
 
-## Restore points
+## Undo an update
 
-Before the Durable Object runs a new version's migrations, it saves a restore point: a [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api) bookmark, with the old and new database versions and the app version. Owners see them in **Settings → Backups**.
+Before the Durable Object runs a new version's migrations, it saves a restore point: a [point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api) bookmark, with the old and new database versions and the app version. Owners can go back to the last one in **Settings → Backups** with **Undo the last update**.
 
-- **Restore** puts the whole database back to that moment (anything entered since is lost) and restarts it. It asks for your password again, and your two-factor code (or a backup code) if it's on.
-- **Undo the last restore** goes back to the moment just before the restore.
-- Cloudflare keeps 30 days of history, so older restore points can't be restored.
-- They cover the database only. Files in R2 aren't touched by migrations, and aren't rolled back.
-- Point-in-time recovery isn't available in local development, so no restore points are saved there.
-- **Restore to a moment** (same page) goes back to any date and time in the last 30 days, not only to a saved point. See [Backups](deploy-cloudflare.md#backups).
+- It puts the whole database back to that moment and restarts it. What was entered since is lost from the books: you see how much before you confirm, and get a list of it afterwards. Clients aren't billed, reminded or charged again for what already went out ([Backups](deploy-cloudflare.md#backups)). It asks for your password again, and your two-factor code (or a backup code) if it's on.
+- **Undo the last restore** goes back to the moment just before.
+- **Restore to a moment** (same page) goes back to any date and time in the last 30 days, also to before an older update.
+- Cloudflare keeps 30 days of history.
+- It covers the database only. Files in R2 aren't touched by migrations, and aren't rolled back.
+- Point-in-time recovery isn't available in local development.
 
 **Going back to an older version takes two steps, in this order:**
 
 1. Roll the Worker back to the version before the update: Cloudflare dashboard → **Workers & Pages** → your Worker → **Deployments**, pick the earlier deployment, **Rollback**. Cloudflare's rollback docs warn that older code can fail on data whose structure changed, which is what a migration does, so:
-2. Restore the database to the restore point saved before that update (**Settings → Backups**).
+2. **Settings → Backups** → **Undo the last update** (or **Restore to a moment**, right before an older one).
 
 The other way round, the newer version still running would see the older database and update it again.
 

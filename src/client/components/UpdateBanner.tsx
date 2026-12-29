@@ -191,8 +191,7 @@ export function UpdateBanner({ role }: { role: string | undefined }) {
             ) : null}
           </ol>
           <p className="muted update-panel-note">
-            Before your data updates, {APP_NAME} saves a restore point. If you need to undo the
-            update, Settings → Backups shows how.
+            You can undo an update that changed your data in Settings → Backups.
           </p>
         </Modal>
       ) : null}

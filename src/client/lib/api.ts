@@ -120,6 +120,8 @@ export type ClientRow = {
 
 export type InvoiceRow = {
   paymentPending?: boolean;
+  /** What was paid before the books were restored, while less is recorded now (one invoice only). */
+  paidBeforeRestore?: string | null;
   id: number;
   sourceId: string;
   clientSourceId: string | null;

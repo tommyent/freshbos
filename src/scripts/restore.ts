@@ -67,6 +67,10 @@ async function main() {
   console.log(
     `\nRestore complete: ${result.rows} rows in ${result.tables} tables. Sign in again at ${base}.`,
   );
+  if (result.billingWaits)
+    console.log(
+      `This backup doesn't say what went out after it was made, so no invoice, reminder or card charge goes out by itself until an owner turns on automatic billing at ${base}/settings/backups.`,
+    );
 }
 
 main().catch((err) => {
