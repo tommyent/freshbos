@@ -56,8 +56,14 @@ import {
   logoFileSourceId,
   missingReferencedClientIds,
   recordSourceExport,
+  sameNumberMessage,
 } from "../../importers/records";
-import type { BatchResult, DeletedBatchResult, ImportMode } from "../../importers/records";
+import type {
+  BatchResult,
+  DeletedBatchResult,
+  ImportMode,
+  SameNumber,
+} from "../../importers/records";
 import { allFreshBooksEndpoints } from "../../shared/freshbooks-endpoints";
 import type { EndpointDefinition } from "../../shared/types";
 import { ALLOWED_UPLOAD_TYPES, sniffMediaType } from "../file-storage";
@@ -159,6 +165,11 @@ export type ResourceProgress = {
   inUse?: number;
   /** Why records were not imported, with a few of their FreshBooks ids (for the summary). */
   notImported?: NotImported[];
+  /**
+   * Imported, but with the same number as a document created in BosBooks (#1591), with up to
+   * MAX_EXAMPLE_IDS of them, so the summary can say which to renumber.
+   */
+  sameNumber?: { count: number; items: SameNumber[] };
   error?: string;
 };
 
@@ -1283,6 +1294,12 @@ function addBatch(state: StepState, resource: ResourceProgress, result: BatchRes
   for (const failure of result.failed ?? []) {
     resource.failed = (resource.failed ?? 0) + 1;
     note("failed", [failure.id], `Could not be saved: ${failure.message}`);
+  }
+  for (const clash of result.sameNumber ?? []) {
+    const entry = (resource.sameNumber ??= { count: 0, items: [] });
+    entry.count += 1;
+    if (entry.items.length < MAX_EXAMPLE_IDS) entry.items.push(clash);
+    state.errors.push({ at, step: resource.label, message: sameNumberMessage(resource.id, clash) });
   }
 }
 

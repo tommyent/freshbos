@@ -11,6 +11,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { APP_NAME } from "../../shared/app-info";
 import { ApiError, apiGet, apiSend, errorMessage } from "../lib/api";
@@ -53,6 +54,8 @@ type ResourceProgress = {
     count: number;
     ids: string[];
   }>;
+  /** Imported with the same number as a document created in BosBooks (#1591). */
+  sameNumber?: { count: number; items: Array<{ id: string; number: string; localId: string }> };
   error?: string;
 };
 
@@ -780,6 +783,7 @@ function ImportSummary({ job }: { job: Job }) {
         </p>
       ) : null}
       <RetainerSetupNotice />
+      <SameNumberNotice resources={job.progress.resources} />
       {notImported.length || skippedResources.length ? (
         <div className="notice warn" style={{ display: "grid", gap: 6 }}>
           <strong>Skipped, and why</strong>
@@ -804,6 +808,64 @@ function ImportSummary({ job }: { job: Job }) {
         </div>
       ) : null}
     </section>
+  );
+}
+
+const SAME_NUMBER_LABEL: Record<string, string> = {
+  invoices: "invoice",
+  estimates: "estimate",
+  creditNotes: "credit note",
+};
+
+/** The BosBooks document an imported one shares its number with, linked when it has a page. */
+function LocalDocumentLink({ resourceId, localId }: { resourceId: string; localId: string }) {
+  if (resourceId === "invoices")
+    return (
+      <Link className="text-link" to="/invoices/$invoiceId" params={{ invoiceId: localId }}>
+        Open the BosBooks invoice
+      </Link>
+    );
+  if (resourceId === "estimates")
+    return (
+      <Link className="text-link" to="/estimates/$estimateId" params={{ estimateId: localId }}>
+        Open the BosBooks estimate
+      </Link>
+    );
+  return null;
+}
+
+/**
+ * Imported documents whose number a document created in BosBooks also uses (#1591): a FreshBooks
+ * recurring invoice that went out after the switch, say. Both were kept; one needs a new number.
+ */
+function SameNumberNotice({ resources }: { resources: ResourceProgress[] }) {
+  const clashes = resources.filter((r) => r.sameNumber?.count);
+  if (!clashes.length) return null;
+  return (
+    <div className="notice warn" style={{ display: "grid", gap: 6 }}>
+      <strong>Same number as a record created in BosBooks</strong>
+      <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 4, fontSize: 13 }}>
+        {clashes.flatMap((r) => {
+          const label = SAME_NUMBER_LABEL[r.id] ?? "document";
+          const article = /^[aeiou]/.test(label) ? "an" : "a";
+          const items = r.sameNumber!.items.map((c) => (
+            <li key={`${r.id}-${c.id}`}>
+              FreshBooks {label} {c.number} has the same number as {article} {label} created in{" "}
+              {APP_NAME}. Change the number on one of them.{" "}
+              <LocalDocumentLink resourceId={r.id} localId={c.localId} />
+            </li>
+          ));
+          const more = r.sameNumber!.count - r.sameNumber!.items.length;
+          return more > 0
+            ? [...items, <li key={`${r.id}-more`}>{`…and ${more} more ${label}s.`}</li>]
+            : items;
+        })}
+      </ul>
+      <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+        Both were imported and kept. Stop or pause recurring templates in FreshBooks while you
+        switch, so it doesn&apos;t send more with numbers {APP_NAME} also uses.
+      </p>
+    </div>
   );
 }
 

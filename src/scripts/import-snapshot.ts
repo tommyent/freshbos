@@ -20,6 +20,7 @@ import {
   importRecordBatch,
   linkTimeEntriesToInvoices,
   recordSourceExport,
+  sameNumberMessage,
 } from "../importers/records";
 import { resolveStoredFilePath } from "./lib/stored-files";
 import { getConfig } from "./lib/config";
@@ -124,6 +125,9 @@ for (const entry of manifest.entries.filter((item) => item.status === "ok")) {
   }
   for (const failure of result.failed ?? []) {
     console.warn(`${entry.endpointId} ${failure.id}: not imported: ${failure.message}`);
+  }
+  for (const clash of result.sameNumber ?? []) {
+    console.warn(`${entry.endpointId}: ${sameNumberMessage(entry.endpointId, clash)}`);
   }
 }
 
