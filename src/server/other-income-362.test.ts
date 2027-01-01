@@ -1,10 +1,19 @@
 // Regression tests for #362 (reported by tommyent): Other Income edits that changed the books.
 // Each test follows one of the issue's reproduction steps, with fictional data only.
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { eq } from "drizzle-orm";
 import { createTestApp, TEST_OWNER } from "./test-utils";
 import { runReport } from "./repositories/reports";
 import { bankConnections, bankTransactions } from "../db/schema";
+
+// The reports below cover 2026, and documents made without a date (a duplicate, a generated
+// invoice) are dated today: keep today in 2026 so they stay in range whatever the real date.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-15T12:00:00Z") });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 let app: ReturnType<typeof createTestApp>;
 beforeEach(async () => {
