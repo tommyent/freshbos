@@ -2,12 +2,21 @@
 // deducted in Profitability Summary & Details, preserved on edit & duplicate, defaulted when
 // created from an invoice, and guarded by client/currency + Client Access checks.
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as schema from "../db/schema";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "./test-utils";
 import { runReport } from "./repositories/reports";
 import type { Report } from "./repositories/reports";
 import { createTeamMemberRecord } from "./services/auth-service";
+
+// The reports below cover 2026, and documents made without a date (a duplicate, a generated
+// invoice) are dated today: keep today in 2026 so they stay in range whatever the real date.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-15T12:00:00Z") });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 let app: ReturnType<typeof createTestApp>;
 

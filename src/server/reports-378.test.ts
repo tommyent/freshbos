@@ -2,10 +2,19 @@
 // a refund lowers Net on Online Payments, Total Invoiced covers the documents Taxable Invoiced does,
 // Retainer Summary follows its date range, and the Bank Reconciliation Summary says when it cuts a
 // list short. Fictional data only.
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as schema from "../db/schema";
 import { createTestApp, TEST_OWNER } from "./test-utils";
 import { runReport } from "./repositories/reports";
+
+// The reports below cover 2026, and documents made without a date (a duplicate, a generated
+// invoice) are dated today: keep today in 2026 so they stay in range whatever the real date.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-15T12:00:00Z") });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 let app: ReturnType<typeof createTestApp>;
 beforeEach(async () => {

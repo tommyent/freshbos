@@ -80,6 +80,40 @@ export type BatchResult = {
   issuedHere?: string[];
   matchedHere?: string[];
   failed?: Array<{ id: string; message: string }>;
+  /**
+   * Imported, but its number is also used by a document created in BosBooks (#1591): a FreshBooks
+   * recurring invoice that went out after the switch, say. Both are kept; the user renumbers one.
+   */
+  sameNumber?: SameNumber[];
+};
+
+/** An imported document whose number a document created in BosBooks also uses (#1591). */
+export type SameNumber = {
+  /** The FreshBooks id of the imported document. */
+  id: string;
+  number: string;
+  /** The source id of the document created in BosBooks with the same number. */
+  localId: string;
+};
+
+const NUMBERED_LABEL: Record<string, string> = {
+  invoices: "invoice",
+  estimates: "estimate",
+  creditNotes: "credit note",
+};
+
+/** "FreshBooks invoice 0000123 has the same number as an invoice created in BosBooks. …" (#1591). */
+export function sameNumberMessage(resourceId: string, clash: SameNumber): string {
+  const label = NUMBERED_LABEL[resourceId] ?? "document";
+  const article = /^[aeiou]/.test(label) ? "an" : "a";
+  return `FreshBooks ${label} ${clash.number} has the same number as ${article} ${label} created in BosBooks. Change the number on one of them.`;
+}
+
+/** Numbered documents: their table and number column, to find numbers shared with BosBooks' own. */
+const NUMBERED_TABLES: Record<string, { table: string; column: string }> = {
+  invoices: { table: "invoices", column: "invoice_number" },
+  estimates: { table: "estimates", column: "estimate_number" },
+  creditNotes: { table: "credit_notes", column: "credit_number" },
 };
 
 /**
@@ -260,6 +294,20 @@ export function importRecordBatch(
           "SELECT 1 FROM recurring_runs WHERE profile_source_id = ? AND invoice_source_id IS NOT NULL LIMIT 1",
         )
       : null;
+  const numbered = NUMBERED_TABLES[endpointId];
+  // Another document with this one's number that no import wrote: one created in BosBooks (#1591).
+  const sameNumberHere = numbered
+    ? sqlite.prepare(
+        `SELECT l.source_id AS localId, l.${numbered.column} AS number
+         FROM "${numbered.table}" me
+         JOIN "${numbered.table}" l ON l.${numbered.column} = me.${numbered.column}
+         WHERE me.source_id = @id AND l.source_id != me.source_id
+           AND trim(coalesce(me.${numbered.column}, '')) <> ''
+           AND NOT EXISTS (SELECT 1 FROM source_records s
+             WHERE s.endpoint_id = @endpointId AND s.source_id = l.source_id)
+         ORDER BY l.id LIMIT 1`,
+      )
+    : null;
   const posting = TRANSACTION_POSTING[endpointId];
   const guarded = Boolean(posting) || endpointId === "journalEntryDetails";
   const lockDate = guarded ? importLockDate(sqlite) : null;
@@ -350,6 +398,15 @@ export function importRecordBatch(
     }
     upsertBusinessResource(sqlite, endpointId, raw);
     if (!NORMALIZED_ONLY.has(endpointId)) upsertGeneric(sqlite, endpointId, raw);
+    const clash = sameNumberHere?.get({ id, endpointId }) as
+      | { localId: string; number: string }
+      | undefined;
+    if (clash)
+      (result.sameNumber ??= []).push({
+        id,
+        number: String(clash.number),
+        localId: String(clash.localId),
+      });
     result.imported += 1;
   };
 
@@ -440,6 +497,7 @@ function mergeBatchResult(into: BatchResult, from: BatchResult) {
   if (from.issuedHere?.length) (into.issuedHere ??= []).push(...from.issuedHere);
   if (from.matchedHere?.length) (into.matchedHere ??= []).push(...from.matchedHere);
   if (from.failed?.length) (into.failed ??= []).push(...from.failed);
+  if (from.sameNumber?.length) (into.sameNumber ??= []).push(...from.sameNumber);
 }
 
 /**

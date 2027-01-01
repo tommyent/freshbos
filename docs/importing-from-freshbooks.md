@@ -275,6 +275,30 @@ still be refreshed (its status, notes or balance after a later payment).
 The starter expense categories a new BosBooks business gets are merged into
 FreshBooks' categories of the same name, so they don't appear twice.
 
+### Switching gradually: invoice numbers
+
+If you keep using FreshBooks for a while after you start invoicing in
+BosBooks, the two can hand out the same invoice number. A recurring template
+that is still running in FreshBooks is the usual cause. To avoid it:
+
+- **Stop or pause your recurring templates in FreshBooks** before you switch,
+  and set them up in BosBooks instead (importing brings them over).
+- **Or leave room:** type a higher number on your first BosBooks invoice, for
+  example 100 past the last FreshBooks number (0000112 after 0000012). Later
+  BosBooks invoices continue from it (0000113, 0000114), and FreshBooks can keep
+  filling in the numbers below it. The same works for estimates and credits.
+
+If it happens anyway, the next import still brings the FreshBooks invoice in
+and keeps both. FreshBooks records are matched on their FreshBooks ID, never on
+their number, so a FreshBooks payment goes on the FreshBooks invoice it paid,
+not on your BosBooks invoice with the same number. The import summary lists it
+under **Same number as a record created in BosBooks**, for example "FreshBooks
+invoice 0000123 has the same number as an invoice created in BosBooks", with a
+link to your invoice. Change the number on one of them: open the invoice, click
+**Edit** and type a number no other invoice uses. Renumber the BosBooks one if
+you will import again with **Overwrite records imported earlier**, because that
+puts FreshBooks' number back on the FreshBooks invoice.
+
 ## Disconnecting
 
 Click **Disconnect** in step 2. BosBooks deletes the stored client secret and

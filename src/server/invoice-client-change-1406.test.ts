@@ -4,12 +4,21 @@
  * credit, or charged online through Stripe or PayPal, is money that came from the old client: the
  * move is refused with why.
  */
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { eq } from "drizzle-orm";
 import { onlinePaymentOrders } from "../db/schema";
 import { createTypedResource } from "./repositories/resources";
 import { runReport } from "./repositories/reports";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "./test-utils";
+
+// The reports below cover 2026, and documents made without a date (a duplicate, a generated
+// invoice) are dated today: keep today in 2026 so they stay in range whatever the real date.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-15T12:00:00Z") });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 let t: ReturnType<typeof createTestApp> | undefined;
 afterEach(() => {
